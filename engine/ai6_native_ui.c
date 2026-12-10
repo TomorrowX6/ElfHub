@@ -1034,6 +1034,18 @@ static void nui_close_config(Ai6Runtime *rt) {
     rt->frame_dirty = 1;
 }
 
+/* True while slider `drag_key` is tapped or dragged. A press that starts on
+ * the slider (`in_hit`) takes the drag; the drag follows the pointer after
+ * that until the button is released. */
+static int nui_slider_grab(Ai6Runtime *rt, int drag_key, int in_hit) {
+    if (!((rt->mouse_down && (rt->ui_cfg_drag_id == drag_key || (rt->ui_cfg_drag_id < 0 && in_hit))) ||
+          (rt->mouse_clicked && in_hit)))
+        return 0;
+    if (rt->mouse_down) rt->ui_cfg_drag_id = drag_key;
+    if (rt->mouse_clicked && in_hit) rt->mouse_clicked = 0;
+    return 1;
+}
+
 /* Interactive horizontal slider supporting BOTH tap & smooth finger drag */
 static int nui_slider(Ai6Runtime *rt, int id, int x, int y, int w, int h,
                       int src_y_bar, int val, int vmin, int vmax, int *out_val,
@@ -1045,10 +1057,7 @@ static int nui_slider(Ai6Runtime *rt, int id, int x, int y, int w, int h,
     int in_hit = nui_pt_in(rt->mouse_x, rt->mouse_y, x - 4, y - 6, w + 8, h + 12);
 
     int changed = 0;
-    if ((rt->mouse_down && (rt->ui_cfg_drag_id == id || (rt->ui_cfg_drag_id < 0 && in_hit))) ||
-        (rt->mouse_clicked && in_hit)) {
-        if (rt->mouse_down) rt->ui_cfg_drag_id = id;
-        if (rt->mouse_clicked && in_hit) rt->mouse_clicked = 0;
+    if (nui_slider_grab(rt, id, in_hit)) {
         float t = (float)(rt->mouse_x - track_x0) / (float)track_w;
         if (t < 0.0f) t = 0.0f;
         if (t > 1.0f) t = 1.0f;
@@ -1115,9 +1124,301 @@ static void nui_draw_cfg_panel_fb(Ai6Runtime *rt, int x, int y, int w, int h, co
     nui_draw_utf8(rt, x + 10, y + 3, w - 16, 15, title, 245, 252, 255);
 }
 
+static void nui_config_reset_defaults(Ai6Runtime *rt) {
+    rt->msg_box_r = 0;
+    rt->msg_box_g = 0;
+    rt->msg_box_b = 0;
+    rt->msg_box_alpha = 168;
+    rt->msg_speed = 80;
+    rt->auto_speed = 50;
+    rt->skip_unread = 0;
+    rt->speed_mult = 1;
+    rt->bgm_vol_pct = 85;
+    rt->se_vol_pct = 90;
+    rt->voice_vol_pct = 95;
+    rt->bgm_on = 1;
+    rt->se_on = 1;
+    rt->voice_on = 1;
+    nui_sync_audio(rt);
+    ai6_runtime_save_config(rt);
+    snprintf(rt->status_msg, sizeof(rt->status_msg), "已恢复默认设置");
+    rt->status_timer = 1.8f;
+}
+
+/* ---- Gen 3 option screen (maro1 / maro2) ----
+ * AI6WIN.exe draws this screen from fixed cells of config_p_b.akb (maro1
+ * 0x442790, maro2 0x4436a0) and hit-tests it with config_00/01/02.area.
+ * Its sliders run from 0 to 176 and the knob sits at the slider's x + value.
+ * Controls without an ElfHub setting are drawn in the sheet's disabled row. */
+
+#define CFG3_BTN_SY  957  /* button rows: normal, hover, active, disabled */
+#define CFG3_BTN_H   28
+#define CFG3_KNOB_SY 1159
+#define CFG3_SLIDER_MAX 176
+
+enum { CFG3_NORMAL, CFG3_HOVER, CFG3_ACTIVE, CFG3_DISABLED };
+
+static int nui_cfg3_available(const Ai6Runtime *rt) {
+    return (rt->profile == AI6_PROFILE_MARO1 || rt->profile == AI6_PROFILE_MARO2) &&
+           rt->ui_config.bgra && rt->ui_config.w == 960 && rt->ui_config.h >= 1279 &&
+           rt->ui_cfg_area[0].count > 0 && rt->ui_cfg_area[1].count > 0 &&
+           rt->ui_cfg_area[2].count > 0 && rt->screen.w >= 1024 && rt->screen.h >= 768;
+}
+
+/* Slider position to a setting in [lo, hi], truncating like the original's
+ * (int)(t * 255 / 176.0) (maro1 0x443700), and back. Rounding up on the way
+ * back makes from(to(v)) == v. */
+static int nui_cfg3_from_slider(int t, int lo, int hi) {
+    return lo + t * (hi - lo) / CFG3_SLIDER_MAX;
+}
+
+static int nui_cfg3_to_slider(int v, int lo, int hi) {
+    if (v < lo) v = lo;
+    if (v > hi) v = hi;
+    return ((v - lo) * CFG3_SLIDER_MAX + (hi - lo) - 1) / (hi - lo);
+}
+
+/* Store v in *field; returns 1 if that changed it. */
+static int nui_cfg3_set(int *field, int v) {
+    if (*field == v) return 0;
+    *field = v;
+    return 1;
+}
+
+static int nui_cfg3_clicked(Ai6Runtime *rt, int32_t hov_id, int id) {
+    if (!rt->mouse_clicked || hov_id != id) return 0;
+    rt->mouse_clicked = 0;
+    return 1;
+}
+
+/* Returns the slider position under the mouse while slider `id` is clicked or
+ * dragged, else -1. `x0` is the screen x of position 0 (knob centre). */
+static int nui_cfg3_slider_input(Ai6Runtime *rt, int ox, int32_t hov_id, int drag_key, int id, int x0) {
+    if (!nui_slider_grab(rt, drag_key, hov_id == id)) return -1;
+    int t = rt->mouse_x - ox - x0;
+    return t < 0 ? 0 : t > CFG3_SLIDER_MAX ? CFG3_SLIDER_MAX : t;
+}
+
+static void nui_cfg3_button(Ai6Runtime *rt, int ox, int oy, int x, int y, int w, int sx,
+                            int active, int enabled, int hovered) {
+    int row = !enabled ? CFG3_DISABLED : active ? CFG3_ACTIVE : hovered ? CFG3_HOVER : CFG3_NORMAL;
+    nui_blit(&rt->screen, ox + x, oy + y, &rt->ui_config, sx, CFG3_BTN_SY + row * CFG3_BTN_H,
+             w, CFG3_BTN_H, 1);
+}
+
+static void nui_cfg3_knob(Ai6Runtime *rt, int x, int y, int dragging) {
+    nui_blit(&rt->screen, x, y, &rt->ui_config, dragging ? 276 : 264, CFG3_KNOB_SY, 12, 10, 1);
+}
+
+/* ON at x (area id base + 1), OFF at x + 86 (id base), slider at x + 180
+ * (id base + 2); maro1 0x4437f0. `knob` < 0 draws the slider without a knob. */
+static void nui_cfg3_row(Ai6Runtime *rt, int ox, int oy, int x, int y, int bar_sy, int base_id,
+                         int32_t hov_id, int on, int knob, int enabled, int drag_key) {
+    nui_cfg3_button(rt, ox, oy, x, y, 76, 0, on, enabled, hov_id == base_id + 1);
+    nui_cfg3_button(rt, ox, oy, x + 86, y, 76, 76, !on, enabled, hov_id == base_id);
+    nui_blit(&rt->screen, ox + x + 180, oy + y + 4, &rt->ui_config, 0, bar_sy, 264, 20, 1);
+    if (enabled && on && knob >= 0)
+        nui_cfg3_knob(rt, ox + x + 218 + knob, oy + y + 1, rt->ui_cfg_drag_id == drag_key);
+}
+
+/* A row with no ElfHub setting behind it. */
+static void nui_cfg3_disabled_row(Ai6Runtime *rt, int ox, int oy, int x, int y, int bar_sy) {
+    nui_cfg3_row(rt, ox, oy, x, y, bar_sy, -1, -1, 0, -1, 0, -1);
+}
+
+static void nui_cfg3_disabled_onoff(Ai6Runtime *rt, int ox, int oy, int x, int y) {
+    nui_cfg3_button(rt, ox, oy, x, y, 76, 0, 0, 0, 0);
+    nui_cfg3_button(rt, ox, oy, x + 86, y, 76, 76, 0, 0, 0);
+}
+
+static void nui_cfg3_panel(Ai6Runtime *rt, int ox, int oy, int y, int sx, int sy, int h) {
+    nui_blit(&rt->screen, ox + 513, oy + y, &rt->ui_config, sx, sy, 480, h, 1);
+}
+
+static int nui_cfg3_text_page(Ai6Runtime *rt, int ox, int oy, int32_t hov_id) {
+    int changed = 0;
+    nui_cfg3_panel(rt, ox, oy, 57, 480, 123, 204);
+    nui_cfg3_panel(rt, ox, oy, 271, 480, 327, 76);
+    nui_cfg3_panel(rt, ox, oy, 357, 480, 403, 76);
+    nui_cfg3_panel(rt, ox, oy, 443, 480, 479, 76);
+
+    /* Red, green, blue, then transparency; maro1 0x441de0 */
+    uint8_t *rgb[3] = { &rt->msg_box_r, &rt->msg_box_g, &rt->msg_box_b };
+    for (int i = 0; i < 4; i++) {
+        int t = nui_cfg3_slider_input(rt, ox, hov_id, i, i, 692);
+        if (t >= 0 && i < 3) {
+            int c = nui_cfg3_from_slider(t, 0, 255);
+            if (c != *rgb[i]) { *rgb[i] = (uint8_t)c; changed = 1; }
+        } else if (t >= 0) {
+            int a = nui_cfg3_from_slider(CFG3_SLIDER_MAX - t, 0, 255);
+            if (a < 25) a = 25;
+            if (a != rt->msg_box_alpha) { rt->msg_box_alpha = a; changed = 1; }
+        }
+        int cur = i < 3 ? nui_cfg3_to_slider(*rgb[i], 0, 255)
+                        : CFG3_SLIDER_MAX - nui_cfg3_to_slider(rt->msg_box_alpha, 0, 255);
+        nui_blit(&rt->screen, ox + 648, oy + 100 + 29 * i, &rt->ui_config, 0, 1159 + 20 * i, 264, 20, 1);
+        nui_cfg3_knob(rt, ox + 686 + cur, oy + 97 + 29 * i, rt->ui_cfg_drag_id == i);
+    }
+    ai6_ui_draw_rect(&rt->screen, ox + 527, oy + 217, 452, 34,
+                     rt->msg_box_r, rt->msg_box_g, rt->msg_box_b, (uint8_t)rt->msg_box_alpha);
+
+    /* Message speed: OFF shows the whole message at once (msg_speed >= 95). */
+    int typing = rt->msg_speed < 95;
+    if (nui_cfg3_clicked(rt, hov_id, 257)) {
+        if (!typing) changed |= nui_cfg3_set(&rt->msg_speed, 80);
+    } else if (nui_cfg3_clicked(rt, hov_id, 256)) {
+        changed |= nui_cfg3_set(&rt->msg_speed, 100);
+    } else if (typing) {
+        int t = nui_cfg3_slider_input(rt, ox, hov_id, 258, 258, 754);
+        if (t >= 0) changed |= nui_cfg3_set(&rt->msg_speed, nui_cfg3_from_slider(t, 10, 94));
+    }
+    typing = rt->msg_speed < 95;
+    nui_cfg3_row(rt, ox, oy, 530, 307, 1239, 256, hov_id, typing,
+                 nui_cfg3_to_slider(rt->msg_speed, 10, 94), 1, 258);
+
+    /* Read skip: ON skips read text only. ElfHub has no skip speed. */
+    if (nui_cfg3_clicked(rt, hov_id, 513)) changed |= nui_cfg3_set(&rt->skip_unread, 0);
+    else if (nui_cfg3_clicked(rt, hov_id, 512)) changed |= nui_cfg3_set(&rt->skip_unread, 1);
+    nui_cfg3_row(rt, ox, oy, 530, 393, 1239, 512, hov_id, !rt->skip_unread, -1, 1, 514);
+
+    /* Auto mode: the live toggle, which is not saved; its speed is. */
+    if (nui_cfg3_clicked(rt, hov_id, 769)) ai6_runtime_set_auto(rt, 1);
+    else if (nui_cfg3_clicked(rt, hov_id, 768)) ai6_runtime_set_auto(rt, 0);
+    else if (rt->auto_mode) {
+        int t = nui_cfg3_slider_input(rt, ox, hov_id, 770, 770, 754);
+        if (t >= 0) changed |= nui_cfg3_set(&rt->auto_speed, nui_cfg3_from_slider(t, 0, 100));
+    }
+    nui_cfg3_row(rt, ox, oy, 530, 479, 1239, 768, hov_id, rt->auto_mode != 0,
+                 nui_cfg3_to_slider(rt->auto_speed, 0, 100), 1, 770);
+    return changed;
+}
+
+static int nui_cfg3_sound_page(Ai6Runtime *rt, int ox, int oy, int32_t hov_id) {
+    int changed = 0;
+    nui_cfg3_panel(rt, ox, oy, 57, 0, 123, 76);
+    nui_cfg3_panel(rt, ox, oy, 143, 0, 199, 76);
+    nui_cfg3_panel(rt, ox, oy, 229, 0, 275, 76);
+    nui_cfg3_panel(rt, ox, oy, 315, 0, 351, 133);
+    if (rt->profile == AI6_PROFILE_MARO2)
+        nui_cfg3_panel(rt, ox, oy, 458, 0, 484, 133); /* per-character voice; maro2 0x4436a0 */
+
+    /* Music, effects, H-scene effects, voice. ElfHub has no separate H-scene volume. */
+    struct { int *on; int *vol; } rows[4] = {
+        { &rt->bgm_on, &rt->bgm_vol_pct },
+        { &rt->se_on, &rt->se_vol_pct },
+        { NULL, NULL },
+        { &rt->voice_on, &rt->voice_vol_pct },
+    };
+    for (int i = 0; i < 4; i++) {
+        int base = i * 256, y = 93 + i * 86;
+        if (!rows[i].on) {
+            nui_cfg3_disabled_row(rt, ox, oy, 530, y, 1259);
+            continue;
+        }
+        int drag_key = (1 << 12) | (base + 2);
+        if (nui_cfg3_clicked(rt, hov_id, base + 1)) changed |= nui_cfg3_set(rows[i].on, 1);
+        else if (nui_cfg3_clicked(rt, hov_id, base)) changed |= nui_cfg3_set(rows[i].on, 0);
+        else if (*rows[i].on) {
+            int t = nui_cfg3_slider_input(rt, ox, hov_id, drag_key, base + 2, 754);
+            if (t >= 0) changed |= nui_cfg3_set(rows[i].vol, nui_cfg3_from_slider(t, 0, 100));
+        }
+        nui_cfg3_row(rt, ox, oy, 530, y, 1259, base, hov_id, *rows[i].on != 0,
+                     nui_cfg3_to_slider(*rows[i].vol, 0, 100), 1, drag_key);
+    }
+    /* Stop voice on click, and maro2's per-character voice toggles */
+    nui_cfg3_disabled_onoff(rt, ox, oy, 814, 402);
+    if (rt->profile == AI6_PROFILE_MARO2) {
+        nui_cfg3_disabled_onoff(rt, ox, oy, 814, 498);
+        nui_cfg3_disabled_onoff(rt, ox, oy, 814, 538);
+    }
+    return changed;
+}
+
+static int nui_cfg3_display_page(Ai6Runtime *rt, int ox, int oy, int32_t hov_id) {
+    int changed = 0;
+    nui_cfg3_panel(rt, ox, oy, 57, 480, 555, 76);
+    nui_cfg3_panel(rt, ox, oy, 143, 480, 631, 174);
+    nui_cfg3_panel(rt, ox, oy, 327, 480, 805, 76);
+
+    /* Screen effect speed normal / fast / none, mapped onto ElfHub's 1x..4x. */
+    static const int k_mult[3] = { 1, 2, 4 };
+    for (int k = 0; k < 3; k++) {
+        if (nui_cfg3_clicked(rt, hov_id, k)) changed |= nui_cfg3_set(&rt->speed_mult, k_mult[k]);
+    }
+    int sel = rt->speed_mult <= 1 ? 0 : rt->speed_mult >= 4 ? 2 : 1;
+    for (int k = 0; k < 3; k++)
+        nui_cfg3_button(rt, ox, oy, 530 + 86 * k, 93, 76, 152 + 76 * k, sel == k, 1, hov_id == k);
+
+    /* Animation, the pre-Vista flicker workaround, and the system screen's
+     * first page have no ElfHub setting. */
+    nui_cfg3_disabled_onoff(rt, ox, oy, 814, 179);
+    nui_cfg3_disabled_onoff(rt, ox, oy, 814, 274);
+    for (int k = 0; k < 3; k++)
+        nui_cfg3_button(rt, ox, oy, 530 + 138 * k, 363, 128, 380 + 128 * k, 0, 0, 0);
+    return changed;
+}
+
+static void nui_update_draw_config_gen3(Ai6Runtime *rt) {
+    if (!rt->mouse_down) {
+        /* The release that ends a slider drag is not a click on what lies under it. */
+        if (rt->ui_cfg_drag_id >= 0) rt->mouse_clicked = 0;
+        rt->ui_cfg_drag_id = -1;
+    }
+    int W = rt->screen.w, H = rt->screen.h;
+    int ox = (W - 1024) / 2, oy = (H - 768) / 2;
+    if (rt->ui_config_tab < 0 || rt->ui_config_tab > 2) rt->ui_config_tab = 0;
+
+    ai6_ui_draw_rect(&rt->screen, 0, 0, W, H, 0, 0, 0, 132);
+    if (nui_draw_handle_sidebar(rt, ox, oy, 1, 0)) return;
+
+    int32_t hov_id = -1;
+    ai6_area_hit(&rt->ui_cfg_area[rt->ui_config_tab], rt->mouse_x - ox, rt->mouse_y - oy, &hov_id);
+    for (int t = 0; t < 3; t++) {
+        if (nui_cfg3_clicked(rt, hov_id, 3584 + t) && t != rt->ui_config_tab) {
+            rt->ui_config_tab = t;
+            rt->ui_cfg_drag_id = -1;
+        }
+    }
+    int tab = rt->ui_config_tab;
+
+    nui_blit(&rt->screen, ox, oy, &rt->ui_config, 0, 0, 368, 33, 1);
+    for (int t = 0; t < 3; t++) {
+        int row = t == tab ? 2 : hov_id == 3584 + t ? 1 : 0;
+        nui_blit(&rt->screen, ox + 463 + 177 * t, oy, &rt->ui_config, t * 207, 33 + row * 30, 207, 30, 1);
+    }
+
+    int changed = tab == 0 ? nui_cfg3_text_page(rt, ox, oy, hov_id)
+                : tab == 1 ? nui_cfg3_sound_page(rt, ox, oy, hov_id)
+                           : nui_cfg3_display_page(rt, ox, oy, hov_id);
+    if (changed) {
+        if (tab == 1) nui_sync_audio(rt);
+        ai6_runtime_save_config(rt);
+    }
+
+    /* OK, Default, Cancel; Cancel reuses the tab strip's fourth cell. */
+    static const int k_btn_sx[3] = { 0, 207, 621 };
+    static const int k_btn_sy[3] = { 1069, 1069, 33 };
+    for (int b = 0; b < 3; b++) {
+        int hov = hov_id == 3328 + b;
+        int row = hov ? (rt->mouse_down ? 2 : 1) : 0;
+        nui_blit(&rt->screen, ox + 463 + 177 * b, oy + 738, &rt->ui_config,
+                 k_btn_sx[b], k_btn_sy[b] + row * 30, 207, 30, 1);
+    }
+    if (nui_cfg3_clicked(rt, hov_id, 3329)) {
+        nui_config_reset_defaults(rt);
+    } else if (nui_cfg3_clicked(rt, hov_id, 3328) || nui_cfg3_clicked(rt, hov_id, 3330) ||
+               rt->mouse_rclicked || rt->key_cancel) {
+        nui_close_config(rt);
+    }
+}
+
 void ai6_ui_update_draw_config_native(Ai6Runtime *rt) {
     if (!rt) return;
     nui_ensure_skin(rt);
+    if (nui_cfg3_available(rt)) {
+        nui_update_draw_config_gen3(rt);
+        return;
+    }
     if (!rt->mouse_down) rt->ui_cfg_drag_id = -1;
 
     int W = rt->screen.w, H = rt->screen.h;
@@ -1357,24 +1658,7 @@ void ai6_ui_update_draw_config_native(Ai6Runtime *rt) {
 
     if (rt->mouse_clicked && def_hov) {
         rt->mouse_clicked = 0;
-        rt->msg_box_r = 0;
-        rt->msg_box_g = 0;
-        rt->msg_box_b = 0;
-        rt->msg_box_alpha = 168;
-        rt->msg_speed = 80;
-        rt->auto_speed = 50;
-        rt->skip_unread = 0;
-        rt->speed_mult = 1;
-        rt->bgm_vol_pct = 85;
-        rt->se_vol_pct = 90;
-        rt->voice_vol_pct = 95;
-        rt->bgm_on = 1;
-        rt->se_on = 1;
-        rt->voice_on = 1;
-        nui_sync_audio(rt);
-        ai6_runtime_save_config(rt);
-        snprintf(rt->status_msg, sizeof(rt->status_msg), "已恢复默认设置");
-        rt->status_timer = 1.8f;
+        nui_config_reset_defaults(rt);
     } else if ((rt->mouse_clicked && (ok_hov || can_hov)) || rt->mouse_rclicked || rt->key_cancel) {
         nui_close_config(rt);
     }
