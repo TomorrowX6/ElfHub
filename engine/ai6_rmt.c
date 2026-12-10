@@ -163,25 +163,45 @@ static int decode_akb(const uint8_t *data, size_t size,
 
     int iw = (int)(right - left);
     int ih = (int)(bottom - top);
+    const uint8_t *payload = data + hdr_size;
+    size_t payload_len = size - hdr_size;
+    /* The gatenkei Chinese patch (SF-Express.exe) replaces some sheets with a "KYUU" payload:
+     * a pixel count, raw 32-bit rows (bottom-up, no delta, as wide as the whole image, one per
+     * rect row), then 2 zero bytes. Anything that does not fit that exactly is refused. */
+    int kyuu = (payload_len >= 8u && memcmp(payload, "KYUU", 4) == 0);
+    if (kyuu) {
+        uint64_t count = le32u(payload + 4);
+        uint64_t body = payload_len - 8u;
+        if (bpp != 4 || left != 0 || count != (uint64_t)w * (uint64_t)ih ||
+            (body != count * 4u && body != count * 4u + 2u)) {
+            ai6_image_free(out);
+            return -1;
+        }
+        iw = w;
+    }
     size_t istride = (size_t)iw * (size_t)bpp;
     size_t raw_size = istride * (size_t)ih;
     uint8_t *raw = (uint8_t *)malloc(raw_size);
     if (!raw) { ai6_image_free(out); return -1; }
-    if (ai6_lzss_decompress(data + hdr_size, size - hdr_size, raw, raw_size) != 0) {
-        free(raw);
-        ai6_image_free(out);
-        return -1;
-    }
-    /* AKB stores LZSS scanlines bottom-up, then applies top-down delta (GARbro ImageAKB.cs / libai5 akb.c):
-     * visual top row is raw[ih - 1] (horizontal left-delta), then rows ih - 2 down to 0 add row + 1 (above). */
-    uint8_t *top_row = raw + (size_t)(ih - 1) * istride;
-    for (size_t i = (size_t)bpp; i < istride; i++) {
-        top_row[i] = (uint8_t)(top_row[i] + top_row[i - (size_t)bpp]);
-    }
-    for (int row = ih - 2; row >= 0; row--) {
-        uint8_t *cur = raw + (size_t)row * istride;
-        const uint8_t *above = cur + istride;
-        for (size_t i = 0; i < istride; i++) cur[i] = (uint8_t)(cur[i] + above[i]);
+    if (kyuu) {
+        memcpy(raw, payload + 8, raw_size);
+    } else {
+        if (ai6_lzss_decompress(payload, payload_len, raw, raw_size) != 0) {
+            free(raw);
+            ai6_image_free(out);
+            return -1;
+        }
+        /* AKB stores LZSS scanlines bottom-up, then applies top-down delta (GARbro ImageAKB.cs / libai5 akb.c):
+         * visual top row is raw[ih - 1] (horizontal left-delta), then rows ih - 2 down to 0 add row + 1 (above). */
+        uint8_t *top_row = raw + (size_t)(ih - 1) * istride;
+        for (size_t i = (size_t)bpp; i < istride; i++) {
+            top_row[i] = (uint8_t)(top_row[i] + top_row[i - (size_t)bpp]);
+        }
+        for (int row = ih - 2; row >= 0; row--) {
+            uint8_t *cur = raw + (size_t)row * istride;
+            const uint8_t *above = cur + istride;
+            for (size_t i = 0; i < istride; i++) cur[i] = (uint8_t)(cur[i] + above[i]);
+        }
     }
     int any_nonzero_alpha = 0;
     for (int row = 0; row < ih; row++) {
