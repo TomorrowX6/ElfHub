@@ -44,3 +44,11 @@ int ai6_area_hit(const Ai6Area *area, int x, int y, int32_t *out_id) {
     }
     return -1;
 }
+
+const Ai6AreaRect *ai6_area_find(const Ai6Area *area, int32_t id) {
+    if (!area || !area->rects) return NULL;
+    for (uint32_t i = 0; i < area->count; i++) {
+        if (area->rects[i].id == id) return &area->rects[i];
+    }
+    return NULL;
+}
