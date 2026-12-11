@@ -3515,73 +3515,229 @@ void d2008_run_normal_select_group(unsigned group)
 	bool prev_ov0 = gfx.overlay[0].enabled;
 	SDL_Surface *ov = gfx_get_overlay(1);
 	int vw = (int)cai5_view_w();
-	int box_w = 520;
+	int vh = (int)cai5_view_h();
+	int box_w = vw - 40;
+	if (box_w > 580) box_w = 580;
 	int box_h = 46;
+	int gap = 6;
 	int box_x = (vw - box_w) / 2;
-	int total = (int)g->count;
-	int total_h = total * (box_h + 6);
-	int y0 = (420 - total_h) / 2;
-	if (y0 < 20) y0 = 20;
+	unsigned total = g->count;
+	const unsigned page_size = 8;
+	unsigned max_page = (total - 1) / page_size;
+	unsigned page = 0;
 
 	int hovered = -1, sel = 0, prev_h = -999, prev_s = -1;
+	unsigned prev_page = ~0u;
 	bool dirty = true;
-	bool prev_up = false, prev_down = false;
-	uint16_t chosen = 1;
+	bool pointer_mode = false;
+	bool pending_touch_tap = false;
+	bool prev_up = false, prev_down = false, prev_left = false, prev_right = false;
+	uint16_t chosen = (uint16_t)(g->items[0].param0 + 1);
 
 	_input_wait_until_up(INPUT_ACTIVATE);
 	_input_wait_until_up(INPUT_CANCEL);
 
+	unsigned prev_mx = 0, prev_my = 0;
+	cursor_get_pos(&prev_mx, &prev_my);
+	uint32_t prev_tap_seq = ai5_touch_get_tap_seq();
+
 	while (!vm_restart_requested()) {
 		vm_peek();
+		bool up = input_down(INPUT_UP);
+		bool dn = input_down(INPUT_DOWN);
+		bool lt = input_down(INPUT_LEFT) || input_down(INPUT_PAGE_UP);
+		bool rt = input_down(INPUT_RIGHT) || input_down(INPUT_PAGE_DOWN);
+		bool activate = input_down(INPUT_ACTIVATE);
+
+		unsigned start_idx = page * page_size;
+		unsigned on_page = min(page_size, total - start_idx);
+		bool has_prev = (page > 0);
+		bool has_next = (page < max_page);
+		int nav_h = (has_prev ? 36 : 0) + (has_next ? 36 : 0);
+		int content_h = (int)on_page * (box_h + gap) - gap + nav_h;
+		int area_h = (!has_prev && !has_next && on_page <= 6) ? 430 : (vh - 24);
+		int y0 = (area_h - content_h) / 2;
+		if (y0 < 16) y0 = 16;
+
+		SDL_Rect prev_r = { 0 }, next_r = { 0 };
+		SDL_Rect item_r[8];
+		int cur_y = y0;
+		if (has_prev) {
+			prev_r = (SDL_Rect){ box_x, cur_y, box_w, 30 };
+			cur_y += 36;
+		}
+		for (unsigned i = 0; i < on_page; i++) {
+			item_r[i] = (SDL_Rect){ box_x, cur_y, box_w, box_h };
+			cur_y += box_h + gap;
+		}
+		if (has_next)
+			next_r = (SDL_Rect){ box_x, cur_y, box_w, 30 };
+
 		unsigned mx = 0, my = 0;
 		cursor_get_pos(&mx, &my);
-		hovered = -1;
-		for (int i = 0; i < total; i++) {
-			int ry = y0 + i * (box_h + 6);
-			if ((int)mx >= box_x && (int)mx < box_x + box_w
-					&& (int)my >= ry && (int)my < ry + box_h) {
-				hovered = i;
-				sel = i;
-				break;
+		uint32_t cur_tap_seq = ai5_touch_get_tap_seq();
+		int hit = -1;
+		if (has_prev && (int)mx >= prev_r.x && (int)mx < prev_r.x + prev_r.w
+				&& (int)my >= prev_r.y && (int)my < prev_r.y + prev_r.h) {
+			hit = -2;
+		} else if (has_next && (int)mx >= next_r.x && (int)mx < next_r.x + next_r.w
+				&& (int)my >= next_r.y && (int)my < next_r.y + next_r.h) {
+			hit = -3;
+		} else {
+			for (unsigned i = 0; i < on_page; i++) {
+				if ((int)mx >= item_r[i].x && (int)mx < item_r[i].x + item_r[i].w
+						&& (int)my >= item_r[i].y && (int)my < item_r[i].y + item_r[i].h) {
+					hit = (int)i;
+					break;
+				}
 			}
 		}
 
-		bool up = input_down(INPUT_UP);
-		bool dn = input_down(INPUT_DOWN);
-		if (up && !prev_up) sel = (sel + total - 1) % total;
-		if (dn && !prev_down) sel = (sel + 1) % total;
+		bool fresh_touch = (cur_tap_seq != prev_tap_seq);
+		if (fresh_touch) {
+			prev_tap_seq = cur_tap_seq;
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = true;
+			hovered = hit;
+			if (hit >= 0) sel = hit;
+		} else if (!activate && (mx != prev_mx || my != prev_my)) {
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = false;
+			hovered = hit;
+			if (hit >= 0) sel = hit;
+		} else if (pointer_mode) {
+			prev_mx = mx;
+			prev_my = my;
+			hovered = hit;
+		} else {
+			prev_mx = mx;
+			prev_my = my;
+			hovered = -1;
+		}
+
+		bool page_changed = false;
+		if (up && !prev_up) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			if (sel > 0) sel--;
+			else if (has_prev) { page--; sel = (int)page_size - 1; page_changed = true; }
+			else sel = (int)on_page - 1;
+		} else if (dn && !prev_down) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			if (sel + 1 < (int)on_page) sel++;
+			else if (has_next) { page++; sel = 0; page_changed = true; }
+			else sel = 0;
+		} else if (lt && !prev_left && has_prev) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			page--;
+			sel = 0;
+			page_changed = true;
+		} else if (rt && !prev_right && has_next) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			page++;
+			sel = 0;
+			page_changed = true;
+		}
 		prev_up = up;
 		prev_down = dn;
+		prev_left = lt;
+		prev_right = rt;
+		if (page_changed) {
+			dirty = true;
+			continue;
+		}
 
-		if (dirty || hovered != prev_h || sel != prev_s) {
+		if (dirty || hovered != prev_h || sel != prev_s || page != prev_page) {
 			SDL_FillRect(ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
 			SDL_Color white = { 245, 245, 245, 255 };
 			SDL_Color yellow = { 255, 240, 120, 255 };
 			SDL_Color black = { 0, 0, 0, 255 };
-			for (int i = 0; i < total; i++) {
-				int ry = y0 + i * (box_h + 6);
-				bool hi = (hovered == i) || (hovered == -1 && sel == i);
-				fill_rgba32_rect(ov, box_x, ry, box_w, box_h,
+			if (has_prev) {
+				bool hi = (hovered == -2);
+				fill_rgba32_rect(ov, prev_r.x, prev_r.y, prev_r.w, prev_r.h,
 						hi ? 64 : 18, hi ? 44 : 26, hi ? 84 : 44, 230);
-				stroke_rgba32_rect(ov, box_x, ry, box_w, box_h,
+				stroke_rgba32_rect(ov, prev_r.x, prev_r.y, prev_r.w, prev_r.h,
 						hi ? 255 : 100, hi ? 210 : 150, hi ? 120 : 210, 255);
-				draw_encoded_on_rgba32(ov, box_x + 24, ry + 14,
-						labels[i], hi ? yellow : white, black);
+				draw_utf8_on_rgba32(ov, prev_r.x + (prev_r.w - 72) / 2, prev_r.y + 7,
+						"▲ Prev", hi ? yellow : white, black);
+			}
+			for (unsigned i = 0; i < on_page; i++) {
+				bool hi = (hovered == (int)i) || (hovered == -1 && sel == (int)i);
+				fill_rgba32_rect(ov, item_r[i].x, item_r[i].y, item_r[i].w, item_r[i].h,
+						hi ? 64 : 18, hi ? 44 : 26, hi ? 84 : 44, 230);
+				stroke_rgba32_rect(ov, item_r[i].x, item_r[i].y, item_r[i].w, item_r[i].h,
+						hi ? 255 : 100, hi ? 210 : 150, hi ? 120 : 210, 255);
+				draw_encoded_on_rgba32(ov, item_r[i].x + 24, item_r[i].y + 14,
+						labels[start_idx + i], hi ? yellow : white, black);
+			}
+			if (has_next) {
+				bool hi = (hovered == -3);
+				fill_rgba32_rect(ov, next_r.x, next_r.y, next_r.w, next_r.h,
+						hi ? 64 : 18, hi ? 44 : 26, hi ? 84 : 44, 230);
+				stroke_rgba32_rect(ov, next_r.x, next_r.y, next_r.w, next_r.h,
+						hi ? 255 : 100, hi ? 210 : 150, hi ? 120 : 210, 255);
+				draw_utf8_on_rgba32(ov, next_r.x + (next_r.w - 72) / 2, next_r.y + 7,
+						"▼ Next", hi ? yellow : white, black);
 			}
 			gfx_overlay_enable(1);
 			gfx_screen_dirty();
 			gfx_update();
 			prev_h = hovered;
 			prev_s = sel;
+			prev_page = page;
 			dirty = false;
 		}
 
-		if (input_down(INPUT_ACTIVATE)) {
-			int pick = (hovered >= 0) ? hovered : sel;
+		if (activate) {
+			bool touch_activate = fresh_touch || pending_touch_tap;
+			pending_touch_tap = false;
 			_input_wait_until_up(INPUT_ACTIVATE);
-			uint32_t p0 = g->items[pick].param0;
-			chosen = (p0 != 0) ? (uint16_t)p0 : (uint16_t)(pick + 1);
-			break;
+			prev_tap_seq = ai5_touch_get_tap_seq();
+			if (touch_activate) {
+				if (hit == -2 && has_prev) {
+					page--;
+					sel = 0;
+					pointer_mode = false;
+					hovered = -1;
+				} else if (hit == -3 && has_next) {
+					page++;
+					sel = 0;
+					pointer_mode = false;
+					hovered = -1;
+				} else if (hit >= 0 && hit < (int)on_page) {
+					/* AI5WIN CNormalSelect (0x4905c4) & CPrizeSelect (0x491617): always param0 + 1 */
+					chosen = (uint16_t)(g->items[start_idx + (unsigned)hit].param0 + 1);
+					break;
+				}
+			} else if (pointer_mode && hovered == -2 && has_prev) {
+				page--;
+				sel = 0;
+				pointer_mode = false;
+				hovered = -1;
+			} else if (pointer_mode && hovered == -3 && has_next) {
+				page++;
+				sel = 0;
+				pointer_mode = false;
+				hovered = -1;
+			} else {
+				int pick = (pointer_mode && hovered >= 0) ? hovered : sel;
+				if (pick >= 0 && pick < (int)on_page) {
+					/* AI5WIN CNormalSelect (0x4905c4) & CPrizeSelect (0x491617): always param0 + 1 */
+					chosen = (uint16_t)(g->items[start_idx + (unsigned)pick].param0 + 1);
+					break;
+				}
+			}
 		}
 		vm_delay(16);
 	}
@@ -3741,6 +3897,11 @@ static void d2008_util_normal_select(struct param_list *params)
 	_input_wait_until_up(INPUT_ACTIVATE);
 	_input_wait_until_up(INPUT_CANCEL);
 
+	unsigned prev_mx = 0, prev_my = 0;
+	cursor_get_pos(&prev_mx, &prev_my);
+	uint32_t prev_tap_seq = ai5_touch_get_tap_seq();
+	bool pointer_mode = false;
+	bool pending_touch_tap = false;
 	bool prev_up = false, prev_down = false, prev_left = false, prev_right = false;
 	int prev_hovered = -999, prev_sel = -1;
 	unsigned prev_page = ~0u;
@@ -3748,6 +3909,13 @@ static void d2008_util_normal_select(struct param_list *params)
 
 	while (!vm_restart_requested()) {
 		vm_peek();
+		bool up = input_down(INPUT_UP);
+		bool down = input_down(INPUT_DOWN);
+		bool left = input_down(INPUT_LEFT);
+		bool right = input_down(INPUT_RIGHT);
+		bool activate = input_down(INPUT_ACTIVATE);
+		bool cancel = allow_cancel && input_down(INPUT_CANCEL);
+
 		unsigned start_idx = page * 4;
 		unsigned on_page = min(4u, total - start_idx);
 		bool has_prev = (page > 0);
@@ -3773,25 +3941,85 @@ static void d2008_util_normal_select(struct param_list *params)
 			next_r = (SDL_Rect){ box_x, cur_y, box_w, 32 };
 		}
 
-		// Mouse hit test
+		// Mouse / touch hit test without letting a stale touch cursor clobber D-pad focus
 		unsigned mx = 0, my = 0;
 		cursor_get_pos(&mx, &my);
-		hovered = -1;
+		uint32_t cur_tap_seq = ai5_touch_get_tap_seq();
+		int hit = -1;
 		if (has_prev && (int)mx >= prev_r.x && (int)mx < prev_r.x + prev_r.w
 				&& (int)my >= prev_r.y && (int)my < prev_r.y + prev_r.h) {
-			hovered = -2;
+			hit = -2;
 		} else if (has_next && (int)mx >= next_r.x && (int)mx < next_r.x + next_r.w
 				&& (int)my >= next_r.y && (int)my < next_r.y + next_r.h) {
-			hovered = -3;
+			hit = -3;
 		} else {
 			for (unsigned i = 0; i < on_page; i++) {
 				if ((int)mx >= item_r[i].x && (int)mx < item_r[i].x + item_r[i].w
 						&& (int)my >= item_r[i].y && (int)my < item_r[i].y + item_r[i].h) {
-					hovered = (int)i;
-					sel_kb = (int)i;
+					hit = (int)i;
 					break;
 				}
 			}
+		}
+
+		bool fresh_touch = (cur_tap_seq != prev_tap_seq);
+		if (fresh_touch) {
+			prev_tap_seq = cur_tap_seq;
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = true;
+			hovered = hit;
+			if (hit >= 0) sel_kb = hit;
+		} else if (!activate && (mx != prev_mx || my != prev_my)) {
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = false;
+			hovered = hit;
+			if (hit >= 0) sel_kb = hit;
+		} else if (pointer_mode) {
+			prev_mx = mx;
+			prev_my = my;
+			hovered = hit;
+		} else {
+			prev_mx = mx;
+			prev_my = my;
+			hovered = -1;
+		}
+
+		bool page_changed = false;
+		if (up && !prev_up) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			if (sel_kb > 0) sel_kb--;
+			else if (has_prev) { page--; sel_kb = 3; page_changed = true; }
+		} else if (down && !prev_down) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			if (sel_kb + 1 < (int)on_page) sel_kb++;
+			else if (has_next) { page++; sel_kb = 0; page_changed = true; }
+		} else if (left && !prev_left && has_prev) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			page--;
+			sel_kb = 0;
+			page_changed = true;
+		} else if (right && !prev_right && has_next) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hovered = -1;
+			page++;
+			sel_kb = 0;
+			page_changed = true;
+		}
+		prev_up = up; prev_down = down; prev_left = left; prev_right = right;
+		if (page_changed) {
+			needs_redraw = true;
+			continue;
 		}
 
 		// Re-render choice boxes only when visual state changes
@@ -3828,41 +4056,44 @@ static void d2008_util_normal_select(struct param_list *params)
 			needs_redraw = false;
 		}
 
-		bool up = input_down(INPUT_UP);
-		bool down = input_down(INPUT_DOWN);
-		bool left = input_down(INPUT_LEFT);
-		bool right = input_down(INPUT_RIGHT);
-		if (up && !prev_up) {
-			if (sel_kb > 0) sel_kb--;
-			else if (has_prev) { page--; sel_kb = 3; }
-		} else if (down && !prev_down) {
-			if (sel_kb + 1 < (int)on_page) sel_kb++;
-			else if (has_next) { page++; sel_kb = 0; }
-		} else if (left && !prev_left && has_prev) {
-			page--;
-			sel_kb = 0;
-		} else if (right && !prev_right && has_next) {
-			page++;
-			sel_kb = 0;
-		}
-		prev_up = up; prev_down = down; prev_left = left; prev_right = right;
-
-		if (input_down(INPUT_ACTIVATE)) {
+		if (activate) {
+			bool touch_activate = fresh_touch || pending_touch_tap;
+			pending_touch_tap = false;
 			_input_wait_until_up(INPUT_ACTIVATE);
-			if (hovered == -2 && has_prev) {
+			prev_tap_seq = ai5_touch_get_tap_seq();
+			if (touch_activate) {
+				if (hit == -2 && has_prev) {
+					page--;
+					sel_kb = 0;
+					pointer_mode = false;
+					hovered = -1;
+				} else if (hit == -3 && has_next) {
+					page++;
+					sel_kb = 0;
+					pointer_mode = false;
+					hovered = -1;
+				} else if (hit >= 0 && hit < (int)on_page) {
+					result = (uint16_t)(g->items[start_idx + (unsigned)hit].param0 + 1);
+					break;
+				}
+			} else if (pointer_mode && hovered == -2 && has_prev) {
 				page--;
 				sel_kb = 0;
-			} else if (hovered == -3 && has_next) {
+				pointer_mode = false;
+				hovered = -1;
+			} else if (pointer_mode && hovered == -3 && has_next) {
 				page++;
 				sel_kb = 0;
+				pointer_mode = false;
+				hovered = -1;
 			} else {
-				int pick = (hovered >= 0) ? hovered : sel_kb;
+				int pick = (pointer_mode && hovered >= 0) ? hovered : sel_kb;
 				if (pick >= 0 && pick < (int)on_page) {
 					result = (uint16_t)(g->items[start_idx + (unsigned)pick].param0 + 1);
 					break;
 				}
 			}
-		} else if (allow_cancel && input_down(INPUT_CANCEL)) {
+		} else if (cancel) {
 			_input_wait_until_up(INPUT_CANCEL);
 			result = 0;
 			break;

@@ -576,6 +576,7 @@ void handle_events(void)
 				input_key_event(INPUT_CANCEL, true);
 			} else {
 				touch_two_finger = false;
+				ai5_touch_mark_tap();
 				input_key_event(INPUT_ACTIVATE, true);
 				touch_press_deferred = true;
 			}

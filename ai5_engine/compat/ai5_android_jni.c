@@ -25,6 +25,7 @@ int g_ai5_exit_code = 0;
 static atomic_bool g_touch_active = false;
 static atomic_uint g_touch_x = 0;
 static atomic_uint g_touch_y = 0;
+static atomic_uint g_touch_tap_seq = 0;
 
 void ai5_android_reset_state(void)
 {
@@ -34,6 +35,7 @@ void ai5_android_reset_state(void)
 	atomic_store(&g_touch_active, false);
 	atomic_store(&g_touch_x, 0);
 	atomic_store(&g_touch_y, 0);
+	atomic_store(&g_touch_tap_seq, 0);
 	g_ai5_exit_code = 0;
 }
 
@@ -56,6 +58,16 @@ bool ai5_touch_get_pos(unsigned *x_out, unsigned *y_out)
 void ai5_touch_clear_active(void)
 {
 	atomic_store(&g_touch_active, false);
+}
+
+void ai5_touch_mark_tap(void)
+{
+	atomic_fetch_add(&g_touch_tap_seq, 1u);
+}
+
+uint32_t ai5_touch_get_tap_seq(void)
+{
+	return (uint32_t)atomic_load(&g_touch_tap_seq);
 }
 
 #ifdef __ANDROID__

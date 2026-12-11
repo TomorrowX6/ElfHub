@@ -2625,49 +2625,206 @@ static void dj3_util_koban(void)
 	archive_data_release(a6);
 }
 
-/* UTIL[70]: CDressSelect (part06.gcc on surf[11] + dressselect.a6) */
-static void dj3_util_dress_select(void)
+/* UTIL[12]: CFreeScroll — interactive vertical pan over surf[3] + tall surf[4] (AI5WIN.exe 0x473580) */
+static void dj3_util_free_scroll(void)
 {
-	struct archive_data *a6 = asset_data_load("dressselect.a6");
-	if (!a6) {
-		mem_set_var16(18, 0);
-		return;
-	}
-	int stage = 0;
-	bool prev_lmb = false, prev_rmb = false;
+	SDL_Surface *s4 = gfx_get_surface(4);
+	int max_y = (s4 && s4->h > DJ3_VIEW_H) ? (s4->h - DJ3_VIEW_H) : 0;
+	int scroll_y = 0;
+	int prev_y = -1;
+
 	_input_wait_until_up(INPUT_ACTIVATE);
 	_input_wait_until_up(INPUT_CANCEL);
+	input_wheel_set(0);
+
+	bool dragging = false;
+	int drag_start_y = 0;
+	int drag_start_scroll = 0;
+	int drag_max_dist = 0;
+	bool prev_lmb = false;
+	bool prev_rmb = false;
 
 	while (!vm_restart_requested()) {
 		vm_peek();
 		unsigned ux = 0, uy = 0;
 		cursor_get_pos(&ux, &uy);
-		uint16_t hit = dj3_a6_hit_buf(a6->data, a6->size, (int)ux, (int)uy);
+		int my = (int)uy;
 		bool lmb = input_down(INPUT_ACTIVATE);
 		bool rmb = input_down(INPUT_CANCEL);
+
 		if (rmb && !prev_rmb) {
 			_input_wait_until_up(INPUT_CANCEL);
-			stage = 0;
+			break;
+		}
+		if (input_down(INPUT_UP) && scroll_y > 0) {
+			scroll_y -= 16;
+			if (scroll_y < 0) scroll_y = 0;
+		}
+		if (input_down(INPUT_DOWN) && scroll_y < max_y) {
+			scroll_y += 16;
+			if (scroll_y > max_y) scroll_y = max_y;
+		}
+		int wheel = input_wheel_consume();
+		if (wheel != 0 && max_y > 0) {
+			scroll_y -= (wheel / 120) * 48;
+			if (scroll_y < 0) scroll_y = 0;
+			if (scroll_y > max_y) scroll_y = max_y;
+		}
+
+		if (lmb && !prev_lmb) {
+			dragging = true;
+			drag_start_y = my;
+			drag_start_scroll = scroll_y;
+			drag_max_dist = 0;
+		} else if (lmb && dragging) {
+			int dy = my - drag_start_y;
+			int ady = dy < 0 ? -dy : dy;
+			if (ady > drag_max_dist) drag_max_dist = ady;
+			if (max_y > 0 && drag_max_dist > 12) {
+				int ny = drag_start_scroll - dy;
+				if (ny < 0) ny = 0;
+				if (ny > max_y) ny = max_y;
+				scroll_y = ny;
+			}
+		} else if (!lmb && prev_lmb && dragging) {
+			dragging = false;
+			if (drag_max_dist <= 12)
+				break;
+		}
+
+		if (scroll_y != prev_y) {
+			int bg_y = (max_y > 0) ? (scroll_y * 400 / max_y) : 0;
+			SDL_Surface *s3 = gfx_get_surface(3);
+			if (s3 && s3->h >= DJ3_VIEW_H) {
+				if (bg_y > s3->h - DJ3_VIEW_H) bg_y = s3->h - DJ3_VIEW_H;
+				if (bg_y < 0) bg_y = 0;
+				gfx_copy(0, bg_y, DJ3_VIEW_W, DJ3_VIEW_H, 3, 0, 0, 0);
+			}
+			if (s4 && s4->h >= DJ3_VIEW_H) {
+				gfx_copy_alpha(0, scroll_y, DJ3_VIEW_W, DJ3_VIEW_H, 4, 0, 0, 0);
+			}
+			gfx_update();
+			prev_y = scroll_y;
+		}
+
+		prev_lmb = lmb;
+		prev_rmb = rmb;
+		vm_delay(16);
+	}
+
+	/* AI5WIN.exe 0x4735c0: v16[18] = 0 if scroll_y == 0 else 1 */
+	mem_set_var16(18, (scroll_y != 0) ? 1u : 0u);
+}
+
+/* UTIL[70]: CDressSelect (AI5WIN.exe 0x470ce0 / 0x470f30): unlocked var4[4031..4051] picker -> v16[18] */
+static void dj3_util_dress_select(void)
+{
+	int unlocked[21];
+	int count = 0;
+	for (int i = 0; i < 21; i++) {
+		if (mem_get_var4((uint32_t)(4031 + i)) == 1)
+			unlocked[count++] = i;
+	}
+	if (count == 0) {
+		mem_set_var16(18, 0);
+		return;
+	}
+
+	struct archive_data *a6 = asset_data_load("dressselect.a6");
+	gfx_copy(0, 0, DJ3_VIEW_W, DJ3_VIEW_H, 0, 0, 0, 14);
+
+	int idx = 0;
+	uint16_t result = 0;
+	bool dirty = true;
+	bool prev_lmb = false, prev_rmb = false, prev_left = false, prev_right = false;
+
+	_input_wait_until_up(INPUT_ACTIVATE);
+	_input_wait_until_up(INPUT_CANCEL);
+
+	const SDL_Rect r_prev = { 210, 320, 110, 44 };
+	const SDL_Rect r_next = { 480, 320, 110, 44 };
+	const SDL_Rect r_ok   = { 240, 386, 140, 46 };
+	const SDL_Rect r_back = { 420, 386, 140, 46 };
+
+	while (!vm_restart_requested()) {
+		vm_peek();
+		unsigned ux = 0, uy = 0;
+		cursor_get_pos(&ux, &uy);
+		int mx = (int)ux, my = (int)uy;
+		uint16_t hit = a6 ? dj3_a6_hit_buf(a6->data, a6->size, mx, my) : 0xffff;
+		bool lmb = input_down(INPUT_ACTIVATE);
+		bool rmb = input_down(INPUT_CANCEL);
+		bool lt = input_down(INPUT_LEFT);
+		bool rt = input_down(INPUT_RIGHT);
+
+		if (lt && !prev_left && idx > 0) { idx--; dirty = true; }
+		if (rt && !prev_right && idx + 1 < count) { idx++; dirty = true; }
+		prev_left = lt;
+		prev_right = rt;
+
+		if (rmb && !prev_rmb) {
+			_input_wait_until_up(INPUT_CANCEL);
+			result = 0;
 			break;
 		}
 		if (lmb && !prev_lmb) {
-			if (hit == 0x0100 && stage > 0) stage--;
-			else if (hit == 0x0101 && stage < 4) stage++;
-			else if (hit == 0x0200 || hit == 0x0000) {
+			bool in_prev = (mx >= r_prev.x && mx < r_prev.x + r_prev.w && my >= r_prev.y && my < r_prev.y + r_prev.h);
+			bool in_next = (mx >= r_next.x && mx < r_next.x + r_next.w && my >= r_next.y && my < r_next.y + r_next.h);
+			bool in_ok   = (mx >= r_ok.x && mx < r_ok.x + r_ok.w && my >= r_ok.y && my < r_ok.y + r_ok.h);
+			bool in_back = (mx >= r_back.x && mx < r_back.x + r_back.w && my >= r_back.y && my < r_back.y + r_back.h);
+
+			if ((in_prev || hit == 0x0100) && idx > 0) {
+				idx--;
+				dirty = true;
+			} else if ((in_next || hit == 0x0101) && idx + 1 < count) {
+				idx++;
+				dirty = true;
+			} else if (in_back || hit == 0x0200) {
 				_input_wait_until_up(INPUT_ACTIVATE);
+				result = 0;
 				break;
-			} else if (hit == 0x0201) {
+			} else if (in_ok || hit == 0x0201 || hit == 0x0000 || (!in_prev && !in_next && !a6)) {
 				_input_wait_until_up(INPUT_ACTIVATE);
-				stage = 0;
+				result = (uint16_t)(4031 + unlocked[idx]);
+				break;
+			} else if (hit == 0xffff && !in_prev && !in_next && !in_back) {
+				/* Gamepad A / Enter confirm */
+				_input_wait_until_up(INPUT_ACTIVATE);
+				result = (uint16_t)(4031 + unlocked[idx]);
 				break;
 			}
 		}
 		prev_lmb = lmb;
 		prev_rmb = rmb;
+
+		if (dirty) {
+			gfx_copy(0, 0, DJ3_VIEW_W, DJ3_VIEW_H, 14, 0, 0, 0);
+			gfx_blend_fill(180, 220, 440, 236, 0, 0x161b2e, 230);
+			gfx_blend_fill(r_prev.x, r_prev.y, r_prev.w, r_prev.h, 0, idx > 0 ? 0x2c3c60 : 0x222634, 235);
+			gfx_blend_fill(r_next.x, r_next.y, r_next.w, r_next.h, 0, idx + 1 < count ? 0x2c3c60 : 0x222634, 235);
+			gfx_blend_fill(r_ok.x, r_ok.y, r_ok.w, r_ok.h, 0, 0x2a5a3a, 240);
+			gfx_blend_fill(r_back.x, r_back.y, r_back.w, r_back.h, 0, 0x5c2a2a, 240);
+			SDL_Surface *s0 = gfx_get_surface(0);
+			SDL_Color white = { 255, 255, 255, 255 };
+			SDL_Color gold  = { 255, 235, 130, 255 };
+			char buf[96];
+			ui_draw_text(s0, 290, 240, "COSTUME SELECT", gold);
+			snprintf(buf, sizeof(buf), "Costume #%d  (%d / %d)", unlocked[idx] + 1, idx + 1, count);
+			ui_draw_text(s0, 290, 280, buf, white);
+			ui_draw_text(s0, r_prev.x + 24, r_prev.y + 14, "< PREV", white);
+			ui_draw_text(s0, r_next.x + 24, r_next.y + 14, "NEXT >", white);
+			ui_draw_text(s0, r_ok.x + 48,   r_ok.y + 15,   "OK", gold);
+			ui_draw_text(s0, r_back.x + 34, r_back.y + 15, "CANCEL", white);
+			gfx_update();
+			dirty = false;
+		}
 		vm_delay(16);
 	}
-	archive_data_release(a6);
-	mem_set_var16(18, (uint16_t)stage);
+
+	gfx_copy(0, 0, DJ3_VIEW_W, DJ3_VIEW_H, 14, 0, 0, 0);
+	gfx_update();
+	if (a6) archive_data_release(a6);
+	mem_set_var16(18, result);
 }
 
 /* UTIL[1400]: CElfSou (All-Elf opponent picker -> f4[0..3], v16[18]) */
@@ -2764,6 +2921,13 @@ bool dj3_handle_util(uint32_t no, struct param_list *params)
 	case 11:
 		dj3_util_parallax_pan();
 		return true;
+	case 12:
+		dj3_util_free_scroll();
+		return true;
+	case 13:
+		/* CPrizeSelect (AI5WIN.exe 0x490e60 / 0x491617): modal menu over group 100 -> param0 + 1 */
+		d2008_run_normal_select_group(100);
+		return true;
 	case 20:
 		dj3_util_rule_wipe(params);
 		return true;
@@ -2779,8 +2943,15 @@ bool dj3_handle_util(uint32_t no, struct param_list *params)
 	case 30:
 		/* Menu bar enable/disable no-op on SDL/Android */
 		return true;
+	case 50:
+		/* Strip effect delay/cut-in (void in AI5WIN.exe 0x40bb88) */
+		return true;
 	case 51:
 		dj3_util_encounter_pick(params);
+		return true;
+	case 60:
+		/* CMission (AI5WIN.exe 0x40bbf3): return 0 (no mission accepted) */
+		mem_set_var16(18, 0);
 		return true;
 	case 70:
 		dj3_util_dress_select();
