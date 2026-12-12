@@ -21,5 +21,7 @@ int  ai6_area_parse(const uint8_t *data, size_t size, Ai6Area *out);
 void ai6_area_free(Ai6Area *area);
 /* Returns matching rect index (or -1) and optionally writes its id. */
 int  ai6_area_hit(const Ai6Area *area, int x, int y, int32_t *out_id);
+/* Returns the first rect with this id, or NULL. */
+const Ai6AreaRect *ai6_area_find(const Ai6Area *area, int32_t id);
 
 #endif /* AI6_AREA_H */

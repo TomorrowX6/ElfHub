@@ -773,9 +773,33 @@ void ai6_ui_update_draw_save_load_native(Ai6Runtime *rt) {
     /* Top Page Tabs (page01..page10) */
     int num_pages = (gen == 3) ? 9 : 10;
     if (rt->sl_page >= num_pages) rt->sl_page = 0;
+    /* Gen 2/3 games ship save_load_00.area with the screen's own layout: slot rows are
+     * ids 0..9 and page tabs ids 256.. Tabs overlap; like the game, the first matching
+     * rect takes the pointer, so a lower page wins where its tab covers the next one. */
+    const Ai6Area *sl_area = ((gen == 2 && W >= 780) || (gen == 3 && is_hd)) ? &rt->ui_sl_area : NULL;
+    /* Use the file only when it has every row and tab, with the tabs above the first row;
+     * otherwise keep the whole page on the built-in layout instead of mixing the two. */
+    if (sl_area) {
+        const Ai6AreaRect *row0 = ai6_area_find(sl_area, 0);
+        const Ai6AreaRect *tab0 = ai6_area_find(sl_area, 256);
+        if (!row0 || !tab0 || tab0->bottom > row0->top) sl_area = NULL;
+        for (int i = 1; sl_area && i < 10; i++) {
+            if (!ai6_area_find(sl_area, i)) sl_area = NULL;
+        }
+        for (int p = 1; sl_area && p < num_pages; p++) {
+            if (!ai6_area_find(sl_area, 256 + p)) sl_area = NULL;
+        }
+    }
+    int32_t sl_hit_id = -1;
+    if (sl_area) ai6_area_hit(sl_area, rt->mouse_x - ox, rt->mouse_y - oy, &sl_hit_id);
     for (int p = num_pages - 1; p >= 0; p--) {
         int tx, ty, tw, th, htx, htw;
-        if (is_hd && gen == 3) {
+        const Ai6AreaRect *tab_r = sl_area ? ai6_area_find(sl_area, 256 + p) : NULL;
+        if (tab_r) {
+            tx = ox + tab_r->left; ty = oy + tab_r->top;
+            tw = tab_r->right - tab_r->left; th = tab_r->bottom - tab_r->top;
+            htx = tx; htw = tw;
+        } else if (is_hd && gen == 3) {
             tx = ox + 300 + p * 76; ty = oy; tw = 100; th = 28;
             htx = tx + 12; htw = 76;
         } else if (W >= 780) {
@@ -788,7 +812,8 @@ void ai6_ui_update_draw_save_load_native(Ai6Runtime *rt) {
             htx = tx; htw = tw;
         }
         int sel = (p == rt->sl_page);
-        int hov = nui_pt_in(rt->mouse_x, rt->mouse_y, htx, ty, htw, th + 12);
+        int hov = tab_r ? (sl_hit_id == 256 + p)
+                        : nui_pt_in(rt->mouse_x, rt->mouse_y, htx, ty, htw, th + 12);
         int st = sel ? 2 : (hov ? 1 : 0);
         if (gen == 1) {
             int row = p / 5, col = p % 5;
@@ -798,7 +823,7 @@ void ai6_ui_update_draw_save_load_native(Ai6Runtime *rt) {
             nui_blit(&rt->screen, tx, ty, &rt->ui_saveload, col * 92, row * 96 + st * 24, 92, 24, 1);
         } else if (gen == 3 && is_hd) {
             int row = p / 5, col = p % 5;
-            nui_blit(&rt->screen, tx, ty, &rt->ui_saveload, col * 100, row * 112 + st * 28, 100, 28, 1);
+            nui_blit(&rt->screen, tx, ty, &rt->ui_saveload, col * 110, row * 112 + st * 28, 110, 28, 1);
         } else {
             ai6_ui_draw_rect(&rt->screen, tx, ty, tw - 2, th,
                              sel ? 28 : hov ? 24 : 14,
@@ -828,13 +853,21 @@ void ai6_ui_update_draw_save_load_native(Ai6Runtime *rt) {
         row_h = row_step - 3;
     }
 
+    const Ai6AreaRect *row0_r = sl_area ? ai6_area_find(sl_area, 0) : NULL;
+    if (row0_r) {
+        list_x = ox + row0_r->left;
+        list_w = row0_r->right - row0_r->left;
+    }
+
     int hovered_slot = -1;
     for (int i = 0; i < 10; i++) {
         int slot = rt->sl_page * 10 + i + 1;
-        int ry = list_y0 + i * row_step;
+        const Ai6AreaRect *row_r = sl_area ? ai6_area_find(sl_area, i) : NULL;
+        int ry = row_r ? oy + row_r->top : list_y0 + i * row_step;
         int exists = (slot >= 1 && slot <= 100) ? (int)rt->sl_slot_exists[slot] : 0;
         int is_latest = (slot == rt->sl_latest_slot);
-        int ptr_hov = nui_pt_in(rt->mouse_x, rt->mouse_y, list_x, ry, list_w, row_step);
+        int ptr_hov = row_r ? (sl_hit_id == i)
+                            : nui_pt_in(rt->mouse_x, rt->mouse_y, list_x, ry, list_w, row_step);
         if (ptr_hov && (rt->mouse_moved || rt->mouse_clicked)) {
             rt->sl_hover = i;
         }
