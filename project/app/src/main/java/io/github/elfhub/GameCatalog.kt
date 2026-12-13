@@ -1824,6 +1824,12 @@ object GameCatalog {
         "kisaku" to "kisaku-anim"
     )
     private const val LOCAL_AI5_EDITION_FILE = ".elfhub-ai5-edition"
+    private val AI5_GAME_CONFIG_NAMES = setOf(
+        "ai5han.ini", "syuusak2.ini", "hanclub.ini", "ai5chn.ini", "ai5win.cini",
+        "ai5win_chs.ini", "ai5win_cn.ini", "ai5chs.ini", "ai5cn.ini",
+        "ai5eng.ini", "ai5win.ini", "syuusaku.ini", "shuusaku.ini",
+        "aiwin.ini", "kisakudvd.ini", "hagesaku.ini", "ai.ini", "fanclub.ini"
+    )
 
     internal fun preserveLocalAi5Edition(
         gameRoot: File, gameId: String, sourceFolderName: String?, sourceWrappers: List<String>
@@ -1891,7 +1897,7 @@ object GameCatalog {
                 (scanDir != gameDir && normalizeForMatch(gameDir.name) == editionName) ||
                     sourceWrappers.any { normalizeForMatch(it) == editionName }
 
-            val iniTitles = extractIniTitles(scanSnap.iniFiles)
+            val iniTitles = extractAi5EditionTitles(scanSnap)
             val hasEditionFiles = when (knownEntry.id) {
                 "yuno" -> scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
                     iniTitles.any { raw ->
@@ -1935,7 +1941,7 @@ object GameCatalog {
                 else -> false
             }
             if (hasEditionFiles) return editionId
-            if (extractIniTitles(scanSnap.iniFiles.filterNot { isInstallerIni(it) }).any {
+            if (iniTitles.any {
                     val title = normalizeForMatch(it)
                     title == normalizeForMatch(knownEntry.id) || title == normalizeForMatch(knownEntry.titleJa) ||
                         title == normalizeForMatch(knownEntry.titleZh)
@@ -1971,7 +1977,7 @@ object GameCatalog {
             return "refrain_blue"
         }
 
-        val iniTitles = extractIniTitles(scanSnap.iniFiles)
+        val iniTitles = extractAi5EditionTitles(scanSnap)
         for (rawTitle in iniTitles) {
             val trimmed = rawTitle.trim()
             val norm = normalizeForMatch(trimmed)
@@ -2037,9 +2043,12 @@ object GameCatalog {
             snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
             snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
-    private fun isInstallerIni(ini: File): Boolean {
-        val name = ini.name.lowercase(Locale.ROOT)
-        return name.contains("setup") || name.contains("install") || name.contains("uninst")
+    private fun extractAi5EditionTitles(snapshot: DirSnapshot): List<String> {
+        val gameConfigs = snapshot.filesMatching { it in AI5_GAME_CONFIG_NAMES }
+        val nestedConfig = snapshot.subdirsMatching { it == "elfimage" }.firstOrNull()
+            ?.let { DirSnapshot.capture(it)?.existingFile("ai5win.ini") }
+        val metadata = snapshot.existingFile("id.ini")
+        return extractIniTitles(gameConfigs + listOfNotNull(nestedConfig, metadata), editionEvidence = true)
     }
 
     /**
@@ -2534,14 +2543,16 @@ object GameCatalog {
         return sb.toString()
     }
 
-    private fun extractIniTitles(files: List<File>): List<String> {
+    private fun extractIniTitles(files: List<File>, editionEvidence: Boolean = false): List<String> {
         val iniFiles = files.filter {
-            it.name.lowercase(Locale.ROOT).endsWith(".ini") && it.length() in 1L..(128L * 1024L)
+            (editionEvidence || it.name.lowercase(Locale.ROOT).endsWith(".ini")) &&
+                it.length() in 1L..(128L * 1024L)
         }
         if (iniFiles.isEmpty()) return emptyList()
 
         val titles = LinkedHashSet<String>()
         for (ini in iniFiles) {
+            val cdMetadataOnly = editionEvidence && ini.name.equals("id.ini", ignoreCase = true)
             for (text in readTextCandidates(ini)) {
                 var currentSection = ""
                 text.lineSequence().forEach { rawLine ->
@@ -2556,6 +2567,7 @@ object GameCatalog {
                     val eq = line.indexOf('=')
                     if (eq <= 0) return@forEach
                     val key = line.substring(0, eq).trim().lowercase(Locale.ROOT)
+                    if (cdMetadataOnly && (currentSection != "cdinfo" || key != "name")) return@forEach
                     val isAllowedName = key == "name" &&
                         (currentSection == "cdinfo" || currentSection == "config" || currentSection == "game")
                     if (key == "title" || key == "gametitle" || key == "windowtitle" ||
