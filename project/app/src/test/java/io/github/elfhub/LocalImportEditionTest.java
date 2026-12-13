@@ -227,6 +227,17 @@ public class LocalImportEditionTest {
         }
     }
 
+    @Test
+    public void gameConfigStripsWhitespacePrefixedSemicolonFromLastTitle() throws Exception {
+        File source = temporary.newFolder("yuno");
+        writeSyntheticGame(source);
+        String title = "YU-NO - The Girl that Chants Love at the Edge of the World";
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                ("[CONFIG]\nTITLE=" + title + "\nTITLE=" + title + " ; English\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+        assertEquals("yuno-eng", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno")));
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }

@@ -2622,7 +2622,7 @@ object GameCatalog {
                         currentSection = line.substring(1, line.length - 1).trim().lowercase(Locale.ROOT)
                         return@forEach
                     }
-                    val eq = line.indexOf('=')
+                    val eq = if (editionEvidence) line.indexOfAny(charArrayOf('=', ':')) else line.indexOf('=')
                     if (eq <= 0) return@forEach
                     val key = line.substring(0, eq).trim().lowercase(Locale.ROOT)
                     val isAllowedName = key == "name" &&
@@ -2631,7 +2631,11 @@ object GameCatalog {
                         ((currentSection == "config" && key == "title") ||
                             (currentSection == "game" && key == "apptitle"))
                     ) {
-                        configTitle = line.substring(eq + 1).trim()
+                        val rawValue = line.substring(eq + 1)
+                        val comment = rawValue.indices.firstOrNull {
+                            it > 0 && rawValue[it] == ';' && rawValue[it - 1] in " \t\r\n\u000b\u000c"
+                        }
+                        configTitle = rawValue.substring(0, comment ?: rawValue.length).trim()
                     } else if (!editionEvidence && (key == "title" || key == "gametitle" || key == "windowtitle" ||
                         key == "gamename" || isAllowedName)
                     ) {
