@@ -1957,6 +1957,9 @@ object GameCatalog {
                     else -> false
                 }
                 if (isEditionTitle) return editionId
+                if (knownEntry.id == "kisaku" && raw.contains("kisaku", ignoreCase = true)) {
+                    return knownEntry.ai5GameId
+                }
                 if (normalizeForMatch(raw) in baseTitles) return knownEntry.ai5GameId
             }
 

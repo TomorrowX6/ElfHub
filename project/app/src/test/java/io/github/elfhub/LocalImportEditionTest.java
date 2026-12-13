@@ -205,6 +205,15 @@ public class LocalImportEditionTest {
         assertEquals("yuno", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno")));
     }
 
+    @Test
+    public void quotedKisakuConfigTitleOverridesAnimationFolder() throws Exception {
+        File source = temporary.newFolder("kisaku-anim");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                "[CONFIG]\nTITLE=\"kisaku\"\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku", detectKisaku(source));
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }
