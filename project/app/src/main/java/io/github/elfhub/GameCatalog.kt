@@ -2609,6 +2609,8 @@ object GameCatalog {
         for (ini in iniFiles) {
             for (text in readTextCandidates(ini)) {
                 var currentSection = ""
+                var configTitle: String? = null
+                var fallbackTitle: String? = null
                 text.lineSequence().forEach { rawLine ->
                     val line = rawLine.trim()
                     if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) {
@@ -2623,13 +2625,21 @@ object GameCatalog {
                     val key = line.substring(0, eq).trim().lowercase(Locale.ROOT)
                     val isAllowedName = key == "name" &&
                         (currentSection == "cdinfo" || currentSection == "config" || currentSection == "game")
-                    if (key == "title" || key == "gametitle" || key == "windowtitle" ||
-                        key == "gamename" || isAllowedName ||
-                        (editionEvidence && currentSection == "game" && key == "apptitle")
+                    if (editionEvidence &&
+                        ((currentSection == "config" && key == "title") ||
+                            (currentSection == "game" && key == "apptitle"))
+                    ) {
+                        configTitle = line.substring(eq + 1).trim()
+                    } else if (key == "title" || key == "gametitle" || key == "windowtitle" ||
+                        key == "gamename" || isAllowedName
                     ) {
                         val value = line.substring(eq + 1).trim().trim('"')
-                        if (value.isNotEmpty()) titles += value
+                        if (editionEvidence) fallbackTitle = value
+                        else if (value.isNotEmpty()) titles += value
                     }
+                }
+                if (editionEvidence) {
+                    (configTitle ?: fallbackTitle)?.takeIf { it.isNotEmpty() }?.let { titles += it }
                 }
             }
         }

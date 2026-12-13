@@ -186,6 +186,25 @@ public class LocalImportEditionTest {
         assertEquals("kisaku-anim", detectKisaku(source));
     }
 
+    @Test
+    public void lastGameConfigTitleWins() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                "[CONFIG]\nTITLE=kisaku\nTITLE=kisaku-anim\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku-anim", detectKisaku(source));
+    }
+
+    @Test
+    public void quotedEnglishYunoMetadataDoesNotSelectEnglishEdition() throws Exception {
+        File source = temporary.newFolder("yuno");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "ID.INI").toPath(),
+                ("[CDINFO]\nTITLE=\"YU-NO - The Girl that Chants Love at the Edge of the World\"\n")
+                        .getBytes(StandardCharsets.US_ASCII));
+        assertEquals("yuno", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno")));
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }
