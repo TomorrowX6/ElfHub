@@ -42,7 +42,7 @@ enum asset_type {
 #define NR_ASSET_TYPES (ASSET_SYSSE+1)
 };
 
-void asset_init(void);
+void asset_init(bool auto_select_mes);
 void asset_fini(void);
 
 bool asset_set_voice_archive(const char *name);
