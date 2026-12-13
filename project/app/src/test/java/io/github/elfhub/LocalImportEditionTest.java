@@ -107,6 +107,20 @@ public class LocalImportEditionTest {
         assertEquals("kisaku-anim", detectKisaku(source));
     }
 
+    @Test
+    public void setupTitleDoesNotOverrideEditionFolder() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File source = temporary.newFolder("kisaku-anim");
+        Files.write(new File(source, "AI5WIN.INI").toPath(), "[FILE]\n".getBytes(StandardCharsets.US_ASCII));
+        Files.write(new File(source, "START.MES").toPath(), new byte[]{0});
+        writeEditionTitle(source, "SETUP.INI", "kisaku");
+        assertEquals("kisaku-anim", detectKisaku(source));
+
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "kisaku");
+        promoteArchive(source, gameRoot);
+        assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }
