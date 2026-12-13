@@ -4,6 +4,7 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Locale
 
 enum class ElfEngine(val id: String, val displayName: String) {
@@ -1826,14 +1827,21 @@ object GameCatalog {
 
     internal fun preserveLocalAi5Edition(gameRoot: File, gameId: String, sourceFolderName: String?) {
         val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
+        val entry = findById(gameId)
+        val editionId = AI5_EDITION_IDS[entry?.id]
+        if (editionId != null && matchesLocalAi5Edition(marker, editionId)) return
         Files.deleteIfExists(marker.toPath())
-        val entry = findById(gameId) ?: return
-        val editionId = AI5_EDITION_IDS[entry.id] ?: return
+        if (entry == null || editionId == null) return
         val snapshot = DirSnapshot.capture(gameRoot) ?: return
         if (detectAi5GameId(snapshot, entry, alreadyResolved = true, sourceFolderName = sourceFolderName) == editionId) {
             marker.writeText(editionId)
         }
     }
+
+    private fun matchesLocalAi5Edition(marker: File, editionId: String): Boolean =
+        Files.isRegularFile(marker.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            marker.length() == editionId.length.toLong() &&
+            runCatching { marker.readText() }.getOrNull() == editionId
 
     /**
      * Resolves the exact `nunuhara/ai5-sdl2` `--game` ID for an AI5WIN directory, including
@@ -1943,9 +1951,7 @@ object GameCatalog {
             if (detectedId == knownEntry.ai5GameId) {
                 val editionId = AI5_EDITION_IDS.getValue(knownEntry.id)
                 val marker = scanSnap.existingFile(LOCAL_AI5_EDITION_FILE)
-                if (marker != null && marker.length() == editionId.length.toLong() &&
-                    runCatching { marker.readText() }.getOrNull() == editionId
-                ) {
+                if (marker != null && matchesLocalAi5Edition(marker, editionId)) {
                     return editionId
                 }
             }

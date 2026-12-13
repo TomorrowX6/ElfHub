@@ -39,6 +39,19 @@ public class LocalImportEditionTest {
         assertEquals("doukyuusei2", GameList.INSTANCE.findInstalledById(context, "doukyuusei2").getAi5GameId());
     }
 
+    @Test
+    public void reimportingAnInstalledFolderKeepsItsEdition() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        checkPromotion("kisaku", "kisaku-anim", "kisaku-anim");
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "kisaku");
+        File copy = temporary.newFolder("backup", "kisaku");
+        for (File file : gameRoot.listFiles()) {
+            Files.copy(file.toPath(), new File(copy, file.getName()).toPath());
+        }
+        InstallManager.INSTANCE.promoteLocalImport$app_debug(copy, gameRoot, null);
+        assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
+    }
+
     private void checkPromotion(String slug, String editionFolder, String nativeId) throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File source = temporary.newFolder(editionFolder);
