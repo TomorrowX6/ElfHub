@@ -1824,13 +1824,13 @@ object GameCatalog {
     )
     private const val LOCAL_AI5_EDITION_FILE = ".elfhub-ai5-edition"
 
-    internal fun preserveLocalAi5Edition(gameRoot: File, gameId: String, sourceFolders: List<String>) {
+    internal fun preserveLocalAi5Edition(gameRoot: File, gameId: String, sourceFolderName: String?) {
         val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
         Files.deleteIfExists(marker.toPath())
         val entry = findById(gameId) ?: return
         val editionId = AI5_EDITION_IDS[entry.id] ?: return
         val snapshot = DirSnapshot.capture(gameRoot) ?: return
-        if (detectAi5GameId(snapshot, entry, alreadyResolved = true, sourceFolders = sourceFolders) == editionId) {
+        if (detectAi5GameId(snapshot, entry, alreadyResolved = true, sourceFolderName = sourceFolderName) == editionId) {
             marker.writeText(editionId)
         }
     }
@@ -1857,7 +1857,7 @@ object GameCatalog {
         snapshot: DirSnapshot,
         knownEntry: ElfCatalogEntry? = null,
         alreadyResolved: Boolean = false,
-        sourceFolders: List<String> = emptyList()
+        sourceFolderName: String? = null
     ): String? {
         if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
@@ -1868,11 +1868,8 @@ object GameCatalog {
         val scanDir = scanSnap.dir
 
         if (knownEntry != null) {
-            val dirNamesNorm = buildList {
-                if (!gameDir.name.startsWith(".import_")) add(normalizeForMatch(gameDir.name))
-                if (scanDir != gameDir && !scanDir.name.startsWith(".import_")) add(normalizeForMatch(scanDir.name))
-                sourceFolders.forEach { add(normalizeForMatch(it)) }
-            }.joinToString(" | ")
+            val folderName = sourceFolderName ?: scanDir.name
+            val dirNamesNorm = if (folderName.startsWith(".import_")) "" else normalizeForMatch(folderName)
 
             val detectedId = when (knownEntry.id) {
                 "yuno" -> if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||

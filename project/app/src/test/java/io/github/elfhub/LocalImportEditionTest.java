@@ -12,7 +12,6 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.nio.file.Files;
-import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -30,18 +29,32 @@ public class LocalImportEditionTest {
         checkPromotion("doukyuusei2", "doukyuusei2 dl", "doukyuusei2-dl");
     }
 
+    @Test
+    public void wrapperNameDoesNotChangeEditionOfInnerGameFolder() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File source = temporary.newFolder("DL", "doukyuusei2");
+        writeSyntheticGame(source);
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "doukyuusei2");
+        InstallManager.INSTANCE.promoteLocalImport$app_debug(source, gameRoot, null);
+        assertEquals("doukyuusei2", GameList.INSTANCE.findInstalledById(context, "doukyuusei2").getAi5GameId());
+    }
+
     private void checkPromotion(String slug, String editionFolder, String nativeId) throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File source = temporary.newFolder(editionFolder);
-        Files.write(new File(source, "AI5WIN.INI").toPath(), new byte[0]);
-        Files.write(new File(source, "START.MES").toPath(), new byte[]{0});
+        writeSyntheticGame(source);
         ElfCatalogEntry entry = GameCatalog.INSTANCE.findById(slug);
         assertEquals(nativeId, GameCatalog.INSTANCE.detectAi5GameId(source, entry));
 
         File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), slug);
-        InstallManager.INSTANCE.promoteLocalImport$app_debug(source, gameRoot, Collections.singletonList(editionFolder));
+        InstallManager.INSTANCE.promoteLocalImport$app_debug(source, gameRoot, null);
         InstalledGame game = GameList.INSTANCE.findInstalledById(context, slug);
         assertNotNull(game);
         assertEquals(nativeId, game.getAi5GameId());
+    }
+
+    private static void writeSyntheticGame(File dir) throws Exception {
+        Files.write(new File(dir, "AI5WIN.INI").toPath(), new byte[0]);
+        Files.write(new File(dir, "START.MES").toPath(), new byte[]{0});
     }
 }

@@ -498,12 +498,15 @@ object InstallManager {
                 val (gameRoot, detectedEngine) = found
                     ?: throw IOException(lctx.getString(R.string.directory_no_game))
 
-                val sourceFolders = generateSequence(gameRoot) { it.parentFile }
-                    .takeWhile { it.canonicalFile != staging.canonicalFile }
-                    .map { it.name }
-                    .filterNot { it.startsWith(".import_") }
-                    .toList()
-                val hints = sourceFolders.take(2) + listOfNotNull(displayName)
+                val hints = buildList {
+                    if (gameRoot.canonicalFile != staging.canonicalFile && !gameRoot.name.startsWith(".import_")) {
+                        add(gameRoot.name)
+                        gameRoot.parentFile
+                            ?.takeIf { it.canonicalFile != staging.canonicalFile && !it.name.startsWith(".import_") }
+                            ?.let { add(it.name) }
+                    }
+                    displayName?.let { add(it) }
+                }
                 val (destId, matchedEntry) = resolveImportTarget(lctx, gameRoot, detectedEngine, hints, targetGameId)
                 if (cancelled.get()) throw InstallCancelledException()
                 if (ElfRuntimeUtils.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
@@ -517,7 +520,7 @@ object InstallManager {
                     )
                 }
 
-                promoteLocalImport(gameRoot, File(gamesDir, destId), sourceFolders)
+                promoteLocalImport(gameRoot, File(gamesDir, destId))
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
@@ -652,8 +655,8 @@ object InstallManager {
         return lctx.getString(R.string.import_success)
     }
 
-    internal fun promoteLocalImport(gameRoot: File, finalDir: File, sourceFolders: List<String>) {
-        GameCatalog.preserveLocalAi5Edition(gameRoot, finalDir.name, sourceFolders)
+    internal fun promoteLocalImport(gameRoot: File, finalDir: File, sourceFolderName: String? = null) {
+        GameCatalog.preserveLocalAi5Edition(gameRoot, finalDir.name, sourceFolderName)
         replaceDirectoryAtomically(gameRoot, finalDir)
     }
 
@@ -1022,7 +1025,8 @@ object InstallManager {
                     )
                 }
 
-                promoteLocalImport(stagedRoot, File(gamesDir, destId), folderHints)
+                val sourceFolderName = gameRoot.folderName.takeIf { stagedRoot.canonicalFile == stageDir }
+                promoteLocalImport(stagedRoot, File(gamesDir, destId), sourceFolderName)
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
