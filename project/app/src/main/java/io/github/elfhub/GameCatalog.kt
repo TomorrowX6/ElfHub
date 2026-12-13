@@ -3,6 +3,7 @@ package io.github.elfhub
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.charset.Charset
+import java.nio.file.Files
 import java.util.Locale
 
 enum class ElfEngine(val id: String, val displayName: String) {
@@ -1815,7 +1816,24 @@ object GameCatalog {
         return scoreCorpus(corpus, corpus, emptyList(), detectedEngine)
     }
 
-    private val VARIANT_AI5_GAME_IDS = setOf("yuno", "shangrlia", "doukyuusei2", "kisaku")
+    private val AI5_EDITION_IDS = mapOf(
+        "yuno" to "yuno-eng",
+        "shangrlia" to "shangrlia2",
+        "doukyuusei2" to "doukyuusei2-dl",
+        "kisaku" to "kisaku-anim"
+    )
+    private const val LOCAL_AI5_EDITION_FILE = ".elfhub-ai5-edition"
+
+    internal fun preserveLocalAi5Edition(gameRoot: File, gameId: String, sourceFolders: List<String>) {
+        val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
+        Files.deleteIfExists(marker.toPath())
+        val entry = findById(gameId) ?: return
+        val editionId = AI5_EDITION_IDS[entry.id] ?: return
+        val snapshot = DirSnapshot.capture(gameRoot) ?: return
+        if (detectAi5GameId(snapshot, entry, alreadyResolved = true, sourceFolders = sourceFolders) == editionId) {
+            marker.writeText(editionId)
+        }
+    }
 
     /**
      * Resolves the exact `nunuhara/ai5-sdl2` `--game` ID for an AI5WIN directory, including
@@ -1827,7 +1845,7 @@ object GameCatalog {
      * full-directory/PE-executable matching.
      */
     fun detectAi5GameId(gameDir: File, knownEntry: ElfCatalogEntry? = null): String? {
-        if (knownEntry != null && knownEntry.id !in VARIANT_AI5_GAME_IDS) {
+        if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
         }
         val snapshot = DirSnapshot.capture(gameDir)
@@ -1838,9 +1856,10 @@ object GameCatalog {
     fun detectAi5GameId(
         snapshot: DirSnapshot,
         knownEntry: ElfCatalogEntry? = null,
-        alreadyResolved: Boolean = false
+        alreadyResolved: Boolean = false,
+        sourceFolders: List<String> = emptyList()
     ): String? {
-        if (knownEntry != null && knownEntry.id !in VARIANT_AI5_GAME_IDS) {
+        if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
         }
 
@@ -1852,9 +1871,10 @@ object GameCatalog {
             val dirNamesNorm = buildList {
                 if (!gameDir.name.startsWith(".import_")) add(normalizeForMatch(gameDir.name))
                 if (scanDir != gameDir && !scanDir.name.startsWith(".import_")) add(normalizeForMatch(scanDir.name))
+                sourceFolders.forEach { add(normalizeForMatch(it)) }
             }.joinToString(" | ")
 
-            return when (knownEntry.id) {
+            val detectedId = when (knownEntry.id) {
                 "yuno" -> if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
                     dirNamesNorm.contains("yuno eng") || dirNamesNorm.contains("ai5eng") ||
                     extractIniTitles(scanSnap.iniFiles).any { raw ->
@@ -1923,6 +1943,16 @@ object GameCatalog {
                 }
                 else -> knownEntry.ai5GameId ?: knownEntry.id
             }
+            if (detectedId == knownEntry.ai5GameId) {
+                val editionId = AI5_EDITION_IDS.getValue(knownEntry.id)
+                val marker = scanSnap.existingFile(LOCAL_AI5_EDITION_FILE)
+                if (marker != null && marker.length() == editionId.length.toLong() &&
+                    runCatching { marker.readText() }.getOrNull() == editionId
+                ) {
+                    return editionId
+                }
+            }
+            return detectedId
         }
 
         if (scanSnap.hasFile("ai5eng.ini") || scanSnap.hasFile("ai5eng.exe")) return "yuno-eng"
