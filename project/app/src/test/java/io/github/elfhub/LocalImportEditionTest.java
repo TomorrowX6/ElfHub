@@ -238,6 +238,62 @@ public class LocalImportEditionTest {
         assertEquals("yuno-eng", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno")));
     }
 
+    @Test
+    public void nativeConfigSectionSyntaxAndContinuationSelectEdition() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        for (String ini : new String[]{
+                "[CONFIG] ; Game settings\nTITLE=kisaku-anim\n",
+                "[CONFIG]\nTITLE=kisaku\n  kisaku-anim\n"
+        }) {
+            Files.write(new File(source, "AI5WIN.INI").toPath(), ini.getBytes(StandardCharsets.US_ASCII));
+            assertEquals(ini, "kisaku-anim", detectKisaku(source));
+        }
+    }
+
+    @Test
+    public void shiftJisAnimationTitleWinsOverAsciiSubtitle() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                "[CONFIG]\nTITLE=鬼作アニメ Kisaku\n".getBytes(java.nio.charset.Charset.forName("windows-31j")));
+        assertEquals("kisaku-anim", detectKisaku(source));
+    }
+
+    @Test
+    public void englishYunoTitleMustMatchExactlyAfterNativeParsing() throws Exception {
+        File source = temporary.newFolder("yuno");
+        writeSyntheticGame(source);
+        String title = "YU-NO - The Girl that Chants Love at the Edge of the World";
+        File config = new File(source, "AI5WIN.INI");
+        File metadata = new File(source, "ID.INI");
+        for (String ini : new String[]{"[ CONFIG ]\nTITLE=" + title, "[CONFIG]\nTITLE=yu" + title.substring(2)}) {
+            Files.write(config.toPath(), ini.getBytes(StandardCharsets.US_ASCII));
+            assertEquals("yuno", detectYuno(source));
+        }
+        Files.write(config.toPath(), "[FILE]\n".getBytes(StandardCharsets.US_ASCII));
+        for (String id : new String[]{"TITLE=" + title + " \n", "TITLE=YU-NO\nNAME=" + title}) {
+            Files.write(metadata.toPath(), id.getBytes(StandardCharsets.US_ASCII));
+            assertEquals("yuno", detectYuno(source));
+        }
+    }
+
+    @Test
+    public void recognizedYunoConfigTitleWinsOverEnglishSignatureAndMetadata() throws Exception {
+        File source = temporary.newFolder("yuno");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(), "[CONFIG]\nTITLE=YU-NO\n".getBytes(StandardCharsets.US_ASCII));
+        Files.write(new File(source, "ID.INI").toPath(),
+                "TITLE=YU-NO - The Girl that Chants Love at the Edge of the World\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("yuno", detectYuno(source));
+        Files.write(new File(source, "AI5ENG.EXE").toPath(), new byte[]{0});
+        assertEquals("yuno", detectYuno(source));
+    }
+
+    private static String detectYuno(File source) {
+        return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno"));
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }

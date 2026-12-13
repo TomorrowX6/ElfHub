@@ -1909,8 +1909,12 @@ object GameCatalog {
 
             val baseTitles = setOf(knownEntry.id, knownEntry.titleJa, knownEntry.titleZh).map(::normalizeForMatch)
             val (configTitles, metadataTitles) = extractAi5EditionTitles(scanSnap, encoding)
+            if (knownEntry.id == "yuno") {
+                configTitles.firstNotNullOfOrNull(::matchYunoEditionTitle)?.let { return it }
+                if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini")) return editionId
+                metadataTitles.firstNotNullOfOrNull(::matchYunoEditionTitle)?.let { return it }
+            }
             val hasEditionFiles = when (knownEntry.id) {
-                "yuno" -> scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini")
                 "shangrlia" -> scanSnap.anyFileMatching { it.contains("shangrlia2") }
                 "doukyuusei2" -> hasDoukyuusei2DlArchive(scanSnap.arcFiles)
                 "kisaku" -> {
@@ -1923,14 +1927,8 @@ object GameCatalog {
                 else -> false
             }
             if (hasEditionFiles) return editionId
-            for (raw in configTitles + metadataTitles) {
+            for (raw in if (knownEntry.id == "yuno") emptyList() else configTitles + metadataTitles) {
                 val isEditionTitle = when (knownEntry.id) {
-                    "yuno" -> {
-                        val t = raw.trim()
-                        val n = normalizeForMatch(t)
-                        t.equals("YU-NO - The Girl that Chants Love at the Edge of the World", ignoreCase = true) ||
-                            n.contains("yuno eng") || n.contains("ai5eng")
-                    }
                     "shangrlia" -> {
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
@@ -1979,6 +1977,8 @@ object GameCatalog {
             ) editionId else knownEntry.ai5GameId
         }
 
+        val (configTitles, metadataTitles) = extractAi5EditionTitles(scanSnap, encoding)
+        configTitles.firstNotNullOfOrNull(::matchYunoEditionTitle)?.let { return it }
         if (scanSnap.hasFile("ai5eng.ini") || scanSnap.hasFile("ai5eng.exe")) return "yuno-eng"
         if (scanSnap.hasFile("syuusaku.ini") || scanSnap.hasFile("shuusaku.ini") ||
             scanSnap.hasFile("syuusaku.exe") || scanSnap.hasFile("shuusaku.exe")
@@ -1992,15 +1992,10 @@ object GameCatalog {
             return "refrain_blue"
         }
 
-        val (configTitles, metadataTitles) = extractAi5EditionTitles(scanSnap, encoding)
         for (rawTitle in configTitles + metadataTitles) {
             val trimmed = rawTitle.trim()
             val norm = normalizeForMatch(trimmed)
-            if (trimmed.equals("YU-NO - The Girl that Chants Love at the Edge of the World", ignoreCase = true) ||
-                norm.contains("yuno eng") || norm.contains("ai5eng")
-            ) {
-                return "yuno-eng"
-            }
+            matchYunoEditionTitle(rawTitle)?.let { return it }
             if (trimmed.contains("ｼｬﾝｸﾞﾘﾗ2") || trimmed.contains("ｼｬﾝｸﾞﾘﾗ２") ||
                 trimmed.contains("シャングリラ2") || trimmed.contains("シャングリラ２") ||
                 norm.contains("shangrlia2") || norm.contains("shangrlia 2")
@@ -2058,6 +2053,13 @@ object GameCatalog {
             snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
             snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
+    private fun matchYunoEditionTitle(title: String): String? = when {
+        title == "YU-NO - The Girl that Chants Love at the Edge of the World" -> "yuno-eng"
+        title.contains("YU-NO", ignoreCase = true) || title.contains("この世の果てで恋を唄う少女") ||
+            title.contains("在世界尽头咏唱恋曲的少女") -> "yuno"
+        else -> null
+    }
+
     private fun selectAi5GameConfig(snapshot: DirSnapshot, encoding: String): File? {
         if (encoding != AppSettings.ENCODING_CP932) {
             val hasChs = snapshot.hasFile("chs.arc")
@@ -2106,7 +2108,58 @@ object GameCatalog {
             val bytes = value.toByteArray(Charsets.ISO_8859_1)
             sequenceOf(String(bytes, Charsets.UTF_8), String(bytes, SHIFT_JIS), String(bytes, GBK))
         }?.distinct()?.toList().orEmpty()
-        return extractIniTitles(listOfNotNull(config), editionEvidence = true) to metadataTitles
+        return config?.let { extractAi5ConfigTitles(it, encoding) }.orEmpty() to metadataTitles
+    }
+
+    private fun extractAi5ConfigTitles(file: File, encoding: String): List<String> {
+        if (file.length() !in 1L..(128L * 1024L)) return emptyList()
+        val text = readIniPrefix(file, file.length().toInt()) ?: return emptyList()
+        var section = ""
+        var key = ""
+        var title: String? = null
+        text.removePrefix("\u00ef\u00bb\u00bf").lineSequence().forEach { raw ->
+            val line = raw.trim(::isAi5IniSpace)
+            if (line.isEmpty() || line.startsWith(';') || line.startsWith('#')) return@forEach
+            if (key.isNotEmpty() && isAi5IniSpace(raw.first())) {
+                if (isAi5ConfigTitle(section, key)) title = stripAi5IniComment(line)
+            } else if (line.startsWith('[')) {
+                val name = stripAi5IniComment(line.substring(1))
+                val end = name.indexOf(']')
+                if (end >= 0) {
+                    section = name.substring(0, end).lowercase(Locale.ROOT)
+                    key = ""
+                }
+            } else {
+                val assignment = stripAi5IniComment(line)
+                val separator = assignment.indexOfAny(charArrayOf('=', ':'))
+                if (separator >= 0) {
+                    key = assignment.substring(0, separator).trimEnd(::isAi5IniSpace).lowercase(Locale.ROOT)
+                    if (isAi5ConfigTitle(section, key)) {
+                        title = assignment.substring(separator + 1).trim(::isAi5IniSpace)
+                    }
+                }
+            }
+        }
+        val bytes = title?.takeIf { it.isNotEmpty() }?.toByteArray(Charsets.ISO_8859_1) ?: return emptyList()
+        val cp932 = Charset.forName("windows-31j")
+        val primary = when (encoding) {
+            AppSettings.ENCODING_CP936 -> GBK
+            AppSettings.ENCODING_UTF8 -> Charsets.UTF_8
+            else -> cp932
+        }
+        return listOf(primary, cp932, GBK).distinct().map { String(bytes, it) }
+    }
+
+    private fun isAi5ConfigTitle(section: String, key: String): Boolean =
+        (section == "config" && key == "title") || (section == "game" && key == "apptitle")
+
+    private fun isAi5IniSpace(ch: Char): Boolean = ch in " \t\r\n\u000b\u000c"
+
+    private fun stripAi5IniComment(value: String): String {
+        val comment = value.indices.firstOrNull {
+            it > 0 && value[it] == ';' && isAi5IniSpace(value[it - 1])
+        }
+        return value.substring(0, comment ?: value.length).trimEnd(::isAi5IniSpace)
     }
 
     /**
@@ -2601,9 +2654,9 @@ object GameCatalog {
         return sb.toString()
     }
 
-    private fun extractIniTitles(files: List<File>, editionEvidence: Boolean = false): List<String> {
+    private fun extractIniTitles(files: List<File>): List<String> {
         val iniFiles = files.filter {
-            (editionEvidence || it.name.lowercase(Locale.ROOT).endsWith(".ini")) &&
+            it.name.lowercase(Locale.ROOT).endsWith(".ini") &&
                 it.length() in 1L..(128L * 1024L)
         }
         if (iniFiles.isEmpty()) return emptyList()
@@ -2612,7 +2665,6 @@ object GameCatalog {
         for (ini in iniFiles) {
             for (text in readTextCandidates(ini)) {
                 var currentSection = ""
-                var configTitle: String? = null
                 text.lineSequence().forEach { rawLine ->
                     val line = rawLine.trim()
                     if (line.isEmpty() || line.startsWith(";") || line.startsWith("#")) {
@@ -2622,29 +2674,17 @@ object GameCatalog {
                         currentSection = line.substring(1, line.length - 1).trim().lowercase(Locale.ROOT)
                         return@forEach
                     }
-                    val eq = if (editionEvidence) line.indexOfAny(charArrayOf('=', ':')) else line.indexOf('=')
+                    val eq = line.indexOf('=')
                     if (eq <= 0) return@forEach
                     val key = line.substring(0, eq).trim().lowercase(Locale.ROOT)
                     val isAllowedName = key == "name" &&
                         (currentSection == "cdinfo" || currentSection == "config" || currentSection == "game")
-                    if (editionEvidence &&
-                        ((currentSection == "config" && key == "title") ||
-                            (currentSection == "game" && key == "apptitle"))
-                    ) {
-                        val rawValue = line.substring(eq + 1)
-                        val comment = rawValue.indices.firstOrNull {
-                            it > 0 && rawValue[it] == ';' && rawValue[it - 1] in " \t\r\n\u000b\u000c"
-                        }
-                        configTitle = rawValue.substring(0, comment ?: rawValue.length).trim()
-                    } else if (!editionEvidence && (key == "title" || key == "gametitle" || key == "windowtitle" ||
-                        key == "gamename" || isAllowedName)
+                    if (key == "title" || key == "gametitle" || key == "windowtitle" ||
+                        key == "gamename" || isAllowedName
                     ) {
                         val value = line.substring(eq + 1).trim().trim('"')
                         if (value.isNotEmpty()) titles += value
                     }
-                }
-                if (editionEvidence) {
-                    configTitle?.takeIf { it.isNotEmpty() }?.let { titles += it }
                 }
             }
         }
