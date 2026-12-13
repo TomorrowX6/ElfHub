@@ -78,7 +78,7 @@ public class LocalImportEditionTest {
         File source = temporary.newFolder("kisaku-anim");
         writeSyntheticGame(source);
         Files.write(new File(source, "AI5WIN.INI").toPath(),
-                "[SYSTEM]\nTITLE=kisaku\n".getBytes(StandardCharsets.US_ASCII));
+                "[CONFIG]\nTITLE=kisaku\n".getBytes(StandardCharsets.US_ASCII));
         assertEquals("kisaku", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku")));
     }
 
@@ -96,7 +96,7 @@ public class LocalImportEditionTest {
     }
 
     private static void writeEditionTitle(File dir, String ini, String title) throws Exception {
-        Files.write(new File(dir, ini).toPath(), ("[SYSTEM]\nTITLE=" + title + "\n").getBytes(StandardCharsets.US_ASCII));
+        Files.write(new File(dir, ini).toPath(), ("[CONFIG]\nTITLE=" + title + "\n").getBytes(StandardCharsets.US_ASCII));
     }
 
     @Test
@@ -212,6 +212,19 @@ public class LocalImportEditionTest {
         Files.write(new File(source, "AI5WIN.INI").toPath(),
                 "[CONFIG]\nTITLE=\"kisaku\"\n".getBytes(StandardCharsets.US_ASCII));
         assertEquals("kisaku", detectKisaku(source));
+    }
+
+    @Test
+    public void systemAndWindowTitlesDoNotProvideEditionEvidence() throws Exception {
+        File source = temporary.newFolder("kisaku-anim");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "ID.INI").toPath(),
+                "[CDINFO]\nNAME=kisaku\n".getBytes(StandardCharsets.US_ASCII));
+        for (String windowTitle : new String[]{"", "WINDOWTITLE=\n", "WINDOWTITLE=Unrelated window text\n"}) {
+            Files.write(new File(source, "AI5WIN.INI").toPath(),
+                    ("[SYSTEM]\nTITLE=kisaku-anim\n" + windowTitle).getBytes(StandardCharsets.US_ASCII));
+            assertEquals("kisaku", detectKisaku(source));
+        }
     }
 
     private static String detectKisaku(File source) {
