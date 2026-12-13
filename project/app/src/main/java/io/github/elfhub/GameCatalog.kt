@@ -1935,7 +1935,7 @@ object GameCatalog {
                 else -> false
             }
             if (hasEditionFiles) return editionId
-            if (extractIniTitles(scanSnap.iniFiles.filterNot { isNonGameAi5Ini(it) }).any {
+            if (extractIniTitles(scanSnap.iniFiles.filterNot { isInstallerIni(it) }).any {
                     val title = normalizeForMatch(it)
                     title == normalizeForMatch(knownEntry.id) || title == normalizeForMatch(knownEntry.titleJa) ||
                         title == normalizeForMatch(knownEntry.titleZh)
@@ -2037,11 +2037,9 @@ object GameCatalog {
             snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
             snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
-    private fun isNonGameAi5Ini(ini: File): Boolean {
+    private fun isInstallerIni(ini: File): Boolean {
         val name = ini.name.lowercase(Locale.ROOT)
-        return name == "ai5sdl2.ini" || name == "desktop.ini" || name == "id.ini" ||
-            name == "autorun.ini" || name.contains("uninst") || name.contains("setup") ||
-            name.contains("install") || name.contains("mahjong")
+        return name.contains("setup") || name.contains("install") || name.contains("uninst")
     }
 
     /**

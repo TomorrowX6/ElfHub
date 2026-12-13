@@ -121,6 +121,20 @@ public class LocalImportEditionTest {
         assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
     }
 
+    @Test
+    public void originalEditionIdIniOverridesAnimationFolderName() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File source = temporary.newFolder("kisaku-anim");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "ID.INI").toPath(),
+                "[CDINFO]\nNAME=kisaku\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku", detectKisaku(source));
+
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "kisaku");
+        promoteArchive(source, gameRoot);
+        assertEquals("kisaku", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }
