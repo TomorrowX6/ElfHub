@@ -290,6 +290,28 @@ public class LocalImportEditionTest {
         assertEquals("yuno", detectYuno(source));
     }
 
+    @Test
+    public void autoDecodesUtf8KisakuSubtitleLikeNative() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                "[CONFIG]\nTITLE=鬼作アニメ Kisaku\n".getBytes(StandardCharsets.UTF_8));
+        assertEquals("kisaku", GameCatalog.INSTANCE.detectAi5GameId(
+                source, GameCatalog.INSTANCE.findById("kisaku"), AppSettings.ENCODING_AUTO));
+    }
+
+    @Test
+    public void crlfIdIniTitleOverridesSavedEnglishYunoEdition() throws Exception {
+        File source = temporary.newFolder("yuno");
+        writeSyntheticGame(source);
+        Files.write(new File(source, ".elfhub-ai5-edition").toPath(), "yuno-eng".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("yuno-eng", detectYuno(source));
+
+        Files.write(new File(source, "ID.INI").toPath(),
+                "[CDINFO]\r\nTITLE=YU-NO\r\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("yuno", detectYuno(source));
+    }
+
     private static String detectYuno(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("yuno"));
     }
