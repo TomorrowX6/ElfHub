@@ -1825,7 +1825,9 @@ object GameCatalog {
     )
     private const val LOCAL_AI5_EDITION_FILE = ".elfhub-ai5-edition"
 
-    internal fun preserveLocalAi5Edition(gameRoot: File, gameId: String, sourceFolderName: String?) {
+    internal fun preserveLocalAi5Edition(
+        gameRoot: File, gameId: String, sourceFolderName: String?, sourceWrappers: List<String>
+    ) {
         val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
         val entry = findById(gameId)
         val editionId = AI5_EDITION_IDS[entry?.id]
@@ -1833,7 +1835,7 @@ object GameCatalog {
         Files.deleteIfExists(marker.toPath())
         if (entry == null || editionId == null) return
         val snapshot = DirSnapshot.capture(gameRoot) ?: return
-        if (detectAi5GameId(snapshot, entry, alreadyResolved = true, sourceFolderName = sourceFolderName) == editionId) {
+        if (detectAi5GameId(snapshot, entry, true, sourceFolderName, sourceWrappers) == editionId) {
             marker.writeText(editionId)
         }
     }
@@ -1865,7 +1867,8 @@ object GameCatalog {
         snapshot: DirSnapshot,
         knownEntry: ElfCatalogEntry? = null,
         alreadyResolved: Boolean = false,
-        sourceFolderName: String? = null
+        sourceFolderName: String? = null,
+        sourceWrappers: List<String> = emptyList()
     ): String? {
         if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
@@ -1878,6 +1881,11 @@ object GameCatalog {
         if (knownEntry != null) {
             val folderName = sourceFolderName ?: scanDir.name
             val dirNamesNorm = if (folderName.startsWith(".import_")) "" else normalizeForMatch(folderName)
+            val editionId = AI5_EDITION_IDS.getValue(knownEntry.id)
+            val editionName = normalizeForMatch(editionId)
+            val hasExactEditionWrapper =
+                (scanDir != gameDir && normalizeForMatch(gameDir.name) == editionName) ||
+                    sourceWrappers.any { normalizeForMatch(it) == editionName }
 
             val detectedId = when (knownEntry.id) {
                 "yuno" -> if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
@@ -1949,9 +1957,8 @@ object GameCatalog {
                 else -> knownEntry.ai5GameId ?: knownEntry.id
             }
             if (detectedId == knownEntry.ai5GameId) {
-                val editionId = AI5_EDITION_IDS.getValue(knownEntry.id)
                 val marker = scanSnap.existingFile(LOCAL_AI5_EDITION_FILE)
-                if (marker != null && matchesLocalAi5Edition(marker, editionId)) {
+                if (hasExactEditionWrapper || (marker != null && matchesLocalAi5Edition(marker, editionId))) {
                     return editionId
                 }
             }

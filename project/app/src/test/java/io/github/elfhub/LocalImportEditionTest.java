@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.Collections;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -35,8 +36,18 @@ public class LocalImportEditionTest {
         File source = temporary.newFolder("DL", "doukyuusei2");
         writeSyntheticGame(source);
         File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "doukyuusei2");
-        InstallManager.INSTANCE.promoteLocalImport$app_debug(source, gameRoot, null);
+        promoteArchive(source, gameRoot);
         assertEquals("doukyuusei2", GameList.INSTANCE.findInstalledById(context, "doukyuusei2").getAi5GameId());
+    }
+
+    @Test
+    public void exactEditionWrapperNameSurvivesPromotion() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        File source = temporary.newFolder("kisaku-anim", "Game");
+        writeSyntheticGame(source);
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "kisaku");
+        promoteArchive(source, gameRoot);
+        assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
     }
 
     @Test
@@ -48,7 +59,7 @@ public class LocalImportEditionTest {
         for (File file : gameRoot.listFiles()) {
             Files.copy(file.toPath(), new File(copy, file.getName()).toPath());
         }
-        InstallManager.INSTANCE.promoteLocalImport$app_debug(copy, gameRoot, null);
+        promoteArchive(copy, gameRoot);
         assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
     }
 
@@ -60,10 +71,16 @@ public class LocalImportEditionTest {
         assertEquals(nativeId, GameCatalog.INSTANCE.detectAi5GameId(source, entry));
 
         File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), slug);
-        InstallManager.INSTANCE.promoteLocalImport$app_debug(source, gameRoot, null);
+        promoteArchive(source, gameRoot);
         InstalledGame game = GameList.INSTANCE.findInstalledById(context, slug);
         assertNotNull(game);
         assertEquals(nativeId, game.getAi5GameId());
+    }
+
+    private void promoteArchive(File source, File gameRoot) {
+        InstallManager.INSTANCE.promoteLocalImport$app_debug(
+                source, gameRoot, temporary.getRoot(), null, Collections.emptyList()
+        );
     }
 
     private static void writeSyntheticGame(File dir) throws Exception {

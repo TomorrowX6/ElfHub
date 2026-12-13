@@ -520,7 +520,7 @@ object InstallManager {
                     )
                 }
 
-                promoteLocalImport(gameRoot, File(gamesDir, destId))
+                promoteLocalImport(gameRoot, File(gamesDir, destId), staging)
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
@@ -655,8 +655,26 @@ object InstallManager {
         return lctx.getString(R.string.import_success)
     }
 
-    internal fun promoteLocalImport(gameRoot: File, finalDir: File, sourceFolderName: String? = null) {
-        GameCatalog.preserveLocalAi5Edition(gameRoot, finalDir.name, sourceFolderName)
+    internal fun promoteLocalImport(
+        gameRoot: File,
+        finalDir: File,
+        staging: File,
+        sourceFolderName: String? = null,
+        sourceWrappers: List<String> = emptyList()
+    ) {
+        val stage = staging.canonicalFile
+        val game = gameRoot.canonicalFile
+        val wrapperNames = if (game == stage) {
+            sourceWrappers
+        } else {
+            generateSequence(game.parentFile) { it.parentFile }
+                .takeWhile { it != stage }
+                .map { it.name }
+                .toList() + listOfNotNull(sourceFolderName) + sourceWrappers
+        }
+        GameCatalog.preserveLocalAi5Edition(
+            gameRoot, finalDir.name, sourceFolderName.takeIf { game == stage }, wrapperNames
+        )
         replaceDirectoryAtomically(gameRoot, finalDir)
     }
 
@@ -1025,8 +1043,9 @@ object InstallManager {
                     )
                 }
 
-                val sourceFolderName = gameRoot.folderName.takeIf { stagedRoot.canonicalFile == stageDir }
-                promoteLocalImport(stagedRoot, File(gamesDir, destId), sourceFolderName)
+                promoteLocalImport(
+                    stagedRoot, File(gamesDir, destId), stageDir, gameRoot.folderName, gameRoot.ancestorNames
+                )
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
