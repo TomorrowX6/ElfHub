@@ -11,6 +11,9 @@ import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
 
 import java.io.File;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Collections;
 
@@ -51,6 +54,35 @@ public class LocalImportEditionTest {
     }
 
     @Test
+    public void originalKisakuArchivesOverrideAnimationFolderNames() throws Exception {
+        Context context = RuntimeEnvironment.getApplication();
+        ElfCatalogEntry entry = GameCatalog.INSTANCE.findById("kisaku");
+        File gameRoot = new File(AppStorage.INSTANCE.gamesDir(context), "kisaku");
+        File wrapper = temporary.newFolder("kisaku-anim");
+        File child = new File(wrapper, "Game");
+        Files.createDirectory(child.toPath());
+        for (File source : new File[]{child, wrapper}) {
+            writeAiwinDat(new File(source, "mes.dat"), "STARTUP.MES");
+            writeAiwinDat(new File(source, "pic.dat"), "TEST.GP8");
+            Files.write(new File(source, ".elfhub-ai5-edition").toPath(),
+                    "kisaku-anim".getBytes(StandardCharsets.US_ASCII));
+            assertEquals("kisaku", GameCatalog.INSTANCE.detectAi5GameId(source, entry));
+            promoteArchive(source, gameRoot);
+            assertEquals("kisaku", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
+            assertEquals(false, new File(gameRoot, ".elfhub-ai5-edition").exists());
+        }
+    }
+
+    @Test
+    public void originalEditionIniTitleOverridesAnimationFolderName() throws Exception {
+        File source = temporary.newFolder("kisaku-anim");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "AI5WIN.INI").toPath(),
+                "[SYSTEM]\nTITLE=kisaku\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku", GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku")));
+    }
+
+    @Test
     public void reimportingAnInstalledFolderKeepsItsEdition() throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         checkPromotion("kisaku", "kisaku-anim", "kisaku-anim");
@@ -86,5 +118,12 @@ public class LocalImportEditionTest {
     private static void writeSyntheticGame(File dir) throws Exception {
         Files.write(new File(dir, "AI5WIN.INI").toPath(), new byte[0]);
         Files.write(new File(dir, "START.MES").toPath(), new byte[]{0});
+    }
+
+    private static void writeAiwinDat(File file, String entryName) throws Exception {
+        ByteBuffer data = ByteBuffer.allocate(37).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(1).putInt(0).putInt(1).putInt(36);
+        data.put(entryName.getBytes(StandardCharsets.US_ASCII));
+        Files.write(file.toPath(), data.array());
     }
 }

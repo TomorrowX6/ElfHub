@@ -1831,12 +1831,16 @@ object GameCatalog {
         val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
         val entry = findById(gameId)
         val editionId = AI5_EDITION_IDS[entry?.id]
-        if (editionId != null && matchesLocalAi5Edition(marker, editionId)) return
-        Files.deleteIfExists(marker.toPath())
-        if (entry == null || editionId == null) return
-        val snapshot = DirSnapshot.capture(gameRoot) ?: return
-        if (detectAi5GameId(snapshot, entry, true, sourceFolderName, sourceWrappers) == editionId) {
-            marker.writeText(editionId)
+        val snapshot = if (editionId != null) DirSnapshot.capture(gameRoot) else null
+        if (editionId != null && snapshot != null &&
+            detectAi5GameId(snapshot, entry, true, sourceFolderName, sourceWrappers) == editionId
+        ) {
+            if (!matchesLocalAi5Edition(marker, editionId)) {
+                Files.deleteIfExists(marker.toPath())
+                marker.writeText(editionId)
+            }
+        } else {
+            Files.deleteIfExists(marker.toPath())
         }
     }
 
@@ -1887,38 +1891,26 @@ object GameCatalog {
                 (scanDir != gameDir && normalizeForMatch(gameDir.name) == editionName) ||
                     sourceWrappers.any { normalizeForMatch(it) == editionName }
 
-            val detectedId = when (knownEntry.id) {
-                "yuno" -> if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
-                    dirNamesNorm.contains("yuno eng") || dirNamesNorm.contains("ai5eng") ||
-                    extractIniTitles(scanSnap.iniFiles).any { raw ->
+            val iniTitles = extractIniTitles(scanSnap.iniFiles)
+            val hasEditionFiles = when (knownEntry.id) {
+                "yuno" -> scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
+                    iniTitles.any { raw ->
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         t.equals("YU-NO - The Girl that Chants Love at the Edge of the World", ignoreCase = true) ||
                             n.contains("yuno eng") || n.contains("ai5eng")
                     }
-                ) {
-                    "yuno-eng"
-                } else {
-                    knownEntry.ai5GameId
-                }
-                "shangrlia" -> if (dirNamesNorm.contains("shangrlia2") || dirNamesNorm.contains("shangrlia 2") ||
-                    dirNamesNorm.contains("ｼｬﾝｸﾞﾘﾗ2") || dirNamesNorm.contains("シャングリラ2") ||
+                "shangrlia" ->
                     scanSnap.anyFileMatching { it.contains("shangrlia2") } ||
-                    extractIniTitles(scanSnap.iniFiles).any { raw ->
+                    iniTitles.any { raw ->
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         t.contains("ｼｬﾝｸﾞﾘﾗ2") || t.contains("ｼｬﾝｸﾞﾘﾗ２") ||
                             t.contains("シャングリラ2") || t.contains("シャングリラ２") ||
                             n.contains("shangrlia2") || n.contains("shangrlia 2")
                     }
-                ) {
-                    "shangrlia2"
-                } else {
-                    knownEntry.ai5GameId
-                }
-                "doukyuusei2" -> if (containsAsciiKeyword(dirNamesNorm, "dl") || containsAsciiKeyword(dirNamesNorm, "dmm") ||
-                    dirNamesNorm.contains("復刻") || hasDoukyuusei2DlArchive(scanSnap.arcFiles) ||
-                    extractIniTitles(scanSnap.iniFiles).any { raw ->
+                "doukyuusei2" -> hasDoukyuusei2DlArchive(scanSnap.arcFiles) ||
+                    iniTitles.any { raw ->
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         (t.contains("同級生2") || t.contains("同級生２") ||
@@ -1929,40 +1921,41 @@ object GameCatalog {
                                 t.contains("ダウンロード") || t.contains("復刻") ||
                                 containsAsciiKeyword(n, "dmm"))
                     }
-                ) {
-                    "doukyuusei2-dl"
-                } else {
-                    knownEntry.ai5GameId
-                }
                 "kisaku" -> {
-                    val hasAiwinDat = scanSnap.hasFile("mes.dat") || scanSnap.hasFile("pic.dat") || scanSnap.hasFile("seq.dat")
-                    val hasKisakuAnimArc = scanSnap.arcFiles.any { looksLikeKisakuAnimArchive(it) }
-                    val has24BitExt = scanSnap.anyFileMatching {
+                    if (scanSnap.arcFiles.any { looksLikeKisakuAnimArchive(it) }) return editionId
+                    if (hasKisakuAiwinFiles(scanSnap)) return knownEntry.ai5GameId
+                    iniTitles.any { raw ->
+                        val n = normalizeForMatch(raw)
+                        (raw.contains("鬼作") && (raw.contains("アニメ") || raw.contains("完全版"))) ||
+                            n.contains("kisaku anim")
+                    } || scanSnap.anyFileMatching {
                         it.endsWith(".g24") || it.endsWith(".akb") || it.endsWith(".gcc")
                     }
-                    if (dirNamesNorm.contains("anim") || dirNamesNorm.contains("アニメーション") ||
-                        dirNamesNorm.contains("完全版") || hasKisakuAnimArc || (!hasAiwinDat && has24BitExt) ||
-                        extractIniTitles(scanSnap.iniFiles).any { raw ->
-                            val t = raw.trim()
-                            val n = normalizeForMatch(t)
-                            (t.contains("鬼作") && (t.contains("アニメ") || t.contains("完全版"))) ||
-                                n.contains("kisaku anim")
-                        }
-                    ) {
-                        "kisaku-anim"
-                    } else {
-                        knownEntry.ai5GameId
-                    }
                 }
-                else -> knownEntry.ai5GameId ?: knownEntry.id
+                else -> false
             }
-            if (detectedId == knownEntry.ai5GameId) {
-                val marker = scanSnap.existingFile(LOCAL_AI5_EDITION_FILE)
-                if (hasExactEditionWrapper || (marker != null && matchesLocalAi5Edition(marker, editionId))) {
-                    return editionId
+            if (hasEditionFiles) return editionId
+            if (iniTitles.any {
+                    val title = normalizeForMatch(it)
+                    title == normalizeForMatch(knownEntry.id) || title == normalizeForMatch(knownEntry.titleJa) ||
+                        title == normalizeForMatch(knownEntry.titleZh)
                 }
+            ) return knownEntry.ai5GameId
+
+            val hasEditionFolder = when (knownEntry.id) {
+                "yuno" -> dirNamesNorm.contains("yuno eng") || dirNamesNorm.contains("ai5eng")
+                "shangrlia" -> dirNamesNorm.contains("shangrlia2") || dirNamesNorm.contains("shangrlia 2") ||
+                    dirNamesNorm.contains("ｼｬﾝｸﾞﾘﾗ2") || dirNamesNorm.contains("シャングリラ2")
+                "doukyuusei2" -> containsAsciiKeyword(dirNamesNorm, "dl") ||
+                    containsAsciiKeyword(dirNamesNorm, "dmm") || dirNamesNorm.contains("復刻")
+                "kisaku" -> dirNamesNorm.contains("anim") || dirNamesNorm.contains("アニメーション") ||
+                    dirNamesNorm.contains("完全版")
+                else -> false
             }
-            return detectedId
+            val marker = scanSnap.existingFile(LOCAL_AI5_EDITION_FILE)
+            return if (hasEditionFolder || hasExactEditionWrapper ||
+                (marker != null && matchesLocalAi5Edition(marker, editionId))
+            ) editionId else knownEntry.ai5GameId
         }
 
         if (scanSnap.hasFile("ai5eng.ini") || scanSnap.hasFile("ai5eng.exe")) return "yuno-eng"
@@ -1996,7 +1989,7 @@ object GameCatalog {
             if ((trimmed.contains("鬼作") && (trimmed.contains("アニメ") || trimmed.contains("完全版"))) ||
                 norm.contains("kisaku anim")
             ) {
-                return "kisaku-anim"
+                return detectAi5GameId(snapshot, findById("kisaku"), alreadyResolved)
             }
             if ((trimmed.contains("同級生2") || trimmed.contains("同級生２") ||
                     trimmed.contains("同级生2") || trimmed.contains("同级生２") ||
@@ -2032,46 +2025,17 @@ object GameCatalog {
             return null
         }
 
-        return when (matched.id) {
-            "yuno" -> if (scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
-                dirNamesNorm.contains("yuno eng") || dirNamesNorm.contains("ai5eng")
-            ) {
-                "yuno-eng"
-            } else {
-                matched.ai5GameId
-            }
-            "shangrlia" -> if (dirNamesNorm.contains("shangrlia2") || dirNamesNorm.contains("shangrlia 2") ||
-                dirNamesNorm.contains("ｼｬﾝｸﾞﾘﾗ2") || dirNamesNorm.contains("シャングリラ2") ||
-                scanSnap.anyFileMatching { it.contains("shangrlia2") }
-            ) {
-                "shangrlia2"
-            } else {
-                matched.ai5GameId
-            }
-            "doukyuusei2" -> if (containsAsciiKeyword(dirNamesNorm, "dl") || containsAsciiKeyword(dirNamesNorm, "dmm") ||
-                dirNamesNorm.contains("復刻") || hasDoukyuusei2DlArchive(scanSnap.arcFiles)
-            ) {
-                "doukyuusei2-dl"
-            } else {
-                matched.ai5GameId
-            }
-            "kisaku" -> {
-                val hasAiwinDat = scanSnap.hasFile("mes.dat") || scanSnap.hasFile("pic.dat") || scanSnap.hasFile("seq.dat")
-                val hasKisakuAnimArc = scanSnap.arcFiles.any { looksLikeKisakuAnimArchive(it) }
-                val has24BitExt = scanSnap.anyFileMatching {
-                    it.endsWith(".g24") || it.endsWith(".akb") || it.endsWith(".gcc")
-                }
-                if (dirNamesNorm.contains("anim") || dirNamesNorm.contains("アニメーション") ||
-                    dirNamesNorm.contains("完全版") || hasKisakuAnimArc || (!hasAiwinDat && has24BitExt)
-                ) {
-                    "kisaku-anim"
-                } else {
-                    matched.ai5GameId
-                }
-            }
-            else -> matched.ai5GameId ?: matched.id
+        if (matched.id in AI5_EDITION_IDS) {
+            return detectAi5GameId(snapshot, matched, alreadyResolved, sourceFolderName, sourceWrappers)
         }
+        return matched.ai5GameId ?: matched.id
     }
+
+    private fun hasKisakuAiwinFiles(snapshot: DirSnapshot): Boolean =
+        snapshot.hasFile("mes.dat") || snapshot.hasFile("pic.dat") || snapshot.hasFile("seq.dat") ||
+            snapshot.hasFile("kisakudvd.ini") || snapshot.hasFile("kisakudvd.exe") ||
+            snapshot.hasFile("aiwin.ini") || snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
+            snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
     /**
      * Detects local Chinese translation patches inside [gameDir], including ElfHub's
