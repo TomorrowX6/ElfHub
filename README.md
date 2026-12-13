@@ -28,14 +28,14 @@
 ## 核心特性
 
 - **双原生 SDL2 引擎 (`arm64-v8a`)**
-  - **AI6WIN 引擎 (`libai6_engine.so`)** — 覆盖 17 款 AI6WIN 作品（2003–2015：《媚肉之香》《媚肉之香 番外篇》《民工女友》《麻吕的患者是蓝领 1–3》《人间残渣》《下级生2》《河原崎家一族2》《花与蛇》等）：
+  - **AI6WIN 引擎 (`libai6_engine.so`)** — 游戏目录收录 [14 款 AI6WIN 作品](docs/elf_engine_audit.md#21-ai6win-titles-14-games)，包括《媚肉之香》及番外篇、《民工女友》《麻吕的患者是蓝领 1–3》《人间残渣》《河原崎家一族2》《光与影的传说》等：
     - 完整支持 `.arc` 归档、松散文件覆盖与 `xermaoarchive.bin` 汉化覆盖层
     - 支持 `.rmt`（含汉化 `RMT\0`）与 `.akb` 图像解码
     - 完整字节码 VM、FreeType2 中文渲染（CP936 / CP932 / UTF-8 自动检测）与 WAV / Ogg 混音
     - 内置 **DirectX MSZIP `.x` 模型 + `.3dm` 贴图 3D 洋馆漫游** 软光栅渲染器与小地图 HUD
     - 内置 **VSD MPEG-1 视频播放器**（`pl_mpeg`），兼容文本与二进制 `.mov` 索引
     - PC 兼容存档格式（`FLAG000..101`、`SaveData001..101.dat`、`Thm001..101`、`onemes.dat`）
-  - **AI5WIN / AIWIN 引擎 (`libai5_engine.so`)** — 基于 `nunuhara/ai5-sdl2` + `libai5` 移植至 Android `arm64-v8a`，覆盖 27 款经典 AI5WIN / AIWIN 作品（1991–2002：*YU-NO*、《同级生 1/2》《下级生》《遗作》《臭作》《鬼作》《爱姐妹》《河原崎家的一族》《野野村病院的人们》等）：
+  - **AI5WIN / AIWIN 引擎 (`libai5_engine.so`)** — 基于 `nunuhara/ai5-sdl2` + `libai5` 移植至 Android `arm64-v8a`，游戏目录收录 30 款 AI5WIN / AIWIN 作品（*YU-NO*、《同级生 1/2》《下级生》《下级生2》《遗作》《臭作》《鬼作》《爱姐妹》《河原崎家的一族》《野野村病院的人们》《花与蛇》等）：
     - 零外部 `iconv` / `libpng` / `SDL2_ttf` / `libsndfile` 动态库依赖
     - 内置 CP932 / CP936 / UTF-8 编码自动探测、FreeType2 描边字体层与 WAV / Ogg / MP3 (`dr_mp3`) 音频混音
 - **AliceHub 风格纯原生安卓 UI**

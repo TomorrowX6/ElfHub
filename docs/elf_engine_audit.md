@@ -7,8 +7,8 @@ All **44 Elf (エルフ)** Windows entries from `gal.games` (`organization=72`) 
 | Metric | Result |
 |---|---|
 | Total Catalog Entries | **44** (100% matched 1:1 with `/tmp/elf_galgames_catalog.json`) |
-| AI6WIN Titles (2003–2015) | **17** (`width×height`: 5× `640×480`, 9× `800×600`, 3× `1024×768`) |
-| AI5WIN / AIWIN Titles (1991–2002) | **27** (`width×height`: 4× `640×400`, 23× `640×480`) |
+| AI6WIN Catalog Entries | **14** (`width×height`: 3× `640×480`, 1× `800×500`, 7× `800×600`, 3× `1024×768`) |
+| AI5WIN / AIWIN Catalog Entries | **30** (`width×height`: 5× `640×400`, 23× `640×480`, 2× `800×600`) |
 | Mapped `nunuhara/ai5-sdl2` / `libai5` IDs | **15** base IDs (+ 3 edition variants via `detectAi5GameId`) |
 | WebP Covers Downloaded | **44 / 44** (`drawable-nodpi/cover_<slug>.webp`) |
 | Total Cover Footprint | **809.0 KB (0.790 MB)** (target `< 2.5 MB`; avg 18.4 KB, max 30.4 KB) |
@@ -19,34 +19,34 @@ All **44 Elf (エルフ)** Windows entries from `gal.games` (`organization=72`) 
 
 ## 2. Engine Classification Breakdown
 
-Elf transitioned from **AI5WIN / AIWIN** to **AI6WIN** in 2003 starting with *河原崎家の一族2* (2003-06) and *らいむいろ雀奇譚* (2003-08), while shifting native resolution chronologically from `640×400`/`640×480` → `800×600` (2006+) → `1024×768` (2013–2015).
+Engine groups follow the current `GameCatalog.kt` entries, not the original release year. In particular, the Windows 10 reissue of *Words Worth* is in the AI6WIN group, while the classic PC edition is in the AI5WIN group.
 
-### 2.1 AI6WIN Titles (17 Games)
+### 2.1 AI6WIN Titles (14 Games)
 
 | # | Slug (`id`) | gal.games ID | Year | Chinese Title | Japanese Original Title | Res |
 |---:|---|---:|---:|---|---|---|
 | 1 | `biniku` | 11577 | 2008 | 媚肉之香 | 媚肉の香り～ネトリネトラレヤリヤラレ～ | 800×600 |
 | 2 | `biniku_gaiden` | 14201 | 2008 | 媚肉之香 番外篇：律子之叹，由纪之香 | 媚肉の香り 番外編「律子の溜息・由紀の香り」 | 800×600 |
-| 3 | `gatenkei` | 13040 | 2011 | 民工女友 | ボクの彼女はガテン系 (他3副題) | 800×600 |
+| 3 | `gatenkei` | 13040 | 2011 | 民工女友 | ボクの彼女はガテン系/彼女がした事、僕がされた事/巨乳妻完全捕獲計画/ボクの妻がアイツに寝取られました。 | 800×600 |
 | 4 | `maro1` | 4904 | 2013 | 麻吕的患者是蓝领 | 麻呂の患者はガテン系 | 1024×768 |
 | 5 | `maro2` | 5018 | 2013 | 麻吕的患者是蓝领2 | 麻呂の患者はガテン系2 | 1024×768 |
 | 6 | `maro3` | 5356 | 2015 | 麻吕的患者是蓝领3 完结篇 | 麻呂の患者はガテン系3 完結編 | 1024×768 |
 | 7 | `ningen_debris` | 12072 | 2010 | 人间残渣 | 人間デブリ～コンナジブンニダレガシタ？～ | 800×600 |
 | 8 | `kawarazakike2` | 14582 | 2003 | 河原崎家一族2 完全版 | 河原崎家の一族 2 完全版 | 640×480 |
-| 9 | `kakyuusei2` | 13172 | 2004 | 下级生2 | 下級生2 | 640×480 |
-| 10 | `hanatohebi` | 8055 | 2005 | 花与蛇 | 花と蛇 | 640×480 |
-| 11 | `otto_no_mae` | 7496 | 2006 | 在丈夫面前被侵犯… | 夫の前で犯されて・・・ | 800×600 |
-| 12 | `raimuiro_ryuukitan_x` | 7427 | 2004 | らいむいろ流奇譚Ⅹ ～恋、教ヘテクダサイ。～ | らいむいろ流奇譚Ⅹ ～恋、教ヘテクダサイ。～ | 640×480 |
-| 13 | `raimuiro_jankitan` | 7421 | 2003 | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | 640×480 |
-| 14 | `av_king` | 2514 | 2006 | AV之王 | AVキング | 800×600 |
-| 15 | `datsuijan3` | 2558 | 2006 | エルフオールスターズ脱衣雀3 | エルフオールスターズ脱衣雀3 | 800×600 |
-| 16 | `elf_wonderland` | 4352 | 2011 | エルフ イン ワンダーランド | エルフ イン ワンダーランド | 800×600 |
-| 17 | `elf_wonderland2` | 4673 | 2012 | エルフ イン ワンダーランド２ | エルフ イン ワンダーランド２ | 800×600 |
+| 9 | `otto_no_mae` | 7496 | 2006 | 在丈夫面前被侵犯… | 夫の前で犯されて・・・ | 800×600 |
+| 10 | `raimuiro_jankitan` | 7421 | 2003 | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | 640×480 |
+| 11 | `av_king` | 2514 | 2006 | AV之王 | AVキング | 800×600 |
+| 12 | `elf_wonderland` | 4352 | 2011 | エルフ イン ワンダーランド | エルフ イン ワンダーランド | 800×500 |
+| 13 | `elf_wonderland2` | 4673 | 2012 | エルフ イン ワンダーランド２ | エルフ イン ワンダーランド２ | 800×600 |
+| 14 | `words_worth` | 7802 | 1993 | 光与影的传说 | WORDS・WORTH | 640×480 |
 
-### 2.2 AI5WIN / AIWIN Titles (27 Games)
+### 2.2 AI5WIN / AIWIN Titles (30 Games)
 
 | # | Slug (`id`) | gal.games ID | Year | Chinese Title | `ai5GameId` (`libai5`) | `ai5-sdl2` VM | Res |
 |---:|---|---:|---:|---|---|---|---|
+| 15 | `kakyuusei2` | 13172 | 2004 | 下级生2 | `kakyuusei2` | Cai5 | 640×480 |
+| 16 | `hanatohebi` | 8055 | 2005 | 花与蛇 | `hanatohebi` | Cai5 | 640×480 |
+| 17 | `raimuiro_ryuukitan_x` | 7427 | 2004 | らいむいろ流奇譚Ⅹ ～恋、教ヘテクダサイ。～ | `raimuiro_ryuukitan_x` | Cai5 | 640×480 |
 | 18 | `yuno` | 16638 | 1996 | 在世界尽头咏唱恋曲的少女YU-NO | `yuno` (`yuno-eng`) | Playable | 640×400 |
 | 19 | `doukyuusei` | 13174 | 1999 | 同级生 (Windows原版 / Remake)* | `doukyuusei` | Playable | 640×480 |
 | 20 | `doukyuusei2` | 16639 | 1995 | 同级生2 | `doukyuusei2` (`-dl`) | Playable | 640×400 |
@@ -64,13 +64,13 @@ Elf transitioned from **AI5WIN / AIWIN** to **AI6WIN** in 2003 starting with *�
 | 32 | `yukinojou2` | 1437 | 2002 | 胜 明日的雪之丞2 | `null` | — | 640×480 |
 | 33 | `datsuijan` | 661 | 2000 | エルフオールスターズ脱衣雀 | `allstars` | `libai5` | 640×480 |
 | 34 | `datsuijan2` | 888 | 2001 | エルフオールスターズ脱衣雀2 | `null` | — | 640×480 |
-| 35 | `words_worth` | 7802 | 1993 | 光与影的传说 | `null` | — | 640×480 |
-| 36 | `words_worth_classic` | 16839 | 1993 | Words Worth (经典原版)** | `null` | — | 640×480 |
-| 37 | `dragon_knight4` | 13948 | 1994 | 龙骑士4 | `null` | — | 640×480 |
+| 35 | `datsuijan3` | 2558 | 2006 | エルフオールスターズ脱衣雀3 | `datsuijan3` | Cai5 | 800×600 |
+| 36 | `words_worth_classic` | 16839 | 1993 | Words Worth (经典原版)** | `words_worth` | `libai5` | 640×480 |
+| 37 | `dragon_knight4` | 13948 | 1994 | 龙骑士4 | `null` | — | 800×600 |
 | 38 | `refrain_blue` | 7804 | 1999 | 蓝色乐章 | `null` | — | 640×480 |
 | 39 | `hyakki` | 1276 | 2002 | 百鬼 ～被淫默的废墟～ | `null` | — | 640×480 |
 | 40 | `raimuiro_senkitan` | 8689 | 2002 | らいむいろ戦奇譚 ～明治日本、乙女防人ス。～ | `null` | — | 640×480 |
-| 41 | `elle` | 7329 | 1991 | ELLE | `null` | — | 640×480 |
+| 41 | `elle` | 7329 | 1991 | ELLE | `null` | — | 640×400 |
 | 42 | `tousaku` | 13173 | 1995 | 盗作 | `null` | — | 640×480 |
 | 43 | `doushuusei` | 16640 | 1999 | 同臭生 | `null` | — | 640×480 |
 | 44 | `hagesaku` | 9831 | 2001 | 秃作 | `null` | — | 640×480 |
