@@ -157,6 +157,35 @@ public class LocalImportEditionTest {
         assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
     }
 
+    @Test
+    public void customGameIniProvidesEditionTitle() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        Files.write(new File(source, "START.MES").toPath(), new byte[]{0});
+        Files.write(new File(source, "game-config.ini").toPath(),
+                "[CONFIG]\nTITLE=kisaku-anim\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku-anim", detectKisaku(source));
+    }
+
+    @Test
+    public void rootGameIniWinsOverElfimageIni() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        writeEditionTitle(source, "AI5WIN.INI", "kisaku");
+        File nested = new File(source, "ELFIMAGE");
+        Files.createDirectory(nested.toPath());
+        writeEditionTitle(nested, "AI5WIN.INI", "kisaku-anim");
+        assertEquals("kisaku", detectKisaku(source));
+    }
+
+    @Test
+    public void cdInfoTitleProvidesEditionEvidence() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        writeSyntheticGame(source);
+        Files.write(new File(source, "ID.INI").toPath(),
+                "[CDINFO]\nTITLE=kisaku-anim\n".getBytes(StandardCharsets.US_ASCII));
+        assertEquals("kisaku-anim", detectKisaku(source));
+    }
+
     private static String detectKisaku(File source) {
         return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
     }

@@ -520,7 +520,10 @@ object InstallManager {
                     )
                 }
 
-                promoteLocalImport(gameRoot, File(gamesDir, destId), staging)
+                promoteLocalImport(
+                    gameRoot, File(gamesDir, destId), staging,
+                    encoding = AppSettings.getGameEncodingOverride(appCtx, destId)
+                )
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
@@ -655,12 +658,14 @@ object InstallManager {
         return lctx.getString(R.string.import_success)
     }
 
+    @JvmOverloads
     internal fun promoteLocalImport(
         gameRoot: File,
         finalDir: File,
         staging: File,
         sourceFolderName: String? = null,
-        sourceWrappers: List<String> = emptyList()
+        sourceWrappers: List<String> = emptyList(),
+        encoding: String = AppSettings.ENCODING_AUTO
     ) {
         val stage = staging.canonicalFile
         val game = gameRoot.canonicalFile
@@ -673,7 +678,7 @@ object InstallManager {
                 .toList() + listOfNotNull(sourceFolderName) + sourceWrappers
         }
         GameCatalog.preserveLocalAi5Edition(
-            gameRoot, finalDir.name, sourceFolderName.takeIf { game == stage }, wrapperNames
+            gameRoot, finalDir.name, sourceFolderName.takeIf { game == stage }, wrapperNames, encoding
         )
         replaceDirectoryAtomically(gameRoot, finalDir)
     }
@@ -1044,7 +1049,8 @@ object InstallManager {
                 }
 
                 promoteLocalImport(
-                    stagedRoot, File(gamesDir, destId), stageDir, gameRoot.folderName, gameRoot.ancestorNames
+                    stagedRoot, File(gamesDir, destId), stageDir, gameRoot.folderName, gameRoot.ancestorNames,
+                    AppSettings.getGameEncodingOverride(appCtx, destId)
                 )
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)

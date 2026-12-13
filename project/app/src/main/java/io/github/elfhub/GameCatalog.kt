@@ -1824,22 +1824,28 @@ object GameCatalog {
         "kisaku" to "kisaku-anim"
     )
     private const val LOCAL_AI5_EDITION_FILE = ".elfhub-ai5-edition"
-    private val AI5_GAME_CONFIG_NAMES = setOf(
-        "ai5han.ini", "syuusak2.ini", "hanclub.ini", "ai5chn.ini", "ai5win.cini",
+    private val AI5_GAME_CONFIG_NAMES = listOf(
         "ai5win_chs.ini", "ai5win_cn.ini", "ai5chs.ini", "ai5cn.ini",
-        "ai5eng.ini", "ai5win.ini", "syuusaku.ini", "shuusaku.ini",
+        "ai5eng.ini", "ai5win.ini", "elfimage/ai5win.ini", "syuusaku.ini", "shuusaku.ini",
         "aiwin.ini", "kisakudvd.ini", "hagesaku.ini", "ai.ini", "fanclub.ini"
     )
+    private val AI5_CONFIG_SECTIONS = listOf(
+        "[file]", "[files]", "[game]", "[config]", "[arc]", "[common]", "[system]",
+        "[systemstate]", "[env]", "[mes]", "[graphics]"
+    )
+    private val AI5_AUXILIARY_INIS = setOf("ai5sdl2.ini", "desktop.ini", "id.ini", "autorun.ini")
+    private val AI5_AUXILIARY_INI_TOKENS = listOf("uninst", "setup", "install", "mahjong")
 
     internal fun preserveLocalAi5Edition(
-        gameRoot: File, gameId: String, sourceFolderName: String?, sourceWrappers: List<String>
+        gameRoot: File, gameId: String, sourceFolderName: String?, sourceWrappers: List<String>,
+        encoding: String
     ) {
         val marker = File(gameRoot, LOCAL_AI5_EDITION_FILE)
         val entry = findById(gameId)
         val editionId = AI5_EDITION_IDS[entry?.id]
         val snapshot = if (editionId != null) DirSnapshot.capture(gameRoot) else null
         if (editionId != null && snapshot != null &&
-            detectAi5GameId(snapshot, entry, true, sourceFolderName, sourceWrappers) == editionId
+            detectAi5GameId(snapshot, entry, true, sourceFolderName, sourceWrappers, encoding) == editionId
         ) {
             if (!matchesLocalAi5Edition(marker, editionId)) {
                 Files.deleteIfExists(marker.toPath())
@@ -1864,13 +1870,16 @@ object GameCatalog {
      * non-variant games return immediately with zero disk I/O and variant games skip expensive
      * full-directory/PE-executable matching.
      */
-    fun detectAi5GameId(gameDir: File, knownEntry: ElfCatalogEntry? = null): String? {
+    @JvmOverloads
+    fun detectAi5GameId(
+        gameDir: File, knownEntry: ElfCatalogEntry? = null, encoding: String = AppSettings.ENCODING_AUTO
+    ): String? {
         if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
         }
         val snapshot = DirSnapshot.capture(gameDir)
             ?: return knownEntry?.let { it.ai5GameId ?: it.id }
-        return detectAi5GameId(snapshot, knownEntry, alreadyResolved = false)
+        return detectAi5GameId(snapshot, knownEntry, alreadyResolved = false, encoding = encoding)
     }
 
     fun detectAi5GameId(
@@ -1878,7 +1887,8 @@ object GameCatalog {
         knownEntry: ElfCatalogEntry? = null,
         alreadyResolved: Boolean = false,
         sourceFolderName: String? = null,
-        sourceWrappers: List<String> = emptyList()
+        sourceWrappers: List<String> = emptyList(),
+        encoding: String = AppSettings.ENCODING_AUTO
     ): String? {
         if (knownEntry != null && knownEntry.id !in AI5_EDITION_IDS) {
             return knownEntry.ai5GameId ?: knownEntry.id
@@ -1897,26 +1907,38 @@ object GameCatalog {
                 (scanDir != gameDir && normalizeForMatch(gameDir.name) == editionName) ||
                     sourceWrappers.any { normalizeForMatch(it) == editionName }
 
-            val iniTitles = extractAi5EditionTitles(scanSnap)
+            val baseTitles = setOf(knownEntry.id, knownEntry.titleJa, knownEntry.titleZh).map(::normalizeForMatch)
+            val (configTitles, metadataTitles) = extractAi5EditionTitles(scanSnap, encoding)
             val hasEditionFiles = when (knownEntry.id) {
-                "yuno" -> scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini") ||
-                    iniTitles.any { raw ->
+                "yuno" -> scanSnap.hasFile("ai5eng.exe") || scanSnap.hasFile("ai5eng.ini")
+                "shangrlia" -> scanSnap.anyFileMatching { it.contains("shangrlia2") }
+                "doukyuusei2" -> hasDoukyuusei2DlArchive(scanSnap.arcFiles)
+                "kisaku" -> {
+                    if (scanSnap.arcFiles.any { looksLikeKisakuAnimArchive(it) }) return editionId
+                    if (hasKisakuAiwinFiles(scanSnap)) return knownEntry.ai5GameId
+                    scanSnap.anyFileMatching {
+                        it.endsWith(".g24") || it.endsWith(".akb") || it.endsWith(".gcc")
+                    }
+                }
+                else -> false
+            }
+            if (hasEditionFiles) return editionId
+            for (raw in configTitles + metadataTitles) {
+                val isEditionTitle = when (knownEntry.id) {
+                    "yuno" -> {
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         t.equals("YU-NO - The Girl that Chants Love at the Edge of the World", ignoreCase = true) ||
                             n.contains("yuno eng") || n.contains("ai5eng")
                     }
-                "shangrlia" ->
-                    scanSnap.anyFileMatching { it.contains("shangrlia2") } ||
-                    iniTitles.any { raw ->
+                    "shangrlia" -> {
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         t.contains("ｼｬﾝｸﾞﾘﾗ2") || t.contains("ｼｬﾝｸﾞﾘﾗ２") ||
                             t.contains("シャングリラ2") || t.contains("シャングリラ２") ||
                             n.contains("shangrlia2") || n.contains("shangrlia 2")
                     }
-                "doukyuusei2" -> hasDoukyuusei2DlArchive(scanSnap.arcFiles) ||
-                    iniTitles.any { raw ->
+                    "doukyuusei2" -> {
                         val t = raw.trim()
                         val n = normalizeForMatch(t)
                         (t.contains("同級生2") || t.contains("同級生２") ||
@@ -1927,26 +1949,16 @@ object GameCatalog {
                                 t.contains("ダウンロード") || t.contains("復刻") ||
                                 containsAsciiKeyword(n, "dmm"))
                     }
-                "kisaku" -> {
-                    if (scanSnap.arcFiles.any { looksLikeKisakuAnimArchive(it) }) return editionId
-                    if (hasKisakuAiwinFiles(scanSnap)) return knownEntry.ai5GameId
-                    iniTitles.any { raw ->
+                    "kisaku" -> {
                         val n = normalizeForMatch(raw)
                         (raw.contains("鬼作") && (raw.contains("アニメ") || raw.contains("完全版"))) ||
                             n.contains("kisaku anim")
-                    } || scanSnap.anyFileMatching {
-                        it.endsWith(".g24") || it.endsWith(".akb") || it.endsWith(".gcc")
                     }
+                    else -> false
                 }
-                else -> false
+                if (isEditionTitle) return editionId
+                if (normalizeForMatch(raw) in baseTitles) return knownEntry.ai5GameId
             }
-            if (hasEditionFiles) return editionId
-            if (iniTitles.any {
-                    val title = normalizeForMatch(it)
-                    title == normalizeForMatch(knownEntry.id) || title == normalizeForMatch(knownEntry.titleJa) ||
-                        title == normalizeForMatch(knownEntry.titleZh)
-                }
-            ) return knownEntry.ai5GameId
 
             val hasEditionFolder = when (knownEntry.id) {
                 "yuno" -> dirNamesNorm.contains("yuno eng") || dirNamesNorm.contains("ai5eng")
@@ -1977,8 +1989,8 @@ object GameCatalog {
             return "refrain_blue"
         }
 
-        val iniTitles = extractAi5EditionTitles(scanSnap)
-        for (rawTitle in iniTitles) {
+        val (configTitles, metadataTitles) = extractAi5EditionTitles(scanSnap, encoding)
+        for (rawTitle in configTitles + metadataTitles) {
             val trimmed = rawTitle.trim()
             val norm = normalizeForMatch(trimmed)
             if (trimmed.equals("YU-NO - The Girl that Chants Love at the Edge of the World", ignoreCase = true) ||
@@ -1995,7 +2007,7 @@ object GameCatalog {
             if ((trimmed.contains("鬼作") && (trimmed.contains("アニメ") || trimmed.contains("完全版"))) ||
                 norm.contains("kisaku anim")
             ) {
-                return detectAi5GameId(snapshot, findById("kisaku"), alreadyResolved)
+                return detectAi5GameId(snapshot, findById("kisaku"), alreadyResolved, sourceFolderName, sourceWrappers, encoding)
             }
             if ((trimmed.contains("同級生2") || trimmed.contains("同級生２") ||
                     trimmed.contains("同级生2") || trimmed.contains("同级生２") ||
@@ -2032,7 +2044,7 @@ object GameCatalog {
         }
 
         if (matched.id in AI5_EDITION_IDS) {
-            return detectAi5GameId(snapshot, matched, alreadyResolved, sourceFolderName, sourceWrappers)
+            return detectAi5GameId(snapshot, matched, alreadyResolved, sourceFolderName, sourceWrappers, encoding)
         }
         return matched.ai5GameId ?: matched.id
     }
@@ -2043,12 +2055,55 @@ object GameCatalog {
             snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
             snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
-    private fun extractAi5EditionTitles(snapshot: DirSnapshot): List<String> {
-        val gameConfigs = snapshot.filesMatching { it in AI5_GAME_CONFIG_NAMES }
-        val nestedConfig = snapshot.subdirsMatching { it == "elfimage" }.firstOrNull()
-            ?.let { DirSnapshot.capture(it)?.existingFile("ai5win.ini") }
-        val metadata = snapshot.existingFile("id.ini")
-        return extractIniTitles(gameConfigs + listOfNotNull(nestedConfig, metadata), editionEvidence = true)
+    private fun selectAi5GameConfig(snapshot: DirSnapshot, encoding: String): File? {
+        if (encoding != AppSettings.ENCODING_CP932) {
+            val hasChs = snapshot.hasFile("chs.arc")
+            if (hasChs || snapshot.hasFile("hata.arc")) snapshot.existingFile("ai5han.ini")?.let { return it }
+            if (snapshot.hasFile("msg2chs.arc")) snapshot.existingFile("syuusak2.ini")?.let { return it }
+            if (hasChs) snapshot.existingFile("hanclub.ini")?.let { return it }
+            snapshot.existingFile("ai5chn.ini")?.let { return it }
+            if (snapshot.hasFile("mes.chs") || snapshot.hasFile("bg.chs"))
+                snapshot.existingFile("ai5win.cini")?.let { return it }
+        }
+        for (name in AI5_GAME_CONFIG_NAMES) {
+            val config = if (name == "elfimage/ai5win.ini") {
+                snapshot.subdirsMatching { it == "elfimage" }.firstOrNull()
+                    ?.let { DirSnapshot.capture(it)?.existingFile("ai5win.ini") }
+            } else snapshot.existingFile(name)
+            if (config != null) return config
+        }
+        for (name in snapshot.allNames) {
+            val lower = name.lowercase(Locale.ROOT)
+            if ((!lower.endsWith(".ini") && !lower.endsWith(".cini")) || lower in AI5_AUXILIARY_INIS ||
+                AI5_AUXILIARY_INI_TOKENS.any { it in lower } || !snapshot.isRegularFile(name)
+            ) continue
+            val prefix = readIniPrefix(File(snapshot.dir, name), 2047)?.lowercase(Locale.ROOT) ?: continue
+            if (AI5_CONFIG_SECTIONS.any { it in prefix }) return File(snapshot.dir, name)
+        }
+        return null
+    }
+
+    private fun readIniPrefix(file: File, byteLimit: Int): String? = runCatching {
+        file.inputStream().buffered().use { input ->
+            val bytes = ByteArray(byteLimit)
+            val length = input.read(bytes).coerceAtLeast(0)
+            String(bytes, 0, length, Charsets.ISO_8859_1).substringBefore('\u0000')
+        }
+    }.getOrNull()
+
+    private fun extractAi5EditionTitles(snapshot: DirSnapshot, encoding: String): Pair<List<String>, List<String>> {
+        val config = selectAi5GameConfig(snapshot, encoding)
+        val metadata = snapshot.existingFile("id.ini")?.let { readIniPrefix(it, 1023) }
+        val metadataTitles = metadata?.lineSequence()?.mapNotNull { line ->
+            val key = line.substringBefore('=').trimStart()
+            if (!key.equals("name", ignoreCase = true) && !key.equals("title", ignoreCase = true))
+                return@mapNotNull null
+            line.substringAfter('=', "").trimStart().takeIf { it.isNotEmpty() }
+        }?.flatMap { value ->
+            val bytes = value.toByteArray(Charsets.ISO_8859_1)
+            sequenceOf(String(bytes, Charsets.UTF_8), String(bytes, SHIFT_JIS), String(bytes, GBK))
+        }?.distinct()?.toList().orEmpty()
+        return extractIniTitles(listOfNotNull(config), editionEvidence = true) to metadataTitles
     }
 
     /**
@@ -2552,7 +2607,6 @@ object GameCatalog {
 
         val titles = LinkedHashSet<String>()
         for (ini in iniFiles) {
-            val cdMetadataOnly = editionEvidence && ini.name.equals("id.ini", ignoreCase = true)
             for (text in readTextCandidates(ini)) {
                 var currentSection = ""
                 text.lineSequence().forEach { rawLine ->
@@ -2567,11 +2621,11 @@ object GameCatalog {
                     val eq = line.indexOf('=')
                     if (eq <= 0) return@forEach
                     val key = line.substring(0, eq).trim().lowercase(Locale.ROOT)
-                    if (cdMetadataOnly && (currentSection != "cdinfo" || key != "name")) return@forEach
                     val isAllowedName = key == "name" &&
                         (currentSection == "cdinfo" || currentSection == "config" || currentSection == "game")
                     if (key == "title" || key == "gametitle" || key == "windowtitle" ||
-                        key == "gamename" || isAllowedName
+                        key == "gamename" || isAllowedName ||
+                        (editionEvidence && currentSection == "game" && key == "apptitle")
                     ) {
                         val value = line.substring(eq + 1).trim().trim('"')
                         if (value.isNotEmpty()) titles += value

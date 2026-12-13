@@ -615,10 +615,11 @@ object GameList {
             detectedEngine ?: entryEngine
         }
         if (effective != ElfEngine.AI5WIN) return null
+        val encoding = AppSettings.getGameEncodingOverride(context, gameId)
         return if (snapshot != null) {
-            GameCatalog.detectAi5GameId(snapshot, knownEntry, alreadyResolved = true)
+            GameCatalog.detectAi5GameId(snapshot, knownEntry, alreadyResolved = true, encoding = encoding)
         } else {
-            GameCatalog.detectAi5GameId(root, knownEntry)
+            GameCatalog.detectAi5GameId(root, knownEntry, encoding)
         }
     }
 
