@@ -2034,7 +2034,7 @@ object GameCatalog {
     private fun hasKisakuAiwinFiles(snapshot: DirSnapshot): Boolean =
         snapshot.hasFile("mes.dat") || snapshot.hasFile("pic.dat") || snapshot.hasFile("seq.dat") ||
             snapshot.hasFile("kisakudvd.ini") || snapshot.hasFile("kisakudvd.exe") ||
-            snapshot.hasFile("aiwin.ini") || snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
+            snapshot.hasFile("script.arc") || snapshot.hasFile("scriph.arc") ||
             snapshot.anyFileMatching { it.endsWith(".awd") || it.endsWith(".awf") }
 
     /**

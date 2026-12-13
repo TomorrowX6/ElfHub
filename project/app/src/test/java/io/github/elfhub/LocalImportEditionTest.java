@@ -95,6 +95,30 @@ public class LocalImportEditionTest {
         assertEquals("kisaku-anim", GameList.INSTANCE.findInstalledById(context, "kisaku").getAi5GameId());
     }
 
+    private static void writeEditionTitle(File dir, String ini, String title) throws Exception {
+        Files.write(new File(dir, ini).toPath(), ("[SYSTEM]\nTITLE=" + title + "\n").getBytes(StandardCharsets.US_ASCII));
+    }
+
+    @Test
+    public void animationRepackCanUseAiwinIni() throws Exception {
+        File source = temporary.newFolder("kisaku");
+        Files.write(new File(source, "mes.arc").toPath(), standardArchive());
+        writeEditionTitle(source, "AIWIN.INI", "kisaku anim");
+        assertEquals("kisaku-anim", detectKisaku(source));
+    }
+
+    private static String detectKisaku(File source) {
+        return GameCatalog.INSTANCE.detectAi5GameId(source, GameCatalog.INSTANCE.findById("kisaku"));
+    }
+
+    private static byte[] standardArchive() {
+        ByteBuffer data = ByteBuffer.allocate(25).order(ByteOrder.LITTLE_ENDIAN);
+        data.putInt(1).put("START.MES".getBytes(StandardCharsets.US_ASCII));
+        data.position(16);
+        data.putInt(1).putInt(24);
+        return data.array();
+    }
+
     private void checkPromotion(String slug, String editionFolder, String nativeId) throws Exception {
         Context context = RuntimeEnvironment.getApplication();
         File source = temporary.newFolder(editionFolder);
