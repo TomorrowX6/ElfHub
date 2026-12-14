@@ -242,6 +242,8 @@ static struct {
 static char dj3_staged_voice[2][64];
 static bool dj3_voice_pending[2];
 static uint32_t cai5_name_buf_off = 0;
+static SDL_Rect senkitan_message_rect;
+static SDL_Rect kakyuusei2_message_rect;
 
 /* Forward declarations */
 static void d2008_meswnd_refresh_overlay(void);
@@ -400,6 +402,8 @@ static void d2008_mem_init(void)
 
 static void d2008_init(void)
 {
+	senkitan_message_rect = (SDL_Rect){0};
+	kakyuusei2_message_rect = (SDL_Rect){0};
 	memset(d2008_args, 0, sizeof(d2008_args));
 	memset(d2008_subs, 0, sizeof(d2008_subs));
 	memset(d2008_menu_groups, 0, sizeof(d2008_menu_groups));
@@ -2215,6 +2219,23 @@ static void d2008_sys_graphics(struct param_list *params)
 		}
 		break;
 	}
+	case 13: { // clear alpha without changing RGB
+		if (game->id != GAME_KAKYUUSEI2 && game->id != GAME_RAIMUIRO_RYUUKITAN_X) {
+			WARNING("d2008 SYS[11](%u) not implemented", op);
+			break;
+		}
+		int x1 = (int)vm_expr_param(params, 1);
+		int y1 = (int)vm_expr_param(params, 2);
+		int x2 = (int)vm_expr_param(params, 3);
+		int y2 = (int)vm_expr_param(params, 4);
+		unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+		gfx_alpha_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, dst, 0);
+		if (dst == 1 && d2008_meswnd.mes_visible) {
+			d2008_meswnd.mes_dirty = true;
+			d2008_meswnd.overlay_dirty = true;
+		}
+		break;
+	}
 	default:
 		WARNING("d2008 SYS[11](%u) not implemented", op);
 		break;
@@ -2561,6 +2582,61 @@ static void cai5_sys_msgbox(struct param_list *params)
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_sys_msgbox(params);
 		return;
+	}
+	if (game->id == GAME_KAKYUUSEI2 && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 0) {
+		switch (vm_expr_param(params, 0)) {
+		case 0:
+			if (params->nr_params >= 6) {
+				int x = vm_expr_param(params, 2);
+				int y = vm_expr_param(params, 3);
+				kakyuusei2_message_rect = (SDL_Rect){ x, y,
+					(int)vm_expr_param(params, 4) - x,
+					(int)vm_expr_param(params, 5) - y };
+			}
+			break;
+		case 1:
+			gfx_overlay_enable(0);
+			break;
+		case 2:
+			gfx_overlay_disable(0);
+			break;
+		}
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_SENKITAN && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 0) {
+		switch (vm_expr_param(params, 0)) {
+		case 0:
+			if (params->nr_params >= 6)
+				senkitan_message_rect = (SDL_Rect){
+					vm_expr_param(params, 2), vm_expr_param(params, 3),
+					vm_expr_param(params, 4), vm_expr_param(params, 5)
+				};
+			break;
+		case 1:
+			gfx_overlay_enable(0);
+			break;
+		case 2:
+			gfx_overlay_disable(0);
+			break;
+		case 3: {
+			if (params->nr_params < 6)
+				break;
+			SDL_Rect r = {
+				vm_expr_param(params, 2), vm_expr_param(params, 3),
+				vm_expr_param(params, 4), vm_expr_param(params, 5)
+			};
+			if (!SDL_IntersectRect(&senkitan_message_rect, &r, &r))
+				break;
+			SDL_Surface *overlay = gfx_get_overlay(0);
+			SDL_FillRect(overlay, &r, 0);
+			gfx_alpha_blit_to_rgba32(r.x, r.y - senkitan_message_rect.y,
+				r.w, r.h, 9, r.x, r.y, overlay, true);
+			gfx_screen_dirty();
+			break;
+		}
+		}
 	}
 	(void)params;
 }
@@ -4123,6 +4199,168 @@ static void d2008_util_noop(struct param_list *params)
 	(void)params;
 }
 
+enum {
+	RYUUKITAN_MENU_OVERLAY = 2,
+	RYUUKITAN_CAPTION_OVERLAY = 3,
+	RYUUKITAN_MESSAGE_SURFACE = 9,
+	RYUUKITAN_MESSAGE_Y = 368,
+	RYUUKITAN_MESSAGE_W = 640,
+	RYUUKITAN_MESSAGE_H = 108,
+	RYUUKITAN_MENU_X = 224,
+	RYUUKITAN_MENU_Y = 272,
+	RYUUKITAN_MENU_W = 192,
+	RYUUKITAN_MENU_H = 40,
+};
+
+static bool ryuukitan_extra_menu;
+
+static unsigned ryuukitan_menu_rows(unsigned rows[5])
+{
+	unsigned count = 0;
+	if (!ryuukitan_extra_menu) {
+		rows[count++] = 0;
+		if (mem_get_var4(4119) != 1)
+			rows[count++] = 1;
+		rows[count++] = 2;
+		if (mem_get_var4(4120) != 1)
+			rows[count++] = 3;
+		rows[count++] = 4;
+	} else {
+		static const unsigned unlock_flags[] = { 5000, 19026, 6069, 3101 };
+		for (unsigned i = 0; i < ARRAY_SIZE(unlock_flags); i++) {
+			if (mem_get_var4(unlock_flags[i]) == 1)
+				rows[count++] = i + 5;
+		}
+		rows[count++] = 9;
+	}
+	return count;
+}
+
+static void ryuukitan_menu_draw(const unsigned *rows, unsigned count, unsigned selected)
+{
+	SDL_Surface *surface = gfx_get_overlay(RYUUKITAN_MENU_OVERLAY);
+	if (!surface)
+		return;
+	SDL_FillRect(surface, NULL, 0);
+	for (unsigned i = 0; i < count; i++)
+		gfx_alpha_blit_to_rgba32(i == selected ? RYUUKITAN_MENU_W : 0,
+				rows[i] * RYUUKITAN_MENU_H, RYUUKITAN_MENU_W, RYUUKITAN_MENU_H,
+				1, RYUUKITAN_MENU_X, RYUUKITAN_MENU_Y + i * RYUUKITAN_MENU_H,
+				surface, true);
+	gfx_overlay_enable(RYUUKITAN_MENU_OVERLAY);
+}
+
+static void ryuukitan_util_title_menu(struct param_list *params)
+{
+	unsigned mode = vm_expr_param(params, 1);
+	switch (mode) {
+	case 0:
+		ryuukitan_extra_menu = false;
+		break;
+	case 1: {
+		unsigned rows[5];
+		unsigned count = ryuukitan_menu_rows(rows);
+		unsigned selected = UINT16_MAX;
+		bool activate = input_down(INPUT_ACTIVATE);
+		bool cancel = input_down(INPUT_CANCEL);
+		bool up = input_down(INPUT_UP);
+		bool down = input_down(INPUT_DOWN);
+		uint16_t result = 10;
+		cursor_show();
+		ryuukitan_menu_draw(rows, count, selected);
+		while (!vm_restart_requested()) {
+			vm_peek();
+			unsigned x, y;
+			cursor_get_pos(&x, &y);
+			unsigned hit = d2008_a6_lookup(x, y, mem_get_sysvar32(3));
+			bool next_up = input_down(INPUT_UP);
+			bool next_down = input_down(INPUT_DOWN);
+			if ((next_up && !up) || (next_down && !down)) {
+				if (next_up)
+					hit = hit >= count ? 0 : (hit + count - 1) % count;
+				else
+					hit = hit >= count ? 0 : (hit + 1) % count;
+				cursor_set_pos(RYUUKITAN_MENU_X + RYUUKITAN_MENU_W / 2,
+						RYUUKITAN_MENU_Y + hit * RYUUKITAN_MENU_H + RYUUKITAN_MENU_H / 2);
+			}
+			up = next_up;
+			down = next_down;
+			if (hit >= count)
+				hit = UINT16_MAX;
+			if (hit != selected) {
+				selected = hit;
+				ryuukitan_menu_draw(rows, count, selected);
+			}
+			bool pressed = input_down(INPUT_ACTIVATE);
+			bool cancelled = input_down(INPUT_CANCEL);
+			if (pressed && !activate && selected < count) {
+				result = rows[selected] + 1;
+				break;
+			}
+			if (cancelled && !cancel)
+				break;
+			activate = pressed;
+			cancel = cancelled;
+			vm_delay(16);
+		}
+		mem_set_var16(18, result);
+		break;
+	}
+	case 2:
+		ryuukitan_extra_menu = vm_expr_param(params, 2) != 0;
+		// fall through
+	case 3: {
+		unsigned rows[5];
+		unsigned count = ryuukitan_menu_rows(rows);
+		ryuukitan_menu_draw(rows, count, UINT16_MAX);
+		break;
+	}
+	case 4:
+		gfx_overlay_disable(RYUUKITAN_MENU_OVERLAY);
+		break;
+	}
+}
+
+static void ryuukitan_util_caption(struct param_list *params)
+{
+	unsigned mode = vm_expr_param(params, 1);
+	if (mode == 1 || mode == 2) {
+		SDL_Surface *overlay = gfx_get_overlay(RYUUKITAN_CAPTION_OVERLAY);
+		if (overlay)
+			SDL_FillRect(overlay, NULL, 0);
+		gfx_overlay_disable(RYUUKITAN_CAPTION_OVERLAY);
+	} else if (mode == 0 && params->nr_params >= 9) {
+		int x = vm_expr_param(params, 2);
+		int y = vm_expr_param(params, 3);
+		int w = vm_expr_param(params, 4);
+		int h = vm_expr_param(params, 5);
+		SDL_Surface *overlay = gfx_get_overlay(RYUUKITAN_CAPTION_OVERLAY);
+		if (!overlay)
+			return;
+		gfx_alpha_blit_to_rgba32(x, y, w, h, 2, x, y, overlay, true);
+		gfx_overlay_enable(RYUUKITAN_CAPTION_OVERLAY);
+	}
+}
+
+static void ryuukitan_show_message(void)
+{
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	SDL_Rect rect = { 0, RYUUKITAN_MESSAGE_Y, RYUUKITAN_MESSAGE_W, RYUUKITAN_MESSAGE_H };
+	SDL_FillRect(overlay, &rect, 0);
+	gfx_alpha_blit_to_rgba32(0, 0, rect.w, rect.h, RYUUKITAN_MESSAGE_SURFACE,
+			rect.x, rect.y, overlay, true);
+	gfx_overlay_enable(0);
+}
+
+static void kakyuusei2_present_message(void)
+{
+	SDL_Rect r = kakyuusei2_message_rect;
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	int page_y = mem_get_var4(4104) == 1 ? r.h : 0;
+	gfx_alpha_blit_to_rgba32(0, page_y, r.w, r.h, 9, r.x, r.y, overlay, true);
+	gfx_overlay_enable(0);
+}
+
 /* Custom Cai5* UTIL dispatcher supporting IDs up to 65535 across all 8 Cai5* games */
 enum {
 	HANATOHEBI_MESSAGE_SURFACE = 9,
@@ -4149,6 +4387,32 @@ static void cai5_stmt_util(void)
 	if (params.nr_params == 0)
 		return;
 	uint32_t no = vm_expr_param(&params, 0);
+	if (game->id == GAME_KAKYUUSEI2) {
+		switch (no) {
+		case 502:
+			kakyuusei2_present_message();
+			return;
+		case 503:
+			gfx_overlay_disable(0);
+			return;
+		}
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 502) {
+		ryuukitan_show_message();
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 503) {
+		gfx_overlay_disable(0);
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 1102) {
+		ryuukitan_util_caption(&params);
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 1108) {
+		ryuukitan_util_title_menu(&params);
+		return;
+	}
 
 	/* Doukyuusei 2008 uses its exact game->util[] table */
 	if (game->id == GAME_DOUKYUUSEI_2008) {
@@ -4290,7 +4554,10 @@ static void cai5_stmt_util(void)
 		}
 		break;
 	case 3:
-		d2008_util_pattern_wipe(&params);
+		if (game->id == GAME_KAKYUUSEI2 || game->id == GAME_RAIMUIRO_RYUUKITAN_X)
+			mem_set_var32(25, SDL_GetTicks());
+		else
+			d2008_util_pattern_wipe(&params);
 		break;
 	case 23:
 		/* kakyuusei2 & raimuiro_ryuukitan_x crossfade step init (var16[5]) */
