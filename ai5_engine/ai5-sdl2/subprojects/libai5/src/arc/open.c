@@ -1162,6 +1162,17 @@ static uint8_t *pack_wav(uint8_t *data_in, size_t size_in, size_t *size_out, boo
 	return data;
 }
 
+static bool awf_has_mp3_header(const uint8_t *data, size_t size)
+{
+	if (size < 4)
+		return false;
+	if (!memcmp(data, "ID3", 3))
+		return true;
+	return data[0] == 0xff && (data[1] & 0xe6) == 0xe2
+		&& (data[1] & 0x18) != 0x08 && (data[2] & 0xf0) != 0xf0
+		&& (data[2] & 0x0c) != 0x0c;
+}
+
 /*
  * Decompress compressed file types.
  */
@@ -1172,6 +1183,10 @@ static bool data_decompress(struct archive_data *file)
 
 	if (file->archive->meta.type == ARCHIVE_TYPE_AWD
 			|| file->archive->meta.type == ARCHIVE_TYPE_AWF) {
+		if (file->archive->meta.type == ARCHIVE_TYPE_AWF
+				&& ai5_target_game == GAME_KISAKU
+				&& awf_has_mp3_header(file->data, file->raw_size))
+			return true;
 		if (file->meta.type == AWD_PCM) {
 			// raw s16le PCM data: convert to WAV
 			bool stereo = file->archive->flags & ARCHIVE_STEREO;
