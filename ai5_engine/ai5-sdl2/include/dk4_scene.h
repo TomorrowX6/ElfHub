@@ -14,9 +14,15 @@ struct dk4_scene {
 	struct cg **textures;
 	char **texture_names;
 	size_t texture_count;
+	float x, y, z, yaw, pitch, distance;
+	size_t object_mesh;
+	bool has_object_mesh;
 };
 
 bool dk4_scene_load(struct dk4_scene *scene, const char *map_name, const char *model_name);
 void dk4_scene_free(struct dk4_scene *scene);
+bool dk4_scene_register_object_model(struct dk4_scene *scene, const char *name);
+struct dk4_map_object *dk4_scene_actor(struct dk4_scene *scene, uint32_t id);
+void dk4_scene_render(const struct dk4_scene *scene, struct cg *dst, float *depth);
 
 #endif

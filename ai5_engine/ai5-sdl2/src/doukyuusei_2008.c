@@ -417,6 +417,8 @@ static void d2008_mem_init(void)
 
 static unsigned dk4_background_surface;
 static struct dk4_scene dk4_scene;
+static SDL_Rect dk4_viewport;
+enum { DK4_SCENE_OVERLAY = 2 };
 
 static void d2008_init(void)
 {
@@ -485,6 +487,10 @@ static void d2008_fini(void)
 	if (game->id == GAME_KAKYUUSEI2)
 		kakyuusei2_map_fini();
 	dk4_scene_free(&dk4_scene);
+	if (game && game->id == GAME_DRAGON_KNIGHT4) {
+		dk4_viewport = (SDL_Rect){0};
+		gfx_overlay_disable(DK4_SCENE_OVERLAY);
+	}
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_fini();
 	}
@@ -5202,6 +5208,130 @@ static unsigned dk4_title_menu(unsigned mode)
 	return result;
 }
 
+static void dk4_present_scene(void)
+{
+	if (!dk4_scene.mesh_count || dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
+		return;
+	SDL_Surface *overlay = gfx_get_overlay(DK4_SCENE_OVERLAY);
+	SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormat(0, dk4_viewport.w,
+			dk4_viewport.h, 32, SDL_PIXELFORMAT_RGBA32);
+	if (!frame)
+		return;
+	size_t count = (size_t)frame->w * frame->h;
+	float *depth = xmalloc(count * sizeof(*depth));
+	struct cg target = {.metrics = {.w = frame->w, .h = frame->h}, .pixels = frame->pixels};
+	dk4_scene_render(&dk4_scene, &target, depth);
+	free(depth);
+	SDL_SetSurfaceBlendMode(frame, SDL_BLENDMODE_NONE);
+	SDL_FillRect(overlay, NULL, 0);
+	SDL_Rect dst = dk4_viewport;
+	SDL_BlitSurface(frame, NULL, overlay, &dst);
+	SDL_FreeSurface(frame);
+	gfx_overlay_enable(DK4_SCENE_OVERLAY);
+	gfx_update();
+}
+
+static float dk4_world_coord(struct param_list *params, unsigned index)
+{
+	return (int32_t)vm_expr_param(params, index) * 0.1f + 0.05f;
+}
+
+static void dk4_util_scene(struct param_list *params)
+{
+	unsigned op = vm_expr_param(params, 1);
+	if (op == 0) {
+		/* The original scene loader's return value is not a VM result. */
+		const char *map = vm_string_param(params, 2);
+		const char *model = vm_string_param(params, 3);
+		if (!dk4_scene_load(&dk4_scene, map, model))
+			WARNING("DK4: could not load scene \"%s\" with model \"%s\"", map, model);
+		else {
+			dk4_viewport = (SDL_Rect){0};
+			gfx_overlay_disable(DK4_SCENE_OVERLAY);
+		}
+		return;
+	}
+	if (!dk4_scene.mesh_count)
+		return;
+	switch (op) {
+	case 1:
+		dk4_scene_free(&dk4_scene);
+		dk4_viewport = (SDL_Rect){0};
+		gfx_overlay_disable(DK4_SCENE_OVERLAY);
+		mem_set_var16(18, 0);
+		break;
+	case 3:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		dk4_present_scene();
+		break;
+	case 5: {
+		struct dk4_map_object *actor = dk4_scene_actor(&dk4_scene, vm_expr_param(params, 2));
+		if (actor) {
+			actor->hidden = vm_expr_param(params, 3) != 1;
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 7: {
+		struct dk4_map_object *actor = dk4_scene_actor(&dk4_scene, vm_expr_param(params, 2));
+		if (actor) {
+			actor->x = dk4_world_coord(params, 3);
+			actor->y = (int32_t)vm_expr_param(params, 4) * 0.1f;
+			actor->z = dk4_world_coord(params, 5);
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 34: {
+		const char *model = vm_string_param(params, 2);
+		if (!dk4_scene_register_object_model(&dk4_scene, model))
+			WARNING("DK4: could not register object model \"%s\"", model);
+		break;
+	}
+	case 100:
+	case 104:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		if (op != 100) {
+			dk4_scene.pitch = (int32_t)vm_expr_param(params, 4);
+			dk4_scene.yaw = -(float)(int32_t)vm_expr_param(params, 5);
+		}
+		dk4_present_scene();
+		break;
+	case 105:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		dk4_scene.pitch = (int32_t)vm_expr_param(params, 4);
+		dk4_scene.yaw = -(float)(int32_t)vm_expr_param(params, 6);
+		dk4_present_scene();
+		break;
+	case 102:
+		dk4_scene.pitch = (float)(int32_t)vm_expr_param(params, 2)
+				* (vm_expr_param(params, 3) == 1 ? 1.0f : -1.0f);
+		dk4_scene.yaw = (float)(int32_t)vm_expr_param(params, 4)
+				* (vm_expr_param(params, 5) == 1 ? -1.0f : 1.0f);
+		dk4_present_scene();
+		break;
+	case 109: {
+		SDL_Rect rect = { (int)vm_expr_param(params, 2), (int)vm_expr_param(params, 3),
+			(int)vm_expr_param(params, 4), (int)vm_expr_param(params, 5) };
+		if (rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0
+				&& rect.x <= gfx_view.w && rect.y <= gfx_view.h
+				&& rect.w <= gfx_view.w - rect.x && rect.h <= gfx_view.h - rect.y) {
+			dk4_viewport = rect;
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 115:
+		dk4_present_scene();
+		break;
+	default:
+		break;
+	}
+}
+
 static void cai5_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -5363,20 +5493,7 @@ static void cai5_stmt_util(void)
 		case 400:
 			return;
 		case 11000:
-			switch (vm_expr_param(&params, 1)) {
-			case 0: {
-				const char *map = vm_string_param(&params, 2);
-				const char *model = vm_string_param(&params, 3);
-				if (!dk4_scene_load(&dk4_scene, map, model))
-					WARNING("DK4: could not load scene \"%s\" with model \"%s\"", map, model);
-				return;
-			}
-			case 1:
-				dk4_scene_free(&dk4_scene);
-				break;
-			}
-			mem_set_var16(18, 0);
-			mem_set_var32(18, 0);
+			dk4_util_scene(&params);
 			return;
 		case 10:
 		case 11:

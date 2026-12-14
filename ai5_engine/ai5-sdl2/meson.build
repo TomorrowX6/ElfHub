@@ -49,6 +49,7 @@ sources = [
   'src/doukyuusei_2008.c',
   'src/dk4_map.c',
   'src/dk4_scene.c',
+  'src/dk4_render.c',
   '../../engine/ai6_xmesh.c',
   'src/doukyuusei2.c',
   'src/dungeon.c',

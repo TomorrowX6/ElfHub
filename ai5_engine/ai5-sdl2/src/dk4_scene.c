@@ -83,6 +83,7 @@ static bool load_mesh(struct dk4_scene *scene, const char *name, size_t *index)
 	for (uint32_t i = 0; i < mesh.mat_count; i++)
 		mesh.mats[i].tex_idx = load_texture(scene, mesh.mats[i].tex_name);
 	*index = scene->mesh_count++;
+	scene->meshes = xrealloc(scene->meshes, scene->mesh_count * sizeof(*scene->meshes));
 	scene->meshes[*index] = mesh;
 	return true;
 }
@@ -98,7 +99,6 @@ bool dk4_scene_load(struct dk4_scene *scene, const char *map_name, const char *m
 	if (!decoded)
 		return false;
 
-	next.meshes = xcalloc(next.map.object_count + 1, sizeof(*next.meshes));
 	next.placement_mesh = next.map.object_count
 			? xcalloc(next.map.object_count, sizeof(*next.placement_mesh)) : NULL;
 	size_t base_mesh;
@@ -109,10 +109,34 @@ bool dk4_scene_load(struct dk4_scene *scene, const char *map_name, const char *m
 			goto fail;
 	}
 	dk4_scene_free(scene);
+	next.yaw = -45.0f;
+	next.pitch = -11.0f;
+	next.distance = 12.5f;
 	*scene = next;
 	return true;
 
 fail:
 	dk4_scene_free(&next);
 	return false;
+}
+
+struct dk4_map_object *dk4_scene_actor(struct dk4_scene *scene, uint32_t id)
+{
+	for (size_t i = 0; i < scene->map.actor_count; i++) {
+		const struct dk4_map_actor *actor = &scene->map.actors[i];
+		if (actor->id == id)
+			return &scene->map.objects[actor->placement];
+	}
+	return NULL;
+}
+
+bool dk4_scene_register_object_model(struct dk4_scene *scene, const char *name)
+{
+	char file[128];
+	int length = snprintf(file, sizeof(file), "%s.x", name);
+	if (length <= 0 || (size_t)length >= sizeof(file)
+			|| !load_mesh(scene, file, &scene->object_mesh))
+		return false;
+	scene->has_object_mesh = true;
+	return true;
 }

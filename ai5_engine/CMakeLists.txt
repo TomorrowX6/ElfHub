@@ -65,6 +65,7 @@ set(LIBAI5_SOURCES
 set(AI5_SDL2_SOURCES
     "${AI5_SRC_DIR}/src/dk4_map.c"
     "${AI5_SRC_DIR}/src/dk4_scene.c"
+    "${AI5_SRC_DIR}/src/dk4_render.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ai6_xmesh.c"
     "${AI5_SRC_DIR}/src/aishimai.c"
     "${AI5_SRC_DIR}/src/aiwin_modern.c"
