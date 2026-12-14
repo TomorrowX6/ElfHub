@@ -258,6 +258,11 @@ void input_key_event(enum input_event_type type, bool down)
 static void key_event(SDL_KeyboardEvent *ev, bool down)
 {
 	enum input_event_type type = input_event_from_keycode(ev->keysym.sym);
+	// auto-repeat is not a new press; only the held state matters
+	if (ev->repeat && type != INPUT_NONE) {
+		key_down[type] = down;
+		return;
+	}
 	input_key_event(type, down);
 }
 
