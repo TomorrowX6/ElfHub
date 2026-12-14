@@ -123,6 +123,8 @@ void asset_init(void)
 		mes_flags |= ARCHIVE_RAW;
 	if (!config.data.data_type)
 		data_flags |= ARCHIVE_RAW;
+	if (ai5_target_game == GAME_DRAGON_KNIGHT4)
+		data_flags |= ARCHIVE_DK4_DATA;
 
 #define ARC_OPEN(asset_t, conf_t, flags, warn) \
 	if (config.file.conf_t.arc) { \

@@ -63,6 +63,7 @@ set(LIBAI5_SOURCES
 )
 
 set(AI5_SDL2_SOURCES
+    "${AI5_SRC_DIR}/src/dk4_map.c"
     "${AI5_SRC_DIR}/src/aishimai.c"
     "${AI5_SRC_DIR}/src/aiwin_modern.c"
     "${AI5_SRC_DIR}/src/anim.c"

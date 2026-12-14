@@ -46,6 +46,7 @@ sources = [
   'src/debug.c',
   'src/doukyuusei.c',
   'src/doukyuusei_2008.c',
+  'src/dk4_map.c',
   'src/doukyuusei2.c',
   'src/dungeon.c',
   'src/effect.c',
