@@ -66,6 +66,7 @@ _Static_assert(D2_SYSVAR32_OFF + 112 * 4 == D2_HEAP_OFF);
 #define D2_SCRATCH_RAW_OFF  0x400000u
 
 #define D2_MASK_COLOR       0x03e0u
+#define D2_DISPLAY_SURFACE  15
 
 /* ======================== 320-Stream .A Animation Engine ======================== */
 
@@ -709,21 +710,30 @@ static void d2_sys_load_image(struct param_list *params)
 
 static void d2_sys_display(struct param_list *params)
 {
-	// no arguments: present surface 15 like sub 1
 	uint32_t sub = params->nr_params > 0 ? vm_expr_param(params, 0) : 1;
-	if (sub == 0) {
-		uint16_t col = 0;
-		if (params->nr_params >= 4)
-			col = d2_rgb555(vm_expr_param(params, 1), vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
-		gfx_display_fade_out(col, 250);
-	} else if (sub == 1) {
-		uint16_t saved_flags = mem_get_sysvar16(mes_sysvar16_flags);
-		mem_set_sysvar16(mes_sysvar16_flags, saved_flags & ~4);
-		gfx_copy(0, 0, 640, 480, 0, 0, 0, 15);
-		gfx_display_fade_in(250);
-		mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
+	if (sub > 1)
+		return;
+
+	int w = game->view.w;
+	int h = game->view.h;
+	uint16_t saved_flags = mem_get_sysvar16(mes_sysvar16_flags);
+	mem_set_sysvar16(mes_sysvar16_flags, saved_flags & ~game->flags[FLAG_ANIM_ENABLE]);
+
+	/* Surface 15 stages the next frame above a backup of the visible frame. */
+	gfx_copy(0, 0, w, h, 0, 0, h, D2_DISPLAY_SURFACE);
+	if (params->nr_params >= 4) {
+		uint16_t color = d2_rgb555(vm_expr_param(params, 1), vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
+		gfx_fill(0, 0, w, h, 0, color);
+	} else {
+		gfx_copy(0, 0, w, h, D2_DISPLAY_SURFACE, 0, 0, 0);
 	}
+	if (sub == 1)
+		gfx_display_fade_in(250);
+	else
+		gfx_update();
+	gfx_copy(0, h, w, h, D2_DISPLAY_SURFACE, 0, 0, D2_DISPLAY_SURFACE);
+	mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
 }
 
 static void d2_sys_graphics(struct param_list *params)
@@ -1169,7 +1179,7 @@ struct game game_datsuijan2 = {
 		[12] = {  640, 1920 },
 		[13] = {  640, 1520 },
 		[14] = {  640,  960 },
-		[15] = {  640,  960 },
+		[D2_DISPLAY_SURFACE] = {  640,  960 },
 	},
 	.bpp = 16,
 	.var4_size = D2_VAR4_SIZE,
