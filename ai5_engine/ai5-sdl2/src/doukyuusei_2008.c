@@ -739,7 +739,7 @@ static void d2008_stmt_menuexec(void)
 		d2008_active_menu.count = 0;
 	}
 	mem_set_sysvar16(mes_sysvar16_nr_menu_entries, (uint16_t)d2008_active_menu.count);
-	if (game->id == GAME_RAIMUIRO_SENKITAN) {
+	if (game->id == GAME_RAIMUIRO_SENKITAN || game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
 		uint8_t *table = memory_raw + D2008_MAPDATA_RAW_OFF;
 		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
 			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
@@ -2300,7 +2300,7 @@ static void d2008_sys_farcall(struct param_list *params)
 	struct vm_pointer saved_ip = vm.ip;
 	vm.ip.code = memory_raw + addr;
 	vm.ip.ptr = 0;
-	if (game->id == GAME_RAIMUIRO_SENKITAN) {
+	if (game->id == GAME_RAIMUIRO_SENKITAN || game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
 		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
 			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
 			if (addr == (uint32_t)(item->code - memory_raw) + item->ptr) {
@@ -4983,6 +4983,20 @@ static void cai5_stmt_util(void)
 	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 503) {
 		gfx_overlay_disable(0);
 		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
+		switch (no) {
+		case 506:
+			gfx_overlay_disable(0);
+			return;
+		case 504:
+		case 505:
+		case 507:
+		case 508:
+		case 509:
+		case 510:
+			return;
+		}
 	}
 	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 1102) {
 		ryuukitan_util_caption(&params);
