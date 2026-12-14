@@ -1290,6 +1290,14 @@ static void hyakki_init(void)
 static void hyakki_sys_savedata(struct param_list *params)
 {
 	uint32_t sub = vm_expr_param(params, 0);
+	if (sub == 6) {
+		memset(memory_raw + HYAKKI_VAR4_OFF, 0, HYAKKI_VAR4_SIZE);
+		return;
+	}
+	if (sub > 8 || sub == 4 || sub == 5
+			|| ((sub == 7 || sub == 8) && params->nr_params < 4))
+		return;
+
 	unsigned slot = params->nr_params > 1 ? vm_expr_param(params, 1) : 0;
 	const char *save_name = _sys_save_name_fmt("FLAG%02u", slot);
 	switch (sub) {
@@ -1297,16 +1305,13 @@ static void hyakki_sys_savedata(struct param_list *params)
 	case 1: savedata_resume_save(save_name); break;
 	case 2: savedata_load_var4_restore(save_name); break;
 	case 3: savedata_save_union_var4(save_name); break;
-	case 6: memset(memory_raw + HYAKKI_VAR4_OFF, 0, HYAKKI_VAR4_SIZE); break;
 	case 7:
-		if (params->nr_params >= 4)
-			savedata_load_var4_slice(save_name, vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
+		savedata_load_var4_slice(save_name, vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
 		break;
 	case 8:
-		if (params->nr_params >= 4)
-			savedata_save_var4_slice(save_name, vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
+		savedata_save_var4_slice(save_name, vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
 		break;
 	default:
 		break;
