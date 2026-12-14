@@ -78,6 +78,17 @@ static uint32_t aiwm_text_bg = 0x0000;
 static bool aiwm_capture_text = false;
 static char aiwm_captured_text[256];
 static size_t aiwm_captured_len = 0;
+static bool aiwm_message_visible;
+
+static void aiwm_clear_message_overlay(void)
+{
+	if (!aiwm_message_visible)
+		return;
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	SDL_FillRect(overlay, NULL, 0);
+	gfx_overlay_disable(0);
+	aiwm_message_visible = false;
+}
 
 static uint32_t aiwm_mask_color(void)
 {
@@ -214,6 +225,7 @@ static void aiwm_init(void)
 
 static void aiwm_fini(void)
 {
+	aiwm_clear_message_overlay();
 	memset(aiw_menu_nr_entries, 0, sizeof(aiw_menu_nr_entries));
 	aiwm_bgm_file[0] = '\0';
 	aiwm_se_file[0] = '\0';
@@ -308,6 +320,8 @@ static void aiwm_draw_text(const char *_text)
 
 	const uint8_t *text = (const uint8_t *)_text;
 	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	SDL_Surface *overlay = game->id == GAME_KAWARAZAKIKE && surface == 0
+		? gfx_get_overlay(0) : NULL;
 	const uint16_t start_x = mem_get_sysvar16(mes_sysvar16_text_start_x);
 	const uint16_t end_x = mem_get_sysvar16(mes_sysvar16_text_end_x);
 	uint16_t line_space = mem_get_sysvar16(mes_sysvar16_line_space);
@@ -333,9 +347,17 @@ static void aiwm_draw_text(const char *_text)
 			y += line_space;
 		}
 		text = next;
-		if (ch > 0 && ch != ' ' && ch != 0x3000)
-			gfx_text_draw_glyph(x, y, surface, (uint32_t)ch);
+		if (ch > 0 && ch != ' ' && ch != 0x3000) {
+			if (overlay)
+				_gfx_text_draw_glyph(overlay, x, y, (uint32_t)ch);
+			else
+				gfx_text_draw_glyph(x, y, surface, (uint32_t)ch);
+		}
 		x += step;
+	}
+	if (overlay) {
+		gfx_overlay_enable(0);
+		aiwm_message_visible = true;
 	}
 
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
@@ -888,7 +910,9 @@ static void aiwm_stmt_text_clear(void)
 	unsigned w = (ex >= x) ? (ex - x + 1) : 0;
 	unsigned h = (ey >= y) ? (ey - y + 1) : 0;
 	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
-	if (w > 0 && h > 0) {
+	if (game->id == GAME_KAWARAZAKIKE && dst == 0) {
+		aiwm_clear_message_overlay();
+	} else if (w > 0 && h > 0) {
 		gfx_fill((int)x, (int)y, (int)w, (int)h, dst, aiwm_text_bg);
 		aiwm_drop_mask(dst);
 	}
@@ -898,7 +922,8 @@ static void aiwm_stmt_text_clear(void)
 
 static void aiwm_stmt_commit_message(void)
 {
-	if (game && game->id == GAME_KAWARAZAKIKE) {
+	bool kawarazakike = game && game->id == GAME_KAWARAZAKIKE;
+	if (kawarazakike) {
 		struct param_list params = {0};
 		vm_read_params_aiw(&params);
 	}
@@ -919,6 +944,8 @@ static void aiwm_stmt_commit_message(void)
 		/* kisaku / hagesaku clear the message box on commit_message (0x22) */
 		aiwm_stmt_text_clear();
 	} else {
+		if (kawarazakike)
+			aiwm_clear_message_overlay();
 		mem_set_sysvar16(mes_sysvar16_text_cursor_x,
 				mem_get_sysvar16(mes_sysvar16_text_start_x));
 		mem_set_sysvar16(mes_sysvar16_text_cursor_y,

@@ -430,7 +430,12 @@ void gfx_screenshot(void)
 		return;
 	}
 
-	struct cg *cg = gfx_surface_to_cg(gfx_screen());
+	SDL_Surface *source = gfx_screen();
+	if (game->id == GAME_KAWARAZAKIKE && gfx.display) {
+		gfx_update();
+		source = gfx.display;
+	}
+	struct cg *cg = gfx_surface_to_cg(source);
 	FILE *f = file_open_utf8(name, "wb");
 	if (!f) {
 		WARNING("file_open_utf8: %s", strerror(errno));
