@@ -414,10 +414,13 @@ static void d2008_mem_init(void)
 	d2008_mem_restore();
 }
 
+static unsigned dk4_background_surface;
+
 static void d2008_init(void)
 {
 	senkitan_message_rect = (SDL_Rect){0};
 	kakyuusei2_message_rect = (SDL_Rect){0};
+	dk4_background_surface = 0;
 	memset(d2008_args, 0, sizeof(d2008_args));
 	memset(d2008_subs, 0, sizeof(d2008_subs));
 	memset(d2008_menu_groups, 0, sizeof(d2008_menu_groups));
@@ -1989,6 +1992,8 @@ static void d2008_sys_load_image(struct param_list *params)
 	}
 
 	gfx_draw_cg_at(dst_i, cg, dx, dy);
+	if (game->id == GAME_DRAGON_KNIGHT4 && dst_i < GFX_NR_SURFACES)
+		dk4_background_surface = dst_i;
 	mem_set_sysvar16(mes_sysvar16_cg_x, (uint16_t)dx);
 	mem_set_sysvar16(mes_sysvar16_cg_y, (uint16_t)dy);
 	mem_set_sysvar16(mes_sysvar16_cg_w, (uint16_t)cg->metrics.w);
@@ -1996,13 +2001,10 @@ static void d2008_sys_load_image(struct param_list *params)
 	cg_free(cg);
 }
 
-static void d2008_run_crossfade(unsigned step_val)
+static void d2008_crossfade_from(unsigned staging, unsigned step_val)
 {
 	int vw = (int)cai5_view_w();
 	int vh = (int)cai5_view_h();
-	unsigned staging = mem_get_sysvar16(23);
-	if (staging == 0 || staging >= GFX_NR_SURFACES)
-		staging = cai5_staging_surf();
 	unsigned backup = cai5_backup_surf();
 	// Snapshot surface 0 -> backup, then blend backup -> staging onto surface 0
 	gfx_copy(0, 0, vw, vh, 0, 0, 0, backup);
@@ -2021,6 +2023,14 @@ static void d2008_run_crossfade(unsigned step_val)
 	}
 	gfx_copy(0, 0, vw, vh, staging, 0, 0, 0);
 	gfx_update();
+}
+
+static void d2008_run_crossfade(unsigned step_val)
+{
+	unsigned staging = mem_get_sysvar16(23);
+	if (staging == 0 || staging >= GFX_NR_SURFACES)
+		staging = cai5_staging_surf();
+	d2008_crossfade_from(staging, step_val);
 }
 
 static void d2008_sys_display(struct param_list *params)
@@ -5337,7 +5347,8 @@ static void cai5_stmt_util(void)
 		case 203:
 		case 204:
 		case 205:
-			d2008_run_crossfade(32);
+			if (dk4_background_surface != 0)
+				d2008_crossfade_from(dk4_background_surface, 32);
 			return;
 		case 31:
 			if (params.nr_params >= 3 && vm_expr_param(&params, 1) == 1) {
