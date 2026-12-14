@@ -1007,6 +1007,11 @@ static bool ime_composition_started = false;
 static bool ime_composition_finished = false;
 // text committed without a composition (hardware keyboard, no IME)
 static bool ime_commit_pending = false;
+// directly committed text the script has not read yet; the scripts close and
+// reopen the IME after every read, so text typed in between is carried over
+static char ime_unread[256] = {0};
+static uint32_t ime_disable_ticks = 0;
+#define IME_CARRY_MS 1000
 
 #if 0
 #define IME_LOG(...) NOTICE(__VA_ARGS__)
@@ -1023,12 +1028,18 @@ static void ime_reset(void)
 	ime_cursor_inside = false;
 }
 
+static void ime_direct_commit(const char *utf8);
+
 static void ime_enable(void)
 {
 	IME_LOG("ime_enable()");
 	ime_reset();
 	ime_enabled = true;
 	memset(ime_buf, 0, sizeof(ime_buf));
+	if (ime_unread[0] && SDL_GetTicks() - ime_disable_ticks < IME_CARRY_MS)
+		ime_direct_commit(ime_unread);
+	else
+		ime_unread[0] = '\0';
 #ifdef __ANDROID__
 	// keep text events for hardware keyboards, but no soft keyboard over the kana grid
 	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
@@ -1042,9 +1053,14 @@ static void ime_enable(void)
 static void ime_disable(void)
 {
 	IME_LOG("ime_disable()");
+#ifndef __ANDROID__
+	// Android delivers text from its UI thread at any time; stopping here
+	// would drop keys typed while the scripts briefly reopen the IME
 	SDL_StopTextInput();
+#endif
 	ime_reset();
 	ime_enabled = false;
+	ime_disable_ticks = SDL_GetTicks();
 }
 
 static inline bool ime_is_sjis_lead(uint8_t b)
@@ -1462,18 +1478,21 @@ static void ai_shimai_ime(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0: ime_enable(); break;
 	case 1: ime_disable(); break;
-	case 2:
-		mem_set_var16(18, ime_composition_started);
-		if (ime_commit_pending) {
-			ime_commit_pending = false;
-			ime_composition_started = false;
-		}
-		break;
+	case 2: mem_set_var16(18, ime_composition_started); break;
 	case 3: sys_ime_get_text(params); break;
 	case 4: mem_set_var16(18, ime_cursor_inside); break; // ???
 	case 5: mem_set_var16(18, ime_cursor_pos); break;
 	case 6: sys_ime_strcmp(params); break;
-	case 7: mem_set_var16(18, ime_composition_finished ? 2 : 0); break;
+	case 7:
+		mem_set_var16(18, ime_composition_finished ? 2 : 0);
+		// the text-reading loop checks this right after the start flag;
+		// other callers poll only the start flag and must not consume it
+		if (ime_commit_pending) {
+			ime_commit_pending = false;
+			ime_composition_started = false;
+			ime_unread[0] = '\0';
+		}
+		break;
 	default: WARNING("System.IME.function[%u] not implemented",
 				 vm_expr_param(params, 0));
 	}
@@ -1521,11 +1540,15 @@ static void util_strcpy(struct param_list *params)
 		return;
 	}
 	size_t len = strlen(src) + 1;
-	if ((size_t)dst_off >= sizeof(struct memory) || len > sizeof(struct memory) - dst_off) {
+	if ((size_t)dst_off >= sizeof(struct memory) || len + 1 > sizeof(struct memory) - dst_off) {
 		WARNING("Invalid destination for strcpy");
 		return;
 	}
 	memmove(memory_raw + dst_off, src, len);
+	// text strings are farcalled as MES code: the first NUL ends the text
+	// statement and the second ends the procedure, so stale bytes after a
+	// shorter string are never executed
+	memory_raw[dst_off + len] = 0;
 }
 
 static void util_strcpy2(struct param_list *params)
@@ -1837,37 +1860,55 @@ static void ai_shimai_fini(void)
 	memset(prepared_voice, 0, sizeof(prepared_voice));
 }
 
+// text committed without a composition (hardware keyboard, no IME)
+static void ime_direct_commit(const char *utf8)
+{
+	uint8_t prev[IME_BUF_LEN];
+	bool append = ime_commit_pending;
+	if (append)
+		memcpy(prev, ime_buf, sizeof(prev));
+	ime_commit_text(utf8);
+	if (append) {
+		size_t plen = strlen((char*)prev);
+		size_t nlen = strlen((char*)ime_buf);
+		if (plen + nlen > IME_BUF_LEN - 2) {
+			memcpy(ime_buf, prev, sizeof(prev));
+		} else {
+			memmove(ime_buf + plen, ime_buf, nlen + 1);
+			memcpy(ime_buf, prev, plen);
+			ime_buf[plen + nlen + 1] = '\0';
+		}
+	}
+	// the scripts only read text after seeing a composition start
+	ime_composition_started = true;
+	ime_commit_pending = true;
+}
+
+static void ime_unread_append(const char *utf8)
+{
+	size_t len = strlen(ime_unread);
+	if (len + strlen(utf8) < sizeof(ime_unread))
+		strcpy(ime_unread + len, utf8);
+}
+
 static bool ai_shimai_handle_event(SDL_Event *e)
 {
-	if (!ime_enabled)
+	if (!ime_enabled) {
+		if (e->type == SDL_TEXTINPUT
+				&& SDL_GetTicks() - ime_disable_ticks < IME_CARRY_MS)
+			ime_unread_append(e->text.text);
 		return false;
-	switch (e->type) {
-	case SDL_TEXTINPUT: {
-		IME_LOG("ime_text_input_event(...)");
-		bool was_composing = ime_composition_started && !ime_commit_pending;
-		uint8_t prev[IME_BUF_LEN];
-		if (ime_commit_pending)
-			memcpy(prev, ime_buf, sizeof(prev));
-		ime_commit_text(e->text.text);
-		if (!was_composing) {
-			// the scripts only read text after seeing a composition start,
-			// so report one before the commit
-			if (ime_commit_pending) {
-				size_t plen = strlen((char*)prev);
-				size_t nlen = strlen((char*)ime_buf);
-				if (plen + nlen > IME_BUF_LEN - 2) {
-					memcpy(ime_buf, prev, sizeof(prev));
-				} else {
-					memmove(ime_buf + plen, ime_buf, nlen + 1);
-					memcpy(ime_buf, prev, plen);
-					ime_buf[plen + nlen + 1] = '\0';
-				}
-			}
-			ime_composition_started = true;
-			ime_commit_pending = true;
-		}
-		break;
 	}
+	switch (e->type) {
+	case SDL_TEXTINPUT:
+		IME_LOG("ime_text_input_event(...)");
+		if (ime_composition_started && !ime_commit_pending) {
+			ime_commit_text(e->text.text);
+			break;
+		}
+		ime_unread_append(e->text.text);
+		ime_direct_commit(e->text.text);
+		break;
 	case SDL_TEXTEDITING:
 		// XXX: ignore spurious editing events
 		if ((!ime_composition_started || ime_commit_pending) && !e->edit.text[0])
