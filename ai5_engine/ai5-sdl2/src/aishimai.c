@@ -1026,8 +1026,12 @@ static void ime_enable(void)
 	ime_reset();
 	ime_enabled = true;
 	memset(ime_buf, 0, sizeof(ime_buf));
-#ifndef __ANDROID__
-	// on Android the soft keyboard would cover the on-screen kana grid
+#ifdef __ANDROID__
+	// keep text events for hardware keyboards, but no soft keyboard over the kana grid
+	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+	SDL_StartTextInput();
+	SDL_ResetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD);
+#else
 	SDL_StartTextInput();
 #endif
 }
