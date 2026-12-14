@@ -1005,6 +1005,159 @@ static void d2_sys_noop(struct param_list *params)
 
 /* ======================== Custom UTIL Dispatcher (0..9999) ======================== */
 
+enum {
+	D2_MAP_W = 640, D2_MAP_H = 480,
+	D2_MAP_BASE = 1, D2_MAP_OBJECTS = 10, D2_MAP_PLAYER = 11,
+	D2_EA6_HEADER = 16 + 256 * 2,
+	D2_FSP_HEADER = 256, D2_FSP_RECORD = 48,
+};
+
+static const uint8_t *d2_map_pixels(const struct archive_data *data)
+{
+	if (!data || data->size < D2_EA6_HEADER + D2_MAP_W * D2_MAP_H
+			|| le_get32(data->data, 8) != D2_MAP_W
+			|| le_get32(data->data, 12) != D2_MAP_H)
+		return NULL;
+	return data->data + D2_EA6_HEADER;
+}
+
+static int d2_map_fsp_field(const uint8_t *record, unsigned field)
+{
+	return (int32_t)(le_get32(record, 4 * field) ^ 0x14211421u);
+}
+
+static void d2_map_sprite(const struct archive_data *data, unsigned frame,
+		unsigned src, unsigned dst, int x, int y, bool positioned)
+{
+	size_t off = D2_FSP_HEADER + frame * D2_FSP_RECORD;
+	if (!data || off + D2_FSP_RECORD > data->size)
+		return;
+	const uint8_t *record = data->data + off;
+	gfx_copy_masked_with_alpha(d2_map_fsp_field(record, 2), d2_map_fsp_field(record, 3),
+			d2_map_fsp_field(record, 10), d2_map_fsp_field(record, 11), src,
+			positioned ? x : d2_map_fsp_field(record, 8),
+			positioned ? y : d2_map_fsp_field(record, 9), dst, D2_MASK_COLOR);
+}
+
+static unsigned d2_map_destination(unsigned area)
+{
+	if (area == 27)
+		return 3;
+	if (area >= 10 && area <= 26 && area != 12 && area != 14)
+		return area - 9;
+	return 0;
+}
+
+static void d2_map_find_walkable(const uint8_t *walk, int *x, int *y)
+{
+	int best = D2_MAP_W * D2_MAP_W + D2_MAP_H * D2_MAP_H;
+	int nearest_x = *x, nearest_y = *y;
+	for (int py = 0; py < D2_MAP_H; py += 4) {
+		for (int px = 0; px < D2_MAP_W; px += 4) {
+			if (walk[py * D2_MAP_W + px] != 0)
+				continue;
+			int dx = px - *x, dy = py - *y;
+			int distance = dx * dx + dy * dy;
+			if (distance < best) {
+				best = distance;
+				nearest_x = px;
+				nearest_y = py;
+			}
+		}
+	}
+	*x = nearest_x;
+	*y = nearest_y;
+}
+
+static void d2_util_town_map(struct param_list *params)
+{
+	unsigned sub = params->nr_params > 1 ? vm_expr_param(params, 1) : 0;
+	if (sub != 0 || params->nr_params < 6) {
+		WARNING("datsuijan2 UTIL[129](%u): unsupported parameters", sub);
+		return;
+	}
+
+	bool alternate = mem_get_var4(35) != 0;
+	struct archive_data *areas = asset_data_load(alternate ? "MAPAREA_B.EA6" : "MAPAREA_A.EA6");
+	struct archive_data *help = asset_data_load(alternate ? "CHIPHELP_B.EA6" : "CHIPHELP_A.EA6");
+	struct archive_data *objects = asset_data_load("MINIMAPOBJ.FSP");
+	struct archive_data *player = asset_data_load("MINIMAPPLAYER.FSP");
+	struct cg *base = asset_cg_load(alternate ? "MINIMAPBASE_B.GPR" : "MINIMAPBASE_A.GPR");
+	struct cg *sheet = asset_cg_load("MINIMAPSPRITE.GPR");
+	struct cg *sprites = asset_cg_load("MINIMAPANIME.GPR");
+	const uint8_t *walk = d2_map_pixels(areas);
+	const uint8_t *hotspots = d2_map_pixels(help);
+	if (!walk || !hotspots || !base || !sheet || !sprites || !objects || !player)
+		VM_ERROR("datsuijan2 UTIL[129]: missing or invalid town map assets");
+
+	gfx_draw_cg_at(D2_MAP_BASE, base, 0, -D2_MAP_H);
+	gfx_draw_cg_at(D2_MAP_OBJECTS, sheet, 0, 0);
+	gfx_draw_cg_at(D2_MAP_PLAYER, sprites, 0, 0);
+	for (unsigned i = 0; i < 30; i++)
+		d2_map_sprite(objects, i, D2_MAP_OBJECTS, D2_MAP_BASE, 0, 0, false);
+
+	unsigned facing = vm_expr_param(params, 3);
+	unsigned tile_x = vm_expr_param(params, 4);
+	unsigned tile_y = vm_expr_param(params, 5);
+	int x = SDL_min(tile_x, (D2_MAP_W - 1) / 8) * 8;
+	int y = SDL_min(tile_y, (D2_MAP_H - 1) / 4) * 4;
+	d2_map_find_walkable(walk, &x, &y);
+	unsigned destination = 0;
+	uint32_t move_at = SDL_GetTicks();
+	unsigned step = 0;
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+	vm_flag_off(FLAG_ANIM_ENABLE);
+	cursor_show();
+	_input_wait_until_up(INPUT_ACTIVATE);
+	while (!vm_restart_requested()) {
+		unsigned frame = (facing == 1 ? 6 : facing == 2 ? 12 : facing == 8 ? 18 : 0);
+		gfx_copy(0, 0, D2_MAP_W, D2_MAP_H, D2_MAP_BASE, 0, 0, 0);
+		d2_map_sprite(player, frame + step % 3, D2_MAP_PLAYER, 0, x - 12, y - 43, true);
+		vm_peek();
+		if (input_down(INPUT_ACTIVATE)) {
+			unsigned mx, my;
+			cursor_get_pos(&mx, &my);
+			if (mx < D2_MAP_W && my < D2_MAP_H)
+				destination = d2_map_destination(hotspots[my * D2_MAP_W + mx]);
+			if (!destination) {
+				unsigned area = walk[y * D2_MAP_W + x];
+				destination = d2_map_destination(area == 12 ? 27 : area);
+			}
+			_input_wait_until_up(INPUT_ACTIVATE);
+			if (destination)
+				break;
+		}
+		uint32_t now = SDL_GetTicks();
+		if (SDL_TICKS_PASSED(now, move_at)) {
+			int dx = input_down(INPUT_RIGHT) ? 4 : input_down(INPUT_LEFT) ? -4 : 0;
+			int dy = input_down(INPUT_DOWN) ? 4 : input_down(INPUT_UP) ? -4 : 0;
+			if (dx || dy) {
+				facing = dx > 0 ? 4 : dx < 0 ? 1 : dy > 0 ? 2 : 8;
+				int nx = x + dx, ny = y + dy;
+				if (nx >= 0 && nx < D2_MAP_W && ny >= 0 && ny < D2_MAP_H
+						&& walk[ny * D2_MAP_W + nx] != 255) {
+					x = nx;
+					y = ny;
+					step++;
+				}
+				move_at = now + 45;
+			} else {
+				step = 0;
+			}
+		}
+		vm_delay(16);
+	}
+	mem_set_var16(25, destination);
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+	cg_free(base);
+	cg_free(sheet);
+	cg_free(sprites);
+	archive_data_release(areas);
+	archive_data_release(help);
+	archive_data_release(objects);
+	archive_data_release(player);
+}
+
 static void d2_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -1033,8 +1186,10 @@ static void d2_stmt_util(void)
 		mem_set_var16(18, 0);
 		mem_set_var32(18, 0);
 		break;
+	case 129:
+		d2_util_town_map(&params);
+		break;
 	case 128: /* Cai5Accessories */
-	case 129: /* Cai5MiniMapUser (native town map) */
 	case 130: /* CMahjonggCore (native 4-player strip mahjong) */
 	{
 		static bool warned[3];
