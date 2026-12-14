@@ -251,6 +251,25 @@ static bool arc_try_typical_metadata(FILE *fp, struct arc_metadata *meta_out)
 		}
 next: ;
 	}
+	if (!meta.name_length && ai5_target_game == GAME_RAIMUIRO_RYUUKITAN_X
+			&& meta.nr_files >= 3 && avail >= 120) {
+		const unsigned name_len = 24, entry_size = 40;
+		const uint8_t *e2 = entry + entry_size, *e3 = e2 + entry_size;
+		uint8_t name_key = entry[name_len - 1];
+		uint32_t first_offset = 4 + meta.nr_files * entry_size;
+		if (name_key && le_get32(entry, 24) == 0 && le_get32(entry, 28) == 0
+				&& le_get32(e2, 24) == 0 && le_get32(e2, 28) == 0
+				&& le_get32(e3, 24) == 0 && le_get32(e3, 28) == 0
+				&& get_offset_and_size_key(le_get32(entry, 36), le_get32(e2, 36),
+					le_get32(e3, 36), le_get32(entry, 32), le_get32(e2, 32),
+					le_get32(e3, 32), false, 0, 0, first_offset, &meta)) {
+			meta.name_length = name_len;
+			meta.name_key = name_key;
+			meta.size_off = 32;
+			meta.offset_off = 36;
+			meta.entry_size = entry_size;
+		}
+	}
 	if (!meta.name_length && ai5_target_game == GAME_REFRAIN_BLUE && avail >= 28) {
 		uint32_t off0 = le_get32(entry, 24) ^ 0x55AA55AAu;
 		uint32_t sz0 = le_get32(entry, 20) ^ 0xAA55AA55u;
@@ -348,7 +367,8 @@ next: ;
 	if (!meta.name_length)
 		return false;
 
-	meta.entry_size = meta.name_length + 8;
+	if (!meta.entry_size)
+		meta.entry_size = meta.name_length + 8;
 	if ((uint64_t)meta.index_off + (uint64_t)meta.nr_files * meta.entry_size > (uint64_t)meta.arc_size)
 		return false;
 	meta.scheme = ARCHIVE_SCHEME_TYPICAL;
@@ -1162,6 +1182,17 @@ static uint8_t *pack_wav(uint8_t *data_in, size_t size_in, size_t *size_out, boo
 	return data;
 }
 
+static bool awf_has_mp3_header(const uint8_t *data, size_t size)
+{
+	if (size < 4)
+		return false;
+	if (!memcmp(data, "ID3", 3))
+		return true;
+	return data[0] == 0xff && (data[1] & 0xe6) == 0xe2
+		&& (data[1] & 0x18) != 0x08 && (data[2] & 0xf0) != 0xf0
+		&& (data[2] & 0x0c) != 0x0c;
+}
+
 /*
  * Decompress compressed file types.
  */
@@ -1172,6 +1203,10 @@ static bool data_decompress(struct archive_data *file)
 
 	if (file->archive->meta.type == ARCHIVE_TYPE_AWD
 			|| file->archive->meta.type == ARCHIVE_TYPE_AWF) {
+		if (file->archive->meta.type == ARCHIVE_TYPE_AWF
+				&& ai5_target_game == GAME_KISAKU
+				&& awf_has_mp3_header(file->data, file->raw_size))
+			return true;
 		if (file->meta.type == AWD_PCM) {
 			// raw s16le PCM data: convert to WAV
 			bool stereo = file->archive->flags & ARCHIVE_STEREO;
@@ -1182,7 +1217,15 @@ static bool data_decompress(struct archive_data *file)
 				WARNING("Unknown AWD file type: %u", file->meta.type);
 			return true;
 		}
-	} else if (file->archive->flags & ARCHIVE_RAW) {
+	} else if (file->archive->flags & ARCHIVE_DK4_DATA) {
+		const char *ext = file_extension(file->name);
+		if (!ext || strcasecmp(ext, "3dm"))
+			return true;
+		data = lzss_decompress(file->data, file->raw_size, &data_size);
+	} else if ((file->archive->flags & ARCHIVE_RAW)
+			|| (ai5_target_game == GAME_KAKYUUSEI2 && file_extension(file->name)
+				&& (!strcasecmp(file_extension(file->name), "mpx")
+					|| !strcasecmp(file_extension(file->name), "chr")))) {
 		return true;
 	} else if (game_is_aiwin()) {
 		// LZSS compressed (bitwise): decompress

@@ -250,6 +250,9 @@ static enum anim_draw_opcode parse_a_draw_opcode(uint8_t op)
 		return ANIM_DRAW_OP_SWAP;
 	case ANIM_A_DRAW_OP_COMPOSE:
 		return ANIM_DRAW_OP_COMPOSE;
+	// Koihime: full-screen frame copy (same layout as COPY)
+	case ANIM_A_DRAW_OP_COPY_FRAME:
+		return ANIM_DRAW_OP_COPY;
 	default:
 		// BE-YOND
 		switch (op) {

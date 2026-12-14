@@ -38,6 +38,7 @@ struct param_list {
 
 uint8_t vm_read_byte(void);
 uint8_t vm_peek_byte(void);
+const uint8_t *vm_mes_read_absolute(uint32_t offset, size_t *size);
 void vm_read_params(struct param_list *params);
 void vm_read_params_aiw(struct param_list *params);
 char *vm_string_param(struct param_list *params, int i);

@@ -1105,6 +1105,8 @@ static void select_generic_profile_from_media(const char *name, bool prefer_alls
 		NOTICE("Booting \"%s\" with 16-bit AI5WIN (beyond/allstars) fallback profile", name);
 		ai5_set_game("allstars");
 		game = use_generic_profile(&game_beyond);
+		game->init = allstars_init;
+		game->sys[17] = allstars_sys_map;
 	} else {
 		NOTICE("Booting \"%s\" with 16-bit AI5WIN (isaku) fallback profile", name);
 		ai5_set_game("isaku");
@@ -1239,6 +1241,8 @@ static bool set_game(const char *name)
 		ai5_set_game("allstars");
 		game = use_generic_profile(&game_beyond);
 		game->id = GAME_ALLSTARS;
+		game->init = allstars_init;
+		game->sys[17] = allstars_sys_map;
 		return true;
 	}
 	if (!strcasecmp(name, "kakyuusei2") || !strcasecmp(name, "kakyusei2")) {
@@ -2118,7 +2122,8 @@ static void synthesize_default_archives(void)
 		  { "VOICEMEN.ARC", "VOICE3.ARC", "VOICE.ARC", "VOICE_A.ARC", "VOICE.AWD", "VOICE.AWF", "EVENT.ARC", NULL, NULL, NULL } },
 		{ &config.file.voice2,
 		  ini_voice_arc_set && !config.file.voice.arc,
-		  { "VOICEGIRLS.ARC", "VOICE1.ARC", "EVERY.ARC", NULL, NULL, NULL, NULL, NULL, NULL, NULL } },
+		  { "VOICEGIRLS.ARC", "VOICE1.ARC", "EVERY.ARC",
+		    ai5_target_game == GAME_KISAKU ? "VOICE2.AWF" : NULL, NULL, NULL, NULL, NULL, NULL, NULL } },
 		{ &config.file.voice3,
 		  ini_voice_arc_set && !config.file.voice.arc,
 		  { "VOICEOTHER.ARC", "VOICE2.ARC", NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL } },

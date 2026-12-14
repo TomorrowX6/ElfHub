@@ -430,7 +430,24 @@ void gfx_screenshot(void)
 		return;
 	}
 
-	struct cg *cg = gfx_surface_to_cg(gfx_screen());
+	SDL_Surface *source = gfx_screen();
+	SDL_Surface *composed = NULL;
+	if (game->id == GAME_KAWARAZAKIKE) {
+		composed = SDL_ConvertSurface(source, source->format, 0);
+		if (composed) {
+			for (int i = 0; i < GFX_NR_OVERLAYS; i++) {
+				if (gfx.overlay[i].s && gfx.overlay[i].enabled &&
+						SDL_BlitSurface(gfx.overlay[i].s, NULL, composed, NULL) < 0)
+					WARNING("SDL_BlitSurface(overlay %d): %s", i, SDL_GetError());
+			}
+			source = composed;
+		} else {
+			WARNING("SDL_ConvertSurface: %s", SDL_GetError());
+		}
+	}
+	struct cg *cg = gfx_surface_to_cg(source);
+	if (composed)
+		SDL_FreeSurface(composed);
 	FILE *f = file_open_utf8(name, "wb");
 	if (!f) {
 		WARNING("file_open_utf8: %s", strerror(errno));

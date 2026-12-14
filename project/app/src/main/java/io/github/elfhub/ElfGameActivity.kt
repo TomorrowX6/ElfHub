@@ -246,7 +246,7 @@ class ElfGameActivity : SDLActivity() {
             val effectiveAi5Id = if (cfg.hasExplicitAi5GameId || cfg.gameDir.isEmpty()) {
                 cfg.ai5GameId
             } else {
-                GameCatalog.detectAi5GameId(File(cfg.gameDir), GameCatalog.findById(cfg.gameId))
+                GameCatalog.detectAi5GameId(File(cfg.gameDir), GameCatalog.findById(cfg.gameId), cfg.encoding)
                     ?: cfg.ai5GameId
             }
             if (effectiveAi5Id.isNotEmpty()) {

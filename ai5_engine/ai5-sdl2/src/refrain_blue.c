@@ -2965,7 +2965,7 @@ struct game game_refrain_blue = {
 		[FLAG_LOG_TEXT]     = 0x0040,
 		[FLAG_LOG]          = 0x0080,
 		[FLAG_VOICE_ENABLE] = 0x0100,
-		[FLAG_STRLEN]       = 0x0400,
+		// no FLAG_STRLEN: scripts set 0x0400 after every message and never clear it
 		[FLAG_WAIT_KEYUP]   = 0x0800,
 		[FLAG_LOG_SYS]      = 0x1000,
 	},

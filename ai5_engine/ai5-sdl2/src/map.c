@@ -1294,6 +1294,9 @@ static uint16_t exec_sprite(struct ccd_sprite *sp)
 	case 0:
 		SPRITE_LOG("sprite_exec_0(%u)", sp->no);
 		return 0; // ???
+	case 1:
+		SPRITE_LOG("sprite_wait(%u)", sp->no);
+		break;
 	case 2:
 		SPRITE_LOG("sprite_move_up(%u)", sp->no);
 		sprite_move_up(sp, true, false);

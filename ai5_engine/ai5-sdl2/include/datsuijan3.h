@@ -41,6 +41,7 @@ bool dj3_handle_util(uint32_t no, struct param_list *params);
 void dj3_mj_init(void);
 void dj3_mj_fini(void);
 void dj3_util_mahjong(struct param_list *params);
+void d2_mj_run(const int opponents[3], int order[4]);
 
 /* Hook provided by doukyuusei_2008.c for running menu group 100 (UTIL[10000]) */
 void d2008_run_normal_select_group(unsigned group);

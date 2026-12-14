@@ -34,6 +34,7 @@ enum {
 	ARCHIVE_RAW  = 2,   // skip decompression when loading files
 	ARCHIVE_CACHE = 4,  // cache loaded files
 	ARCHIVE_STEREO = 8, // raw PCM is stereo (AWD/AWF archives)
+	ARCHIVE_DK4_DATA = 16, // DK4 data.arc stores only map data with outer LZSS
 };
 
 enum archive_scheme {

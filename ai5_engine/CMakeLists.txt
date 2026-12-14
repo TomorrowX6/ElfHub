@@ -63,6 +63,10 @@ set(LIBAI5_SOURCES
 )
 
 set(AI5_SDL2_SOURCES
+    "${AI5_SRC_DIR}/src/dk4_map.c"
+    "${AI5_SRC_DIR}/src/dk4_scene.c"
+    "${AI5_SRC_DIR}/src/dk4_render.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../engine/ai6_xmesh.c"
     "${AI5_SRC_DIR}/src/aishimai.c"
     "${AI5_SRC_DIR}/src/aiwin_modern.c"
     "${AI5_SRC_DIR}/src/anim.c"
@@ -137,6 +141,7 @@ if(ANDROID)
         "${CMAKE_CURRENT_BINARY_DIR}"
         "${COMPAT_DIR}"
         "${AI5_SRC_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engine"
         "${LIBAI5_DIR}/include"
         "${NULIB_DIR}/include"
         "${AI5_STAGE_DIR}/include"
@@ -191,6 +196,7 @@ else()
         "${CMAKE_CURRENT_BINARY_DIR}"
         "${COMPAT_DIR}"
         "${AI5_SRC_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engine"
         "${LIBAI5_DIR}/include"
         "${NULIB_DIR}/include"
         ${SDL2_INCLUDE_DIRS}

@@ -520,10 +520,10 @@ object InstallManager {
                     )
                 }
 
-                // Promote the located gameRoot to finalDir cleanly
-                val sourceToMove = if (gameRoot.canonicalFile != staging.canonicalFile) gameRoot else staging
-                val finalDir = File(gamesDir, destId)
-                replaceDirectoryAtomically(sourceToMove, finalDir)
+                promoteLocalImport(
+                    gameRoot, File(gamesDir, destId), staging,
+                    encoding = AppSettings.getGameEncodingOverride(appCtx, destId)
+                )
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
@@ -656,6 +656,31 @@ object InstallManager {
             )
         }
         return lctx.getString(R.string.import_success)
+    }
+
+    @JvmOverloads
+    internal fun promoteLocalImport(
+        gameRoot: File,
+        finalDir: File,
+        staging: File,
+        sourceFolderName: String? = null,
+        sourceWrappers: List<String> = emptyList(),
+        encoding: String = AppSettings.ENCODING_AUTO
+    ) {
+        val stage = staging.canonicalFile
+        val game = gameRoot.canonicalFile
+        val wrapperNames = if (game == stage) {
+            sourceWrappers
+        } else {
+            generateSequence(game.parentFile) { it.parentFile }
+                .takeWhile { it != stage }
+                .map { it.name }
+                .toList() + listOfNotNull(sourceFolderName) + sourceWrappers
+        }
+        GameCatalog.preserveLocalAi5Edition(
+            gameRoot, finalDir.name, sourceFolderName.takeIf { game == stage }, wrapperNames, encoding
+        )
+        replaceDirectoryAtomically(gameRoot, finalDir)
     }
 
     private fun replaceDirectoryAtomically(staging: File, finalDir: File) {
@@ -1023,9 +1048,10 @@ object InstallManager {
                     )
                 }
 
-                val sourceToMove = if (stagedRoot.canonicalFile != stageDir.canonicalFile) stagedRoot else stageDir
-                val finalDir = File(gamesDir, destId)
-                replaceDirectoryAtomically(sourceToMove, finalDir)
+                promoteLocalImport(
+                    stagedRoot, File(gamesDir, destId), stageDir, gameRoot.folderName, gameRoot.ancestorNames,
+                    AppSettings.getGameEncodingOverride(appCtx, destId)
+                )
 
                 val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()

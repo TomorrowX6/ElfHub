@@ -72,6 +72,7 @@ enum anim_a_draw_opcode {
 	ANIM_A_DRAW_OP_COPY_MASKED = 0x20,
 	ANIM_A_DRAW_OP_SWAP = 0x30,
 	ANIM_A_DRAW_OP_COMPOSE = 0x40,
+	ANIM_A_DRAW_OP_COPY_FRAME = 0x50,
 };
 
 enum anim_draw_opcode {

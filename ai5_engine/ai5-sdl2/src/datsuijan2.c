@@ -30,6 +30,7 @@
 #include "audio.h"
 #include "backlog.h"
 #include "cursor.h"
+#include "datsuijan3.h"
 #include "game.h"
 #include "gfx.h"
 #include "gfx_private.h"
@@ -66,6 +67,7 @@ _Static_assert(D2_SYSVAR32_OFF + 112 * 4 == D2_HEAP_OFF);
 #define D2_SCRATCH_RAW_OFF  0x400000u
 
 #define D2_MASK_COLOR       0x03e0u
+#define D2_DISPLAY_SURFACE  15
 
 /* ======================== 320-Stream .A Animation Engine ======================== */
 
@@ -363,6 +365,10 @@ static void d2_sys_cursor(struct param_list *params)
 	case 2: {
 		unsigned x = 0, y = 0;
 		cursor_get_pos(&x, &y);
+		if (game == &game_datsuijan2) {
+			mem_set_sysvar16(mes_sysvar16_cursor_x, x);
+			mem_set_sysvar16(mes_sysvar16_cursor_y, y);
+		}
 		mem_set_var16(17, (uint16_t)x);
 		mem_set_var16(18, (uint16_t)y);
 		break;
@@ -556,6 +562,16 @@ static void d2_sys_audio(struct param_list *params)
 		mem_set_var16(18, audio_is_playing(AUDIO_CH_BGM) ? 1 : 0);
 		mem_set_var32(18, audio_is_playing(AUDIO_CH_BGM) ? 1 : 0);
 		break;
+	case 6:
+		mem_set_var16(18, (uint16_t)d2_bgm_vol);
+		mem_set_var32(18, (uint32_t)d2_bgm_vol);
+		break;
+	case 8: {
+		uint32_t fading = audio_is_fading(AUDIO_CH_BGM) ? 1 : 0;
+		mem_set_var16(18, (uint16_t)fading);
+		mem_set_var32(18, fading);
+		break;
+	}
 	case 7:
 		if (params->nr_params > 2) {
 			d2_bgm_vol = ((int)vm_expr_param(params, 2) - 100) * 50;
@@ -697,20 +713,30 @@ static void d2_sys_load_image(struct param_list *params)
 
 static void d2_sys_display(struct param_list *params)
 {
-	uint32_t sub = params->nr_params > 0 ? vm_expr_param(params, 0) : 0;
-	if (sub == 0) {
-		uint16_t col = 0;
-		if (params->nr_params >= 4)
-			col = d2_rgb555(vm_expr_param(params, 1), vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
-		gfx_display_fade_out(col, 250);
-	} else if (sub == 1) {
-		uint16_t saved_flags = mem_get_sysvar16(mes_sysvar16_flags);
-		mem_set_sysvar16(mes_sysvar16_flags, saved_flags & ~4);
-		gfx_copy(0, 0, 640, 480, 0, 0, 0, 15);
-		gfx_display_fade_in(250);
-		mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
+	uint32_t sub = params->nr_params > 0 ? vm_expr_param(params, 0) : 1;
+	if (sub > 1)
+		return;
+
+	int w = game->view.w;
+	int h = game->view.h;
+	uint16_t saved_flags = mem_get_sysvar16(mes_sysvar16_flags);
+	mem_set_sysvar16(mes_sysvar16_flags, saved_flags & ~game->flags[FLAG_ANIM_ENABLE]);
+
+	/* Surface 15 stages the next frame above a backup of the visible frame. */
+	gfx_copy(0, 0, w, h, 0, 0, h, D2_DISPLAY_SURFACE);
+	if (params->nr_params >= 4) {
+		uint16_t color = d2_rgb555(vm_expr_param(params, 1), vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
+		gfx_fill(0, 0, w, h, 0, color);
+	} else {
+		gfx_copy(0, 0, w, h, D2_DISPLAY_SURFACE, 0, 0, 0);
 	}
+	if (sub == 1)
+		gfx_display_fade_in(250);
+	else
+		gfx_update();
+	gfx_copy(0, h, w, h, D2_DISPLAY_SURFACE, 0, 0, D2_DISPLAY_SURFACE);
+	mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
 }
 
 static void d2_sys_graphics(struct param_list *params)
@@ -980,6 +1006,354 @@ static void d2_sys_noop(struct param_list *params)
 
 /* ======================== Custom UTIL Dispatcher (0..9999) ======================== */
 
+enum {
+	D2_MAP_W = 640, D2_MAP_H = 480,
+	D2_MAP_BASE = 1, D2_MAP_OBJECTS = 10, D2_MAP_PLAYER = 11,
+	D2_EA6_HEADER = 16 + 256 * 2,
+	D2_FSP_HEADER = 256, D2_FSP_RECORD = 48,
+};
+
+static const uint8_t *d2_map_pixels(const struct archive_data *data)
+{
+	if (!data || data->size < D2_EA6_HEADER + D2_MAP_W * D2_MAP_H
+			|| le_get32(data->data, 8) != D2_MAP_W
+			|| le_get32(data->data, 12) != D2_MAP_H)
+		return NULL;
+	return data->data + D2_EA6_HEADER;
+}
+
+static int d2_map_fsp_field(const uint8_t *record, unsigned field)
+{
+	return (int32_t)(le_get32(record, 4 * field) ^ 0x14211421u);
+}
+
+static void d2_map_sprite(const struct archive_data *data, unsigned frame,
+		unsigned src, unsigned dst, int x, int y, bool positioned)
+{
+	size_t off = D2_FSP_HEADER + frame * D2_FSP_RECORD;
+	if (!data || off + D2_FSP_RECORD > data->size)
+		return;
+	const uint8_t *record = data->data + off;
+	gfx_copy_masked_with_alpha(d2_map_fsp_field(record, 2), d2_map_fsp_field(record, 3),
+			d2_map_fsp_field(record, 10), d2_map_fsp_field(record, 11), src,
+			positioned ? x : d2_map_fsp_field(record, 8),
+			positioned ? y : d2_map_fsp_field(record, 9), dst, D2_MASK_COLOR);
+}
+
+static unsigned d2_map_destination(unsigned area)
+{
+	if (area == 27)
+		return 3;
+	if (area >= 10 && area <= 26 && area != 12 && area != 14)
+		return area - 9;
+	return 0;
+}
+
+static bool d2_map_active;
+static bool d2_map_pointer_activate;
+
+static bool d2_handle_event(SDL_Event *event)
+{
+	if (!d2_map_active)
+		return false;
+	if ((event->type == SDL_MOUSEBUTTONDOWN && event->button.button == SDL_BUTTON_LEFT
+				&& (event->button.windowID == 0 || event->button.windowID == gfx.window_id))
+			|| event->type == SDL_FINGERDOWN)
+		d2_map_pointer_activate = true;
+	else if ((event->type == SDL_KEYDOWN
+				&& (event->key.windowID == 0 || event->key.windowID == gfx.window_id)
+				&& (event->key.keysym.sym == SDLK_RETURN || event->key.keysym.sym == SDLK_KP_ENTER))
+			|| (event->type == SDL_CONTROLLERBUTTONDOWN
+				&& event->cbutton.button == SDL_CONTROLLER_BUTTON_A))
+		d2_map_pointer_activate = false;
+	return false;
+}
+
+static void d2_map_find_walkable(const uint8_t *walk, int *x, int *y)
+{
+	int best = D2_MAP_W * D2_MAP_W + D2_MAP_H * D2_MAP_H;
+	int nearest_x = *x, nearest_y = *y;
+	for (int py = 0; py < D2_MAP_H; py += 4) {
+		for (int px = 0; px < D2_MAP_W; px += 4) {
+			if (walk[py * D2_MAP_W + px] != 0)
+				continue;
+			int dx = px - *x, dy = py - *y;
+			int distance = dx * dx + dy * dy;
+			if (distance < best) {
+				best = distance;
+				nearest_x = px;
+				nearest_y = py;
+			}
+		}
+	}
+	*x = nearest_x;
+	*y = nearest_y;
+}
+
+static void d2_util_town_map(struct param_list *params)
+{
+	unsigned sub = params->nr_params > 1 ? vm_expr_param(params, 1) : 0;
+	if (sub != 0 || params->nr_params < 6) {
+		WARNING("datsuijan2 UTIL[129](%u): unsupported parameters", sub);
+		return;
+	}
+
+	bool alternate = mem_get_var4(35) != 0;
+	struct archive_data *areas = asset_data_load(alternate ? "MAPAREA_B.EA6" : "MAPAREA_A.EA6");
+	struct archive_data *help = asset_data_load(alternate ? "CHIPHELP_B.EA6" : "CHIPHELP_A.EA6");
+	struct archive_data *objects = asset_data_load("MINIMAPOBJ.FSP");
+	struct archive_data *player = asset_data_load("MINIMAPPLAYER.FSP");
+	struct cg *base = asset_cg_load(alternate ? "MINIMAPBASE_B.GPR" : "MINIMAPBASE_A.GPR");
+	struct cg *sheet = asset_cg_load("MINIMAPSPRITE.GPR");
+	struct cg *sprites = asset_cg_load("MINIMAPANIME.GPR");
+	const uint8_t *walk = d2_map_pixels(areas);
+	const uint8_t *hotspots = d2_map_pixels(help);
+	if (!walk || !hotspots || !base || !sheet || !sprites || !objects || !player)
+		VM_ERROR("datsuijan2 UTIL[129]: missing or invalid town map assets");
+
+	gfx_draw_cg_at(D2_MAP_BASE, base, 0, -D2_MAP_H);
+	gfx_draw_cg_at(D2_MAP_OBJECTS, sheet, 0, 0);
+	gfx_draw_cg_at(D2_MAP_PLAYER, sprites, 0, 0);
+	for (unsigned i = 0; i < 30; i++)
+		d2_map_sprite(objects, i, D2_MAP_OBJECTS, D2_MAP_BASE, 0, 0, false);
+
+	unsigned facing = vm_expr_param(params, 3);
+	unsigned tile_x = vm_expr_param(params, 4);
+	unsigned tile_y = vm_expr_param(params, 5);
+	int x = SDL_min(tile_x, (D2_MAP_W - 1) / 8) * 8;
+	int y = SDL_min(tile_y, (D2_MAP_H - 1) / 4) * 4;
+	d2_map_find_walkable(walk, &x, &y);
+	unsigned destination = 0;
+	uint32_t move_at = SDL_GetTicks();
+	unsigned step = 0;
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+	vm_flag_off(FLAG_ANIM_ENABLE);
+	cursor_show();
+	_input_wait_until_up(INPUT_ACTIVATE);
+	d2_map_pointer_activate = false;
+	d2_map_active = true;
+	while (!vm_restart_requested()) {
+		unsigned frame = (facing == 1 ? 6 : facing == 2 ? 12 : facing == 8 ? 18 : 0);
+		gfx_copy(0, 0, D2_MAP_W, D2_MAP_H, D2_MAP_BASE, 0, 0, 0);
+		d2_map_sprite(player, frame + step % 3, D2_MAP_PLAYER, 0, x - 12, y - 43, true);
+		vm_peek();
+		if (input_down(INPUT_ACTIVATE)) {
+			if (d2_map_pointer_activate) {
+				unsigned mx, my;
+				cursor_get_pos(&mx, &my);
+				if (mx < D2_MAP_W && my < D2_MAP_H)
+					destination = d2_map_destination(hotspots[my * D2_MAP_W + mx]);
+			} else {
+				unsigned area = walk[y * D2_MAP_W + x];
+				destination = d2_map_destination(area == 12 ? 27 : area);
+			}
+			_input_wait_until_up(INPUT_ACTIVATE);
+			d2_map_pointer_activate = false;
+			if (destination)
+				break;
+		}
+		uint32_t now = SDL_GetTicks();
+		if (SDL_TICKS_PASSED(now, move_at)) {
+			int dx = input_down(INPUT_RIGHT) ? 4 : input_down(INPUT_LEFT) ? -4 : 0;
+			int dy = input_down(INPUT_DOWN) ? 4 : input_down(INPUT_UP) ? -4 : 0;
+			if (dx || dy) {
+				facing = dx > 0 ? 4 : dx < 0 ? 1 : dy > 0 ? 2 : 8;
+				int nx = x + dx, ny = y + dy;
+				if (nx >= 0 && nx < D2_MAP_W && ny >= 0 && ny < D2_MAP_H
+						&& walk[ny * D2_MAP_W + nx] != 255) {
+					x = nx;
+					y = ny;
+					step++;
+				}
+				move_at = now + 45;
+			} else {
+				step = 0;
+			}
+		}
+		vm_delay(16);
+	}
+	d2_map_active = false;
+	mem_set_var16(25, destination);
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+	cg_free(base);
+	cg_free(sheet);
+	cg_free(sprites);
+	archive_data_release(areas);
+	archive_data_release(help);
+	archive_data_release(objects);
+	archive_data_release(player);
+}
+
+enum {
+	D2_MJ_FIRST_OPPONENT = 60,
+	D2_MJ_NO_OPPONENT = 255,
+	D2_MJ_START = 1,
+	D2_MJ_LEAVE = 2,
+};
+
+static int d2_mj_candidate_count(unsigned venue)
+{
+	return venue == 7 ? 3 : 6;
+}
+
+static void d2_mj_default_opponents(unsigned venue, int opponents[3])
+{
+	for (int i = 0; i < 3; i++) {
+		opponents[i] = mem_get_var4(D2_MJ_FIRST_OPPONENT + i);
+		if (opponents[i] == D2_MJ_NO_OPPONENT)
+			opponents[i] = (venue - 1) * 6 + i + 1;
+	}
+}
+
+static void d2_mj_draw_choice_cg(struct cg *cg, int x, int y)
+{
+	if (!cg)
+		return;
+	gfx_draw_cg_at(12, cg, 0, 960);
+	gfx_copy_masked(0, 960, cg->metrics.w, cg->metrics.h, 12, x, y, 0, D2_MASK_COLOR);
+}
+
+static void d2_mj_select(unsigned venue, unsigned result_var)
+{
+	struct archive_data *frames = asset_data_load("MJN__CHOICE.FSP");
+	if (!frames)
+		VM_ERROR("datsuijan2 UTIL[130](1): missing selection frames");
+	int opponents[3];
+	d2_mj_default_opponents(venue, opponents);
+	struct cg *faces[6] = {0}, *names[6] = {0};
+	int count = d2_mj_candidate_count(venue);
+	for (int i = 0; i < count; i++) {
+		int id = (venue - 1) * 6 + i + 1;
+		char path[24];
+		snprintf(path, sizeof(path), "FACE%02d.GPR", id);
+		faces[i] = asset_cg_load(path);
+		snprintf(path, sizeof(path), "NAME%02d.GPR", id);
+		names[i] = asset_cg_load(path);
+	}
+
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+	vm_flag_off(FLAG_ANIM_ENABLE);
+	cursor_show();
+	_input_wait_until_up(INPUT_ACTIVATE);
+	unsigned result = D2_MJ_LEAVE;
+	int next_seat = 0;
+	while (!vm_restart_requested()) {
+		gfx_copy(0, 0, 640, 480, 4, 0, 0, 0);
+		d2_map_sprite(frames, 19, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 19 + venue, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 27, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 30, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 41, 12, 0, 0, 0, false);
+		for (int seat = 0; seat < 3; seat++) {
+			int i = opponents[seat] - ((int)venue - 1) * 6 - 1;
+			if (i >= 0 && i < count) {
+				d2_mj_draw_choice_cg(faces[i], 88 + seat * 216, 120);
+				d2_mj_draw_choice_cg(names[i], 64 + seat * 216, 166);
+			}
+			d2_map_sprite(frames, 10 + 3 * seat, 12, 0, 0, 0, false);
+		}
+		for (int i = 0; i < count; i++) {
+			d2_mj_draw_choice_cg(faces[i], 36 + i * 104, 386);
+			d2_mj_draw_choice_cg(names[i], 16 + i * 104, 448);
+		}
+		vm_peek();
+		if (input_down(INPUT_CANCEL)) {
+			_input_wait_until_up(INPUT_CANCEL);
+			break;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			unsigned x, y;
+			cursor_get_pos(&x, &y);
+			_input_wait_until_up(INPUT_ACTIVATE);
+			if (y >= 12 && y < 40) {
+				if (x >= 200 && x < 312) {
+					result = D2_MJ_START;
+					break;
+				}
+				if (x >= 328 && x < 440)
+					break;
+			}
+			if (y >= 348 && y < 472 && x >= 8 && (x - 8) / 104 < (unsigned)count) {
+				int id = (venue - 1) * 6 + (x - 8) / 104 + 1;
+				int seat;
+				for (seat = 0; seat < 3 && opponents[seat] != id; seat++);
+				if (seat == 3) {
+					opponents[next_seat] = id;
+					next_seat = (next_seat + 1) % 3;
+				}
+			}
+		}
+		vm_delay(16);
+	}
+	if (result == D2_MJ_START) {
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, opponents[i]);
+	}
+	if (result_var < D2_VAR4_SIZE)
+		mem_set_var4(result_var, result);
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+	for (int i = 0; i < count; i++) {
+		cg_free(faces[i]);
+		cg_free(names[i]);
+	}
+	archive_data_release(frames);
+}
+
+static void d2_util_mahjong(struct param_list *params)
+{
+	unsigned sub = params->nr_params > 1 ? vm_expr_param(params, 1) : UINT32_MAX;
+	unsigned venue = params->nr_params > 2 ? vm_expr_param(params, 2) : 0;
+	if ((sub == 0 || sub == 1 || sub == 2 || sub == 50 || sub == 100 || sub == 101)
+			&& (venue < 1 || venue > (sub == 1 || sub == 100 ? 7 : 8))) {
+		WARNING("datsuijan2 UTIL[130](%u): invalid venue %u", sub, venue);
+		return;
+	}
+	switch (sub) {
+	case 50:
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, D2_MJ_NO_OPPONENT);
+		break;
+	case 0: {
+		int opponents[3];
+		d2_mj_default_opponents(venue, opponents);
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, opponents[i]);
+		break;
+	}
+	case 100:
+		gfx_copy(0, 0, 640, 480, 4, 0, 0, 0);
+		break;
+	case 1:
+		if (params->nr_params >= 5)
+			d2_mj_select(venue, vm_expr_param(params, 4));
+		break;
+	case 101:
+		gfx_copy(0, 0, 640, 480, 10, 0, 0, 0);
+		break;
+	case 2: {
+		if (params->nr_params < 6)
+			break;
+		int opponents[3], order[4];
+		for (int i = 0; i < 3; i++)
+			opponents[i] = vm_expr_param(params, 3 + i);
+		uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+		vm_flag_off(FLAG_ANIM_ENABLE);
+		cursor_show();
+		d2_mj_run(opponents, order);
+		mem_set_sysvar16(mes_sysvar16_flags, flags);
+		if (vm_restart_requested())
+			break;
+		for (int i = 0; i < 4; i++)
+			mem_set_var4(63 + i, order[i] ? opponents[order[i] - 1] : 0);
+		mem_set_var4(11, 1);
+		break;
+	}
+	default:
+		WARNING("datsuijan2 UTIL[130](%u) not implemented", sub);
+		break;
+	}
+}
+
 static void d2_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -1008,14 +1382,25 @@ static void d2_stmt_util(void)
 		mem_set_var16(18, 0);
 		mem_set_var32(18, 0);
 		break;
-	case 128: /* Cai5Accessories */
-	case 129: /* Cai5MiniMapUser (native town map) */
-	case 130: /* CMahjonggCore (native 4-player strip mahjong) */
-		WARNING("datsuijan2 native subsystem UTIL[%u](sub=%u) stubbed",
-				no, params.nr_params > 1 ? vm_expr_param(&params, 1) : 0);
+	case 129:
+		d2_util_town_map(&params);
+		break;
+	case 130:
+		d2_util_mahjong(&params);
+		break;
+	case 128: { /* Cai5Accessories */
+		static bool warned;
+		if (!warned) {
+			WARNING("datsuijan2 native subsystem UTIL[%u](sub=%u) stubbed",
+					no, params.nr_params > 1 ? vm_expr_param(&params, 1) : 0);
+			warned = true;
+		}
+		// scripts poll these in tight loops; yield so the window stays responsive
+		vm_peek();
 		mem_set_var16(18, 0);
 		mem_set_var32(18, 0);
 		break;
+	}
 	case 997:
 		if (params.nr_params > 1)
 			d2_haitype = (int)vm_expr_param(&params, 1);
@@ -1148,7 +1533,7 @@ struct game game_datsuijan2 = {
 		[12] = {  640, 1920 },
 		[13] = {  640, 1520 },
 		[14] = {  640,  960 },
-		[15] = {  640,  960 },
+		[D2_DISPLAY_SURFACE] = {  640,  960 },
 	},
 	.bpp = 16,
 	.var4_size = D2_VAR4_SIZE,
@@ -1158,6 +1543,7 @@ struct game game_datsuijan2 = {
 	.init = d2_init,
 	.fini = d2_fini,
 	.update = d2_update,
+	.handle_event = d2_handle_event,
 	.vm = VM_AI5,
 	.expr_op = { DEFAULT_EXPR_OP },
 	.stmt_op = {
@@ -1290,6 +1676,14 @@ static void hyakki_init(void)
 static void hyakki_sys_savedata(struct param_list *params)
 {
 	uint32_t sub = vm_expr_param(params, 0);
+	if (sub == 6) {
+		memset(memory_raw + HYAKKI_VAR4_OFF, 0, HYAKKI_VAR4_SIZE);
+		return;
+	}
+	if (sub > 8 || sub == 4 || sub == 5
+			|| ((sub == 7 || sub == 8) && params->nr_params < 4))
+		return;
+
 	unsigned slot = params->nr_params > 1 ? vm_expr_param(params, 1) : 0;
 	const char *save_name = _sys_save_name_fmt("FLAG%02u", slot);
 	switch (sub) {
@@ -1297,16 +1691,13 @@ static void hyakki_sys_savedata(struct param_list *params)
 	case 1: savedata_resume_save(save_name); break;
 	case 2: savedata_load_var4_restore(save_name); break;
 	case 3: savedata_save_union_var4(save_name); break;
-	case 6: memset(memory_raw + HYAKKI_VAR4_OFF, 0, HYAKKI_VAR4_SIZE); break;
 	case 7:
-		if (params->nr_params >= 4)
-			savedata_load_var4_slice(save_name, vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
+		savedata_load_var4_slice(save_name, vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
 		break;
 	case 8:
-		if (params->nr_params >= 4)
-			savedata_save_var4_slice(save_name, vm_expr_param(params, 2),
-					vm_expr_param(params, 3));
+		savedata_save_var4_slice(save_name, vm_expr_param(params, 2),
+				vm_expr_param(params, 3));
 		break;
 	default:
 		break;

@@ -16,6 +16,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@
 #include "ai5/anim.h"
 #include "ai5/arc.h"
 #include "ai5/cg.h"
+#include "ai5/lzss.h"
 #include "ai5/mes.h"
 
 #include "ai5.h"
@@ -41,6 +43,7 @@
 #include "audio.h"
 #include "cursor.h"
 #include "datsuijan3.h"
+#include "dk4_scene.h"
 #include "game.h"
 #include "gfx_private.h"
 #include "input.h"
@@ -238,13 +241,28 @@ static struct {
 	int prev_status_y;
 } d2008_meswnd = {0};
 
+/* Nonomura SYS[21] message windows: 0 = text (surface 6 band 0), 1 = choices (surface 6 at screen
+ * coords), 2 = dialogs (surface 3 at screen coords) */
+static struct {
+	bool visible;
+	int x, y, w, h;
+} nn_win[3];
+static bool nn_win_dirty;
+
 /* Datsuijan 3 staged voice slots (SYS[7] sub=2 stages, sub=3 plays, sub=4 checks playing) */
 static char dj3_staged_voice[2][64];
 static bool dj3_voice_pending[2];
 static uint32_t cai5_name_buf_off = 0;
+static SDL_Rect senkitan_message_rect;
+static const SDL_Rect senkitan_choice_rect = { 0, 312, 640, 164 };
+enum { SENKITAN_CHOICE_OVERLAY = 2 };
+static SDL_Rect kakyuusei2_message_rect;
+static void kakyuusei2_map_fini(void);
 
 /* Forward declarations */
 static void d2008_meswnd_refresh_overlay(void);
+static void nn_win_render(void);
+static void nn_win_mark_dirty(unsigned surface);
 static void d2008_meswnd_update_statusbar(void);
 static void d2008_anim_halt_all(void);
 static void d2008_anim_tick(void);
@@ -398,8 +416,41 @@ static void d2008_mem_init(void)
 	d2008_mem_restore();
 }
 
+static unsigned dk4_background_surface;
+static struct dk4_scene dk4_scene;
+static SDL_Rect dk4_viewport;
+static bool dk4_scene_visible;
+static float dk4_scene_alpha_cut;
+enum { DK4_LOADING_OVERLAY = 1, DK4_SCENE_OVERLAY = 2, DK4_MESSAGE_OVERLAY = 3 };
+static char dk4_speaker[VM_TXT_BUF_SIZE];
+
+static void dk4_present_scene(void);
+
+static void dk4_hide_scene(void)
+{
+	dk4_viewport = (SDL_Rect){0};
+	dk4_scene_visible = false;
+	dk4_scene_alpha_cut = 0.0f;
+	gfx_overlay_disable(DK4_SCENE_OVERLAY);
+}
+
+static void dk4_unload_scene(void)
+{
+	dk4_scene_free(&dk4_scene);
+	dk4_hide_scene();
+}
+
+static void dk4_close_message(void)
+{
+	dk4_speaker[0] = '\0';
+	gfx_overlay_disable(DK4_MESSAGE_OVERLAY);
+}
+
 static void d2008_init(void)
 {
+	senkitan_message_rect = (SDL_Rect){0};
+	kakyuusei2_message_rect = (SDL_Rect){0};
+	dk4_background_surface = 0;
 	memset(d2008_args, 0, sizeof(d2008_args));
 	memset(d2008_subs, 0, sizeof(d2008_subs));
 	memset(d2008_menu_groups, 0, sizeof(d2008_menu_groups));
@@ -439,6 +490,18 @@ static void d2008_init(void)
 	gfx_text_set_size(16, 0);
 	gfx_alpha_fill(0, 0, (int)cai5_view_w(), (int)cai5_view_h(), 1, 0x00);
 	gfx_overlay_disable(0);
+	memset(nn_win, 0, sizeof(nn_win));
+	nn_win_dirty = false;
+	if (game && game->id == GAME_NONOMURA) {
+		/* AI5WIN.exe 0x4070ec: system UI atlas (message frame, menu buttons) preloaded into surface 7 */
+		struct cg *cg = asset_cg_load("MWAKU.GCC");
+		if (cg) {
+			gfx_draw_cg_at(7, cg, 0, 0);
+			cg_free(cg);
+		} else {
+			WARNING("nonomura: failed to load MWAKU.GCC");
+		}
+	}
 	if (game && game->id == GAME_DATSUIJAN3) {
 		gfx_alpha_fill(0, 0, (int)cai5_view_w(), (int)cai5_view_h(), 2, 0x00);
 		dj3_init();
@@ -447,6 +510,13 @@ static void d2008_init(void)
 
 static void d2008_fini(void)
 {
+	if (game->id == GAME_KAKYUUSEI2)
+		kakyuusei2_map_fini();
+	if (game && game->id == GAME_DRAGON_KNIGHT4) {
+		dk4_unload_scene();
+		dk4_close_message();
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+	}
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_fini();
 	}
@@ -462,9 +532,13 @@ static void d2008_fini(void)
 static void d2008_update(void)
 {
 	d2008_anim_tick();
+	if (dk4_scene_alpha_cut > 0.0f)
+		dk4_present_scene();
 	if (d2008_meswnd.overlay_dirty) {
 		d2008_meswnd_refresh_overlay();
 	}
+	if (nn_win_dirty)
+		nn_win_render();
 }
 
 /* ======================== 2008 Backlog Helpers ======================== */
@@ -553,6 +627,8 @@ static void d2008_draw_text_common(const char *text)
 		d2008_meswnd_refresh_overlay();
 	} else if (surface == 2 && game && game->id == GAME_DATSUIJAN3) {
 		dj3_on_surface2_text_dirty();
+	} else if (game && game->id == GAME_NONOMURA) {
+		nn_win_mark_dirty(surface);
 	}
 }
 
@@ -729,6 +805,13 @@ static void d2008_stmt_menuexec(void)
 		d2008_active_menu.count = 0;
 	}
 	mem_set_sysvar16(mes_sysvar16_nr_menu_entries, (uint16_t)d2008_active_menu.count);
+	if (game->id == GAME_RAIMUIRO_SENKITAN || game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
+		uint8_t *table = memory_raw + D2008_MAPDATA_RAW_OFF;
+		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
+			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
+			le_put32(table, i * 4, (uint32_t)(item->code - memory_raw) + item->ptr);
+		}
+	}
 
 	// Clear MENU_RETURN before calling init proc 8
 	mem_set_sysvar16(mes_sysvar16_flags,
@@ -877,7 +960,9 @@ static void d2008_anim_draw_call(uint8_t *base, uint32_t draw_idx)
 	uint32_t dy = le_get32(base, off + 24);
 	if (op == 0 || op == 1) {
 		uint32_t mask = mem_get_sysvar32(9);
-		gfx_copy_masked((int)sx, (int)sy, (int)w, (int)h, 7, (int)dx, (int)dy, 0, mask);
+		/* nonomura loads anim frames ("*an.gcc") into surface 1; surface 7 holds MWAKU.GCC */
+		unsigned src = game->id == GAME_NONOMURA ? 1 : 7;
+		gfx_copy_masked((int)sx, (int)sy, (int)w, (int)h, src, (int)dx, (int)dy, 0, mask);
 	}
 }
 
@@ -1512,6 +1597,11 @@ void d2008_reset_scene_state_for_jump(void)
 {
 	d2008_anim_halt_all();
 	vm_reset_transient_state_for_load();
+	if (game && game->id == GAME_DRAGON_KNIGHT4) {
+		dk4_unload_scene();
+		dk4_close_message();
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+	}
 	/* Clear script-local subs/menus pointing into memory.file_data while preserving resident LIBLARY.LIB */
 	for (unsigned i = 0; i < D2008_MAX_SUBS; i++) {
 		if (d2008_subs[i].code == memory.file_data) {
@@ -1944,6 +2034,8 @@ static void d2008_sys_load_image(struct param_list *params)
 	}
 
 	gfx_draw_cg_at(dst_i, cg, dx, dy);
+	if (game->id == GAME_DRAGON_KNIGHT4 && dst_i < GFX_NR_SURFACES)
+		dk4_background_surface = dst_i;
 	mem_set_sysvar16(mes_sysvar16_cg_x, (uint16_t)dx);
 	mem_set_sysvar16(mes_sysvar16_cg_y, (uint16_t)dy);
 	mem_set_sysvar16(mes_sysvar16_cg_w, (uint16_t)cg->metrics.w);
@@ -1951,13 +2043,10 @@ static void d2008_sys_load_image(struct param_list *params)
 	cg_free(cg);
 }
 
-static void d2008_run_crossfade(unsigned step_val)
+static void d2008_crossfade_from(unsigned staging, unsigned step_val)
 {
 	int vw = (int)cai5_view_w();
 	int vh = (int)cai5_view_h();
-	unsigned staging = mem_get_sysvar16(23);
-	if (staging == 0 || staging >= GFX_NR_SURFACES)
-		staging = cai5_staging_surf();
 	unsigned backup = cai5_backup_surf();
 	// Snapshot surface 0 -> backup, then blend backup -> staging onto surface 0
 	gfx_copy(0, 0, vw, vh, 0, 0, 0, backup);
@@ -1976,6 +2065,14 @@ static void d2008_run_crossfade(unsigned step_val)
 	}
 	gfx_copy(0, 0, vw, vh, staging, 0, 0, 0);
 	gfx_update();
+}
+
+static void d2008_run_crossfade(unsigned step_val)
+{
+	unsigned staging = mem_get_sysvar16(23);
+	if (staging == 0 || staging >= GFX_NR_SURFACES)
+		staging = cai5_staging_surf();
+	d2008_crossfade_from(staging, step_val);
 }
 
 static void d2008_sys_display(struct param_list *params)
@@ -2025,6 +2122,8 @@ static void d2008_sys_display(struct param_list *params)
 static void d2008_sys_graphics(struct param_list *params)
 {
 	uint32_t op = vm_expr_param(params, 0);
+	if (game->id == GAME_NONOMURA)
+		nn_win_mark_dirty(6);
 	switch (op) {
 	case 0: { // copy(x1, y1, x2, y2, src, dx, dy, dst)
 		int x1 = (int)vm_expr_param(params, 1);
@@ -2215,6 +2314,23 @@ static void d2008_sys_graphics(struct param_list *params)
 		}
 		break;
 	}
+	case 13: { // clear alpha without changing RGB
+		if (game->id != GAME_KAKYUUSEI2 && game->id != GAME_RAIMUIRO_RYUUKITAN_X) {
+			WARNING("d2008 SYS[11](%u) not implemented", op);
+			break;
+		}
+		int x1 = (int)vm_expr_param(params, 1);
+		int y1 = (int)vm_expr_param(params, 2);
+		int x2 = (int)vm_expr_param(params, 3);
+		int y2 = (int)vm_expr_param(params, 4);
+		unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+		gfx_alpha_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, dst, 0);
+		if (dst == 1 && d2008_meswnd.mes_visible) {
+			d2008_meswnd.mes_dirty = true;
+			d2008_meswnd.overlay_dirty = true;
+		}
+		break;
+	}
 	default:
 		WARNING("d2008 SYS[11](%u) not implemented", op);
 		break;
@@ -2266,6 +2382,16 @@ static void d2008_sys_farcall(struct param_list *params)
 	struct vm_pointer saved_ip = vm.ip;
 	vm.ip.code = memory_raw + addr;
 	vm.ip.ptr = 0;
+	if (game->id == GAME_RAIMUIRO_SENKITAN || game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
+		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
+			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
+			if (addr == (uint32_t)(item->code - memory_raw) + item->ptr) {
+				vm.ip.code = item->code;
+				vm.ip.ptr = item->ptr;
+				break;
+			}
+		}
+	}
 	game->vm.exec();
 	vm.ip = saved_ip;
 }
@@ -2300,10 +2426,10 @@ static void d2008_sys_get_cursor_seg(struct param_list *params)
 static void d2008_sys_menu_get_no(struct param_list *params)
 {
 	uint32_t idx = vm_expr_param(params, 0);
-	if (idx < d2008_active_menu.count)
-		mem_set_var16(18, (uint16_t)d2008_active_menu.items[idx].param0);
-	else
-		mem_set_var16(18, 0xffff);
+	uint16_t no = idx < d2008_active_menu.count ?
+		(uint16_t)d2008_active_menu.items[idx].param0 : 0xffff;
+	mem_set_sysvar16(mes_sysvar16_menu_no, no);
+	mem_set_var16(18, no);
 }
 
 static bool d2008_input_state(uint32_t idx)
@@ -2555,6 +2681,106 @@ static void cai5_sys_display_number(struct param_list *params)
 	d2008_draw_text_common(_sys_number_to_string(val, digits, false));
 }
 
+static void senkitan_refresh_choice(SDL_Rect rect)
+{
+	if (!SDL_IntersectRect(&senkitan_choice_rect, &rect, &rect))
+		return;
+	SDL_Surface *overlay = gfx_get_overlay(SENKITAN_CHOICE_OVERLAY);
+	gfx_alpha_blit_to_rgba32(rect.x, rect.y, rect.w, rect.h, 7, rect.x, rect.y,
+			overlay, true);
+	SDL_Rect rows = { 68, 362, 504, 3 * 28 };
+	if (SDL_IntersectRect(&rows, &rect, &rows)) {
+		gfx_alpha_blit_to_rgba32(rows.x, rows.y - 362 + 84, rows.w, rows.h,
+				7, rows.x, rows.y, overlay, false);
+		gfx_alpha_blit_to_rgba32(rows.x, rows.y - 362, rows.w, rows.h,
+				7, rows.x, rows.y, overlay, false);
+	}
+	gfx_screen_dirty();
+}
+
+static void nn_win_render(void)
+{
+	nn_win_dirty = false;
+	bool any = false;
+	for (int i = 0; i < 3; i++)
+		any |= nn_win[i].visible;
+	SDL_Surface *ov = gfx_get_overlay(0);
+	SDL_FillRect(ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
+	if (!any) {
+		gfx.overlay[0].enabled = false;
+		gfx_screen_dirty();
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		if (!nn_win[i].visible || nn_win[i].w <= 0 || nn_win[i].h <= 0)
+			continue;
+		unsigned src = i == 2 ? 3 : 6;
+		int sx = i == 0 ? 0 : nn_win[i].x;
+		int sy = i == 0 ? 0 : nn_win[i].y;
+		gfx_alpha_blit_to_rgba32(sx, sy, nn_win[i].w, nn_win[i].h, src,
+				nn_win[i].x, nn_win[i].y, ov, true);
+		// background (black) pixels are drawn translucent, everything else opaque
+		SDL_Rect r = { nn_win[i].x, nn_win[i].y, nn_win[i].w, nn_win[i].h };
+		SDL_Rect clip = { 0, 0, ov->w, ov->h };
+		if (!SDL_IntersectRect(&r, &clip, &r))
+			continue;
+		if (SDL_MUSTLOCK(ov)) SDL_LockSurface(ov);
+		for (int row = 0; row < r.h; row++) {
+			uint8_t *dp = (uint8_t*)ov->pixels + (size_t)(r.y + row) * ov->pitch + r.x * 4;
+			for (int col = 0; col < r.w; col++, dp += 4)
+				dp[3] = (dp[0] | dp[1] | dp[2]) ? 0xff : 0xa0;
+		}
+		if (SDL_MUSTLOCK(ov)) SDL_UnlockSurface(ov);
+	}
+	gfx_overlay_enable(0);
+	gfx_screen_dirty();
+}
+
+static void nn_win_mark_dirty(unsigned surface)
+{
+	if (surface != 3 && surface != 6)
+		return;
+	for (int i = 0; i < 3; i++) {
+		if (nn_win[i].visible)
+			nn_win_dirty = true;
+	}
+}
+
+static void nn_sys_msgbox(struct param_list *params)
+{
+	if (params->nr_params < 2)
+		return;
+	uint32_t op = vm_expr_param(params, 0);
+	uint32_t win = vm_expr_param(params, 1);
+	if (win >= 3)
+		return;
+	switch (op) {
+	case 0: // define (x1, y1, x2, y2)
+	case 4:
+		if (params->nr_params >= 6) {
+			int x1 = (int)vm_expr_param(params, 2);
+			int y1 = (int)vm_expr_param(params, 3);
+			nn_win[win].x = x1;
+			nn_win[win].y = y1;
+			nn_win[win].w = (int)vm_expr_param(params, 4) - x1;
+			nn_win[win].h = (int)vm_expr_param(params, 5) - y1;
+		}
+		break;
+	case 1:
+		nn_win[win].visible = true;
+		break;
+	case 2:
+		nn_win[win].visible = false;
+		break;
+	case 3: // refresh a sub-rect
+		break;
+	default:
+		WARNING("nonomura SYS[21](%u) not implemented", op);
+		return;
+	}
+	nn_win_render();
+}
+
 static void cai5_sys_msgbox(struct param_list *params)
 {
 	/* Shared Cai5* SYS[21]: overlay / message-window rect setup & show/hide */
@@ -2562,7 +2788,82 @@ static void cai5_sys_msgbox(struct param_list *params)
 		dj3_sys_msgbox(params);
 		return;
 	}
-	(void)params;
+	if (game->id == GAME_RAIMUIRO_SENKITAN && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 1) {
+		switch (vm_expr_param(params, 0)) {
+		case 1:
+			gfx_overlay_enable(SENKITAN_CHOICE_OVERLAY);
+			break;
+		case 2:
+			gfx_overlay_disable(SENKITAN_CHOICE_OVERLAY);
+			break;
+		case 3:
+			if (params->nr_params >= 6)
+				senkitan_refresh_choice((SDL_Rect){
+					vm_expr_param(params, 2), vm_expr_param(params, 3),
+					vm_expr_param(params, 4), vm_expr_param(params, 5)
+				});
+			break;
+		}
+		return;
+	}
+	if (game->id == GAME_KAKYUUSEI2 && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 0) {
+		switch (vm_expr_param(params, 0)) {
+		case 0:
+			if (params->nr_params >= 6) {
+				int x = vm_expr_param(params, 2);
+				int y = vm_expr_param(params, 3);
+				kakyuusei2_message_rect = (SDL_Rect){ x, y,
+					(int)vm_expr_param(params, 4) - x,
+					(int)vm_expr_param(params, 5) - y };
+			}
+			break;
+		case 1:
+			gfx_overlay_enable(0);
+			break;
+		case 2:
+			gfx_overlay_disable(0);
+			break;
+		}
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_SENKITAN && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 0) {
+		switch (vm_expr_param(params, 0)) {
+		case 0:
+			if (params->nr_params >= 6)
+				senkitan_message_rect = (SDL_Rect){
+					vm_expr_param(params, 2), vm_expr_param(params, 3),
+					vm_expr_param(params, 4), vm_expr_param(params, 5)
+				};
+			break;
+		case 1:
+			gfx_overlay_enable(0);
+			break;
+		case 2:
+			gfx_overlay_disable(0);
+			break;
+		case 3: {
+			if (params->nr_params < 6)
+				break;
+			SDL_Rect r = {
+				vm_expr_param(params, 2), vm_expr_param(params, 3),
+				vm_expr_param(params, 4), vm_expr_param(params, 5)
+			};
+			if (!SDL_IntersectRect(&senkitan_message_rect, &r, &r))
+				break;
+			SDL_Surface *overlay = gfx_get_overlay(0);
+			SDL_FillRect(overlay, &r, 0);
+			gfx_alpha_blit_to_rgba32(r.x, r.y - senkitan_message_rect.y,
+				r.w, r.h, 9, r.x, r.y, overlay, true);
+			gfx_screen_dirty();
+			break;
+		}
+		}
+	}
+	if (game && game->id == GAME_NONOMURA)
+		nn_sys_msgbox(params);
 }
 
 static void cai5_sys_ime_cursor(struct param_list *params)
@@ -2621,6 +2922,8 @@ static void cai5_sys_speaker(struct param_list *params)
 	/* dragon_knight4 SYS[33]("［エト］"): speaker name plate */
 	if (params->nr_params > 0 && params->params[0].type == MES_PARAM_STRING) {
 		const char *s = vm_string_param(params, 0);
+		if (game->id == GAME_DRAGON_KNIGHT4)
+			snprintf(dk4_speaker, sizeof(dk4_speaker), "%s", s ? s : "");
 		if (s && s[0])
 			texthook_push(s);
 	}
@@ -2631,6 +2934,512 @@ static void cai5_sys_noop(struct param_list *params)
 	(void)params;
 	mem_set_var16(18, 0);
 	mem_set_var32(18, 0);
+}
+
+enum { K2_TILE = 16, K2_NO_LOCATION = 0xffff };
+
+struct k2_sprite {
+	int x, y, w, h;
+	unsigned state, direction, frame, bank;
+};
+
+static struct {
+	int cols, rows, view_cols, view_rows, x, y;
+	uint8_t *collision, *pixels, *foreground, *pal;
+	struct archive_data *ccd, *eve;
+	struct {
+		int w, h, frames;
+		uint8_t *pal, *pixels, *alpha;
+		unsigned palettes[3];
+	} chips[4];
+	struct k2_sprite sprites[256];
+	unsigned nr_sprites, location_mode;
+	unsigned palette;
+	uint16_t previous_location;
+	bool path_active, laid_out, location_enabled;
+	int path_x, path_y;
+	unsigned path_sprite;
+	struct cg *viewport;
+} k2_map;
+
+static void k2_map_clear(void)
+{
+	free(k2_map.collision);
+	free(k2_map.pixels);
+	free(k2_map.foreground);
+	free(k2_map.pal);
+	k2_map.collision = k2_map.pixels = k2_map.foreground = k2_map.pal = NULL;
+	k2_map.nr_sprites = 0;
+	k2_map.laid_out = k2_map.path_active = false;
+	k2_map.location_enabled = false;
+	if (k2_map.ccd)
+		archive_data_release(k2_map.ccd);
+	if (k2_map.eve)
+		archive_data_release(k2_map.eve);
+	k2_map.ccd = k2_map.eve = NULL;
+}
+
+static void k2_free_chip(unsigned slot)
+{
+	free(k2_map.chips[slot].pal);
+	free(k2_map.chips[slot].pixels);
+	free(k2_map.chips[slot].alpha);
+	memset(&k2_map.chips[slot], 0, sizeof(k2_map.chips[slot]));
+}
+
+static void kakyuusei2_map_fini(void)
+{
+	k2_map_clear();
+	for (unsigned i = 0; i < ARRAY_SIZE(k2_map.chips); i++)
+		k2_free_chip(i);
+	if (k2_map.viewport)
+		cg_free(k2_map.viewport);
+	memset(&k2_map, 0, sizeof(k2_map));
+}
+
+static uint8_t *k2_unpack(struct archive_data *file, size_t *pos, unsigned packed,
+		size_t expected)
+{
+	if (!packed || packed > file->size - *pos)
+		return NULL;
+	size_t size = expected;
+	uint8_t *data = lzss_decompress_with_limit(file->data + *pos, packed, &size);
+	*pos += packed;
+	if (size != expected) {
+		free(data);
+		return NULL;
+	}
+	return data;
+}
+
+static void k2_load_mpx(const char *name)
+{
+	k2_map_clear();
+	struct archive_data *file = asset_data_load(name);
+	if (!file)
+		goto invalid;
+	if (file->size < 24)
+		goto invalid;
+	const uint8_t *data = file->data;
+	int w = le_get16(data, 0), h = le_get16(data, 2);
+	int vw = le_get16(data, 4), vh = le_get16(data, 6);
+	if (!vw || !vh || vw > w || vh > h || w > 255 || h > 255)
+		goto invalid;
+	size_t pos = 24;
+	size_t cells = (size_t)w * h;
+	k2_map.pal = k2_unpack(file, &pos, le_get32(data, 8), 3 * 1024);
+	k2_map.collision = k2_unpack(file, &pos, le_get32(data, 12), cells);
+	k2_map.pixels = k2_unpack(file, &pos, le_get32(data, 16), cells * K2_TILE * K2_TILE);
+	k2_map.foreground = k2_unpack(file, &pos, le_get32(data, 20), cells * K2_TILE * K2_TILE);
+	if (!k2_map.pal || !k2_map.collision || !k2_map.pixels || !k2_map.foreground)
+		goto invalid;
+	k2_map.cols = w;
+	k2_map.rows = h;
+	k2_map.view_cols = vw;
+	k2_map.view_rows = vh;
+	k2_map.x = k2_map.y = 0;
+	archive_data_release(file);
+	return;
+invalid:
+	if (file)
+		archive_data_release(file);
+	k2_map_clear();
+	WARNING("Invalid Kakyuusei 2 MPX: %s", name);
+}
+
+static void k2_load_chr(const char *name, unsigned slot)
+{
+	if (slot >= ARRAY_SIZE(k2_map.chips))
+		return;
+	struct archive_data *file = asset_data_load(name);
+	if (!file)
+		goto invalid;
+	if (file->size < 18)
+		goto invalid;
+	const uint8_t *data = file->data;
+	int w = le_get16(data, 0), h = le_get16(data, 2), frames = le_get16(data, 4);
+	if (!w || !h || !frames || w > 256 || h > 256 || frames > 16)
+		goto invalid;
+	size_t pos = 18, pixels = (size_t)w * h * frames * 4;
+	k2_free_chip(slot);
+	for (unsigned i = 0; i < 3; i++)
+		k2_map.chips[slot].palettes[i] = i;
+	k2_map.chips[slot].pal = k2_unpack(file, &pos, le_get32(data, 6), 3 * 1024);
+	k2_map.chips[slot].pixels = k2_unpack(file, &pos, le_get32(data, 10), pixels);
+	k2_map.chips[slot].alpha = k2_unpack(file, &pos, le_get32(data, 14), pixels);
+	if (!k2_map.chips[slot].pal || !k2_map.chips[slot].pixels || !k2_map.chips[slot].alpha)
+		goto invalid;
+	k2_map.chips[slot].w = w;
+	k2_map.chips[slot].h = h;
+	k2_map.chips[slot].frames = frames;
+	archive_data_release(file);
+	return;
+invalid:
+	if (file)
+		archive_data_release(file);
+	k2_free_chip(slot);
+	WARNING("Invalid Kakyuusei 2 CHR: %s", name);
+}
+
+static void k2_load_records(struct archive_data **slot, const char *name)
+{
+	if (*slot)
+		archive_data_release(*slot);
+	*slot = asset_data_load(name);
+	if (!*slot)
+		WARNING("Missing Kakyuusei 2 map data: %s", name);
+}
+
+static void k2_place_sprites(void)
+{
+	const struct archive_data *ccd = k2_map.ccd;
+	if (!ccd || ccd->size < 8)
+		return;
+	unsigned pos = le_get16(ccd->data, 0);
+	k2_map.nr_sprites = 0;
+	for (; pos + 14 <= ccd->size && ccd->data[pos] != 0xff &&
+			k2_map.nr_sprites < ARRAY_SIZE(k2_map.sprites); pos += 14) {
+		const uint8_t *p = ccd->data + pos;
+		k2_map.sprites[k2_map.nr_sprites++] = (struct k2_sprite){
+			.x = le_get16(p, 4), .y = le_get16(p, 6), .w = p[2], .h = p[3],
+			.state = p[0], .direction = (p[8] >> 4) & 3, .frame = p[8] & 15, .bank = p[1],
+		};
+	}
+}
+
+static void k2_place_sprite(unsigned entrance, unsigned index, unsigned direction)
+{
+	const struct archive_data *ccd = k2_map.ccd;
+	if (!ccd || ccd->size < 8 || index >= k2_map.nr_sprites)
+		return;
+	unsigned pos = le_get16(ccd->data, 4);
+	if (pos <= ccd->size && entrance < (ccd->size - pos) / 4) {
+		const uint8_t *p = ccd->data + pos + entrance * 4;
+		k2_map.x = p[0];
+		k2_map.y = p[1];
+		k2_map.sprites[index].x = p[2];
+		k2_map.sprites[index].y = p[3];
+		k2_map.sprites[index].direction = direction & 3;
+	}
+}
+
+static void k2_camera_follow(struct k2_sprite *sp)
+{
+	if (!(sp->state & MAP_SP_CAMERA))
+		return;
+	k2_map.x = max(0, min(sp->x - k2_map.view_cols / 2, k2_map.cols - k2_map.view_cols));
+	k2_map.y = max(0, min(sp->y - k2_map.view_rows / 2, k2_map.rows - k2_map.view_rows));
+}
+
+static void k2_draw(unsigned surface)
+{
+	if (!k2_map.pixels || !k2_map.laid_out)
+		return;
+	int w = k2_map.view_cols * K2_TILE, h = k2_map.view_rows * K2_TILE;
+	int stride = k2_map.cols * K2_TILE;
+	if (!k2_map.viewport || k2_map.viewport->metrics.w != (unsigned)w ||
+			k2_map.viewport->metrics.h != (unsigned)h) {
+		if (k2_map.viewport)
+			cg_free(k2_map.viewport);
+		k2_map.viewport = cg_alloc_direct(w, h);
+	}
+	unsigned left = k2_map.x * K2_TILE, top = k2_map.y * K2_TILE;
+	uint8_t *dst = k2_map.viewport->pixels;
+	for (int y = 0; y < h; y++) {
+		const uint8_t *src = k2_map.pixels +
+			(size_t)(k2_map.rows * K2_TILE - top - 1 - y) * stride + left;
+		for (int x = 0; x < w; x++, dst += 4) {
+			const uint8_t *color = k2_map.pal + k2_map.palette * 1024 + 4 * src[x];
+			dst[0] = color[2];
+			dst[1] = color[1];
+			dst[2] = color[0];
+			dst[3] = 255;
+		}
+	}
+	for (unsigned i = 0; i < k2_map.nr_sprites; i++) {
+		const struct k2_sprite *sp = &k2_map.sprites[i];
+		if (!(sp->state & 1) || sp->bank >= ARRAY_SIZE(k2_map.chips))
+			continue;
+		const typeof(k2_map.chips[0]) *chip = &k2_map.chips[sp->bank];
+		if (!chip->pixels)
+			continue;
+		int bx = (sp->x - k2_map.x) * K2_TILE;
+		int by = (sp->y - k2_map.y) * K2_TILE;
+		unsigned sx = (sp->frame % chip->frames) * chip->w;
+		unsigned sy = (sp->direction % 4) * chip->h;
+		unsigned pitch = chip->w * chip->frames;
+		for (int y = max(0, -by); y < min(chip->h, h - by); y++) {
+			for (int x = max(0, -bx); x < min(chip->w, w - bx); x++) {
+				size_t src = (size_t)(chip->h * 4 - 1 - sy - y) * pitch + sx + x;
+				size_t bg = (size_t)(k2_map.rows * K2_TILE - 1 - top - by - y)
+					* stride + left + bx + x;
+				unsigned alpha = chip->alpha[src];
+				if (!alpha || k2_map.foreground[bg] == 255)
+					continue;
+				const uint8_t *color = chip->pal + chip->palettes[k2_map.palette] * 1024
+					+ 4 * chip->pixels[src];
+				dst = k2_map.viewport->pixels + ((size_t)(by + y) * w + bx + x) * 4;
+				for (unsigned c = 0; c < 3; c++)
+					dst[c] = (color[2 - c] * alpha + dst[c] * (255 - alpha)) / 255;
+			}
+		}
+	}
+	gfx_draw_cg_at(surface, k2_map.viewport, 0, 0);
+}
+
+static const uint8_t *k2_find_location(unsigned id, const struct k2_sprite *sp)
+{
+	const struct archive_data *eve = k2_map.eve;
+	if (!eve)
+		return NULL;
+	for (unsigned p = 0; p + 12 <= eve->size; p += 12) {
+		const uint8_t *e = eve->data + p;
+		if (le_get16(e, 0) == K2_NO_LOCATION)
+			break;
+		if (sp) {
+			if (sp->w && sp->h
+					&& sp->x <= le_get16(e, 6) && sp->x + sp->w > le_get16(e, 2)
+					&& sp->y + sp->h - 2 <= le_get16(e, 8)
+					&& sp->y + sp->h - 1 >= le_get16(e, 4)
+					&& (e[10] & (1u << sp->direction)))
+				return e;
+		} else if (le_get16(e, 0) == id) {
+			return e;
+		}
+	}
+	return NULL;
+}
+
+static bool k2_walkable(const struct k2_sprite *sp, int x, int y)
+{
+	int feet = y + sp->h - 1;
+	if (!k2_map.collision || !sp->w || !sp->h || x < 0 || y < 0 ||
+			x > k2_map.cols - sp->w || feet >= k2_map.rows)
+		return false;
+	if (sp->state & MAP_SP_COLLIDES) {
+		for (int col = x; col < x + sp->w; col++) {
+			if (k2_map.collision[feet * k2_map.cols + col] & 15)
+				return false;
+		}
+	}
+	return true;
+}
+
+static bool k2_move(struct k2_sprite *sp, int dx, int dy)
+{
+	if (!dx && !dy)
+		return false;
+	sp->direction = dx < 0 ? MAP_LEFT : dx > 0 ? MAP_RIGHT : dy < 0 ? MAP_UP : MAP_DOWN;
+	if (!k2_walkable(sp, sp->x + dx, sp->y + dy))
+		return false;
+	sp->x += dx;
+	sp->y += dy;
+	sp->frame = (sp->frame + 1) % 4;
+	k2_camera_follow(sp);
+	return true;
+}
+
+static void k2_path_step(void)
+{
+	if (!k2_map.path_active)
+		return;
+	struct k2_sprite *sp = &k2_map.sprites[k2_map.path_sprite];
+	int dx = (k2_map.path_x > sp->x) - (k2_map.path_x < sp->x);
+	int dy = (k2_map.path_y > sp->y) - (k2_map.path_y < sp->y);
+	int x = sp->x, y = sp->y;
+	k2_move(sp, dx, 0);
+	if (sp->x == x)
+		k2_move(sp, 0, dy);
+	k2_map.path_active = sp->x != x || sp->y != y;
+}
+
+static struct k2_sprite *k2_player(void)
+{
+	for (unsigned i = 0; i < k2_map.nr_sprites; i++) {
+		if (k2_map.sprites[i].state & MAP_SP_PLAYER)
+			return &k2_map.sprites[i];
+	}
+	return NULL;
+}
+
+static uint16_t k2_location_result(void)
+{
+	const struct k2_sprite *sp = k2_player();
+	if (!k2_map.location_enabled || !sp)
+		return K2_NO_LOCATION;
+	const uint8_t *e = k2_find_location(0, sp);
+	uint16_t loc = e ? le_get16(e, 0) : K2_NO_LOCATION;
+	if (k2_map.location_mode == MAP_LOCATION_MODE_ONESHOT)
+		k2_map.location_enabled = false;
+	if (k2_map.location_mode == MAP_LOCATION_MODE_NO_REPEAT && loc == k2_map.previous_location)
+		return K2_NO_LOCATION;
+	k2_map.previous_location = loc;
+	return loc;
+}
+
+static uint16_t k2_step_player(void)
+{
+	if (!k2_map.laid_out)
+		return K2_NO_LOCATION;
+	bool path_active = k2_map.path_active;
+	k2_path_step();
+	struct k2_sprite *sp = k2_player();
+	if (path_active || !sp)
+		return K2_NO_LOCATION;
+	vm_peek();
+	int dx = input_down(INPUT_RIGHT) - input_down(INPUT_LEFT);
+	int dy = input_down(INPUT_DOWN) - input_down(INPUT_UP);
+	if (!dx && !dy && input_down(INPUT_ACTIVATE)) {
+		unsigned x, y;
+		cursor_get_pos(&x, &y);
+		int tx = (int)(x / K2_TILE) + k2_map.x;
+		int ty = (int)(y / K2_TILE) + k2_map.y;
+		dx = (tx >= sp->x + sp->w) - (tx < sp->x);
+		dy = (ty >= sp->y + sp->h) - (ty < sp->y + 1);
+	}
+	if (dx || dy) {
+		bool moved_x = k2_move(sp, dx, 0);
+		bool moved_y = k2_move(sp, 0, dy);
+		if (moved_x || moved_y) {
+			if (k2_map.location_mode == MAP_LOCATION_MODE_ONESHOT)
+				k2_map.location_enabled = true;
+			return K2_NO_LOCATION;
+		}
+		return 0;
+	}
+	return input_down(INPUT_CANCEL) ? 0xfffe : K2_NO_LOCATION;
+}
+
+static uint16_t k2_interact(void)
+{
+	uint16_t result = k2_step_player();
+	k2_draw(0);
+	gfx_update();
+	vm_delay(25);
+	return result;
+}
+
+static void cai5_sys_map(struct param_list *params)
+{
+	if (game->id != GAME_KAKYUUSEI2) {
+		cai5_sys_noop(params);
+		return;
+	}
+	unsigned op = vm_expr_param(params, 0);
+	unsigned a = params->nr_params > 1 && params->params[1].type == MES_PARAM_EXPRESSION ?
+		vm_expr_param(params, 1) : 0;
+	struct k2_sprite *sp = a < k2_map.nr_sprites ? &k2_map.sprites[a] : NULL;
+	switch (op) {
+	case 0:
+		k2_load_mpx(vm_string_param(params, 1));
+		break;
+	case 1:
+		k2_load_records(&k2_map.ccd, vm_string_param(params, 1));
+		k2_place_sprites();
+		break;
+	case 2:
+		k2_load_records(&k2_map.eve, vm_string_param(params, 1));
+		break;
+	case 3:
+		k2_place_sprite(a, vm_expr_param(params, 2), vm_expr_param(params, 3));
+		k2_map.laid_out = k2_map.pixels != NULL;
+		k2_map.x = max(0, min(k2_map.x, k2_map.cols - k2_map.view_cols));
+		k2_map.y = max(0, min(k2_map.y, k2_map.rows - k2_map.view_rows));
+		break;
+	case 4:
+		if (a < 3)
+			k2_map.palette = a;
+		break;
+	case 5:
+		k2_load_chr(vm_string_param(params, 1), vm_expr_param(params, 2));
+		break;
+	case 6: {
+		unsigned slot = vm_expr_param(params, 2);
+		if (slot < ARRAY_SIZE(k2_map.chips) && a < 3)
+			k2_map.chips[slot].palettes[a] = a;
+		break;
+	}
+	case 7:
+		if (sp)
+			sp->state = vm_expr_param(params, 2);
+		break;
+	case 8:
+		if (sp)
+			sp->frame = 0;
+		break;
+	case 9:
+		if (sp)
+			sp->direction = vm_expr_param(params, 2) & 3;
+		break;
+	case 10:
+		if (sp)
+			sp->frame = vm_expr_param(params, 2) & 15;
+		break;
+	case 11:
+		k2_map.location_mode = a;
+		k2_map.location_enabled = a != MAP_LOCATION_DISABLED;
+		k2_map.previous_location = K2_NO_LOCATION;
+		break;
+	case 12:
+		mem_set_var16(18, k2_location_result());
+		break;
+	case 13: {
+		const uint8_t *e = k2_find_location(a, NULL);
+		mem_set_var16(23, e ? le_get16(e, 2) : K2_NO_LOCATION);
+		mem_set_var16(24, e ? le_get16(e, 4) : K2_NO_LOCATION);
+		break;
+	}
+	case 14:
+		k2_draw(mem_get_sysvar16(mes_sysvar16_flags) & 0x8000 ? cai5_staging_surf() : 0);
+		break;
+	case 15:
+		mem_set_var16(18, k2_interact());
+		break;
+	case 16:
+		mem_set_var16(18, k2_step_player());
+		break;
+	case 23:
+		if (sp)
+			sp->direction = vm_expr_param(params, 2) & 3;
+		break;
+	case 24:
+		if (sp && k2_map.laid_out) {
+			k2_map.path_sprite = a;
+			k2_map.path_x = vm_expr_param(params, 2);
+			k2_map.path_y = vm_expr_param(params, 3);
+			k2_map.path_active = true;
+		}
+		break;
+	case 25:
+		mem_set_var16(18, k2_map.path_active ? 0xff00 : 0);
+		if (k2_map.path_active) {
+			vm_peek();
+			vm_delay(25);
+		}
+		break;
+	case 26:
+		k2_map.path_active = false;
+		break;
+	case 27:
+		if (k2_map.nr_sprites) {
+			mem_set_var16(23, k2_map.sprites[0].x);
+			mem_set_var16(24, k2_map.sprites[0].y);
+		}
+		break;
+	case 28:
+		break;
+	case 29:
+		k2_map.path_active = false;
+		break;
+	case 30:
+		mem_set_var16(18, k2_interact());
+		break;
+	case 31:
+		break;
+	default:
+		WARNING("Kakyuusei 2 SYS[30](%u) not implemented", op);
+		break;
+	}
 }
 
 static void cai5_sys_28(struct param_list *params)
@@ -3846,8 +4655,6 @@ static uint16_t d2008_saveload_dialog_run(bool is_load)
 			kb_active = false;
 			if (ptr_hit >= 0)
 				sel = ptr_hit;
-		} else if (ptr_hit >= 0 && input_down(INPUT_ACTIVATE)) {
-			sel = ptr_hit;
 		}
 		prev_mx = mx;
 		prev_my = my;
@@ -3982,6 +4789,8 @@ static uint16_t d2008_saveload_dialog_run(bool is_load)
 		if (lmb && !prev_lmb) {
 			_input_wait_until_up(INPUT_ACTIVATE);
 			lmb = false;
+			if (ptr_hit >= 0)
+				sel = ptr_hit;
 			int act = (ptr_hit >= 0) ? ptr_hit : (kb_active ? sel : -1);
 			if (act == 8) {
 				chosen = 0;
@@ -4123,7 +4932,685 @@ static void d2008_util_noop(struct param_list *params)
 	(void)params;
 }
 
+enum {
+	RYUUKITAN_MENU_OVERLAY = 2,
+	RYUUKITAN_CAPTION_OVERLAY = 3,
+	RYUUKITAN_MESSAGE_SURFACE = 9,
+	RYUUKITAN_MESSAGE_Y = 368,
+	RYUUKITAN_MESSAGE_W = 640,
+	RYUUKITAN_MESSAGE_H = 108,
+	RYUUKITAN_MENU_X = 224,
+	RYUUKITAN_MENU_Y = 272,
+	RYUUKITAN_MENU_W = 192,
+	RYUUKITAN_MENU_H = 40,
+};
+
+static bool ryuukitan_extra_menu;
+
+static unsigned ryuukitan_menu_rows(unsigned rows[5])
+{
+	unsigned count = 0;
+	if (!ryuukitan_extra_menu) {
+		rows[count++] = 0;
+		if (mem_get_var4(4119) != 1)
+			rows[count++] = 1;
+		rows[count++] = 2;
+		if (mem_get_var4(4120) != 1)
+			rows[count++] = 3;
+		rows[count++] = 4;
+	} else {
+		static const unsigned unlock_flags[] = { 5000, 19026, 6069, 3101 };
+		for (unsigned i = 0; i < ARRAY_SIZE(unlock_flags); i++) {
+			if (mem_get_var4(unlock_flags[i]) == 1)
+				rows[count++] = i + 5;
+		}
+		rows[count++] = 9;
+	}
+	return count;
+}
+
+static void ryuukitan_menu_draw(const unsigned *rows, unsigned count, unsigned selected)
+{
+	SDL_Surface *surface = gfx_get_overlay(RYUUKITAN_MENU_OVERLAY);
+	if (!surface)
+		return;
+	SDL_FillRect(surface, NULL, 0);
+	for (unsigned i = 0; i < count; i++)
+		gfx_alpha_blit_to_rgba32(i == selected ? RYUUKITAN_MENU_W : 0,
+				rows[i] * RYUUKITAN_MENU_H, RYUUKITAN_MENU_W, RYUUKITAN_MENU_H,
+				1, RYUUKITAN_MENU_X, RYUUKITAN_MENU_Y + i * RYUUKITAN_MENU_H,
+				surface, true);
+	gfx_overlay_enable(RYUUKITAN_MENU_OVERLAY);
+}
+
+static void ryuukitan_util_title_menu(struct param_list *params)
+{
+	unsigned mode = vm_expr_param(params, 1);
+	switch (mode) {
+	case 0:
+		ryuukitan_extra_menu = false;
+		break;
+	case 1: {
+		unsigned rows[5];
+		unsigned count = ryuukitan_menu_rows(rows);
+		unsigned pointer_x, pointer_y;
+		cursor_get_pos(&pointer_x, &pointer_y);
+		unsigned selected = d2008_a6_lookup(pointer_x, pointer_y, mem_get_sysvar32(3));
+		bool activate = input_down(INPUT_ACTIVATE);
+		bool cancel = input_down(INPUT_CANCEL);
+		bool up = input_down(INPUT_UP);
+		bool down = input_down(INPUT_DOWN);
+		uint16_t result = 10;
+		cursor_show();
+		ryuukitan_menu_draw(rows, count, selected);
+		while (!vm_restart_requested()) {
+			vm_peek();
+			unsigned x, y;
+			cursor_get_pos(&x, &y);
+			unsigned hit = selected;
+			if (x != pointer_x || y != pointer_y) {
+				hit = d2008_a6_lookup(x, y, mem_get_sysvar32(3));
+				pointer_x = x;
+				pointer_y = y;
+			}
+			bool next_up = input_down(INPUT_UP);
+			bool next_down = input_down(INPUT_DOWN);
+			if ((next_up && !up) || (next_down && !down)) {
+				if (next_up)
+					hit = hit >= count ? 0 : (hit + count - 1) % count;
+				else
+					hit = hit >= count ? 0 : (hit + 1) % count;
+				cursor_set_pos(RYUUKITAN_MENU_X + RYUUKITAN_MENU_W / 2,
+						RYUUKITAN_MENU_Y + hit * RYUUKITAN_MENU_H + RYUUKITAN_MENU_H / 2);
+			}
+			up = next_up;
+			down = next_down;
+			if (hit >= count)
+				hit = UINT16_MAX;
+			if (hit != selected) {
+				selected = hit;
+				ryuukitan_menu_draw(rows, count, selected);
+			}
+			bool pressed = input_down(INPUT_ACTIVATE);
+			bool cancelled = input_down(INPUT_CANCEL);
+			if (pressed && !activate && selected < count) {
+				result = rows[selected] + 1;
+				break;
+			}
+			if (cancelled && !cancel)
+				break;
+			activate = pressed;
+			cancel = cancelled;
+			vm_delay(16);
+		}
+		mem_set_var16(18, result);
+		break;
+	}
+	case 2:
+		ryuukitan_extra_menu = vm_expr_param(params, 2) != 0;
+		// fall through
+	case 3: {
+		unsigned rows[5];
+		unsigned count = ryuukitan_menu_rows(rows);
+		ryuukitan_menu_draw(rows, count, UINT16_MAX);
+		break;
+	}
+	case 4:
+		gfx_overlay_disable(RYUUKITAN_MENU_OVERLAY);
+		break;
+	}
+}
+
+static void ryuukitan_util_caption(struct param_list *params)
+{
+	unsigned mode = vm_expr_param(params, 1);
+	if (mode == 1 || mode == 2) {
+		SDL_Surface *overlay = gfx_get_overlay(RYUUKITAN_CAPTION_OVERLAY);
+		if (overlay)
+			SDL_FillRect(overlay, NULL, 0);
+		gfx_overlay_disable(RYUUKITAN_CAPTION_OVERLAY);
+	} else if (mode == 0 && params->nr_params >= 9) {
+		int x = vm_expr_param(params, 2);
+		int y = vm_expr_param(params, 3);
+		int w = vm_expr_param(params, 4);
+		int h = vm_expr_param(params, 5);
+		SDL_Surface *overlay = gfx_get_overlay(RYUUKITAN_CAPTION_OVERLAY);
+		if (!overlay)
+			return;
+		gfx_alpha_blit_to_rgba32(x, y, w, h, 2, x, y, overlay, true);
+		gfx_overlay_enable(RYUUKITAN_CAPTION_OVERLAY);
+	}
+}
+
+static void ryuukitan_show_message(void)
+{
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	SDL_Rect rect = { 0, RYUUKITAN_MESSAGE_Y, RYUUKITAN_MESSAGE_W, RYUUKITAN_MESSAGE_H };
+	SDL_FillRect(overlay, &rect, 0);
+	gfx_alpha_blit_to_rgba32(0, 0, rect.w, rect.h, RYUUKITAN_MESSAGE_SURFACE,
+			rect.x, rect.y, overlay, true);
+	gfx_overlay_enable(0);
+}
+
+static void kakyuusei2_present_message(void)
+{
+	SDL_Rect r = kakyuusei2_message_rect;
+	SDL_Surface *overlay = gfx_get_overlay(0);
+	int page_y = mem_get_var4(4104) == 1 ? r.h : 0;
+	gfx_alpha_blit_to_rgba32(0, page_y, r.w, r.h, 9, r.x, r.y, overlay, true);
+	gfx_overlay_enable(0);
+}
+
 /* Custom Cai5* UTIL dispatcher supporting IDs up to 65535 across all 8 Cai5* games */
+enum {
+	HANATOHEBI_MESSAGE_SURFACE = 9,
+	HANATOHEBI_MESSAGE_OVERLAY = 2,
+	HANATOHEBI_MESSAGE_WIDTH = 640,
+	HANATOHEBI_MESSAGE_HEIGHT = 128,
+	HANATOHEBI_MESSAGE_Y = 344,
+};
+
+static void hanatohebi_show_message_window(void)
+{
+	gfx_copy_with_alpha(0, 0, HANATOHEBI_MESSAGE_WIDTH, HANATOHEBI_MESSAGE_HEIGHT,
+			HANATOHEBI_MESSAGE_SURFACE, 0, HANATOHEBI_MESSAGE_HEIGHT, HANATOHEBI_MESSAGE_SURFACE);
+	gfx_alpha_blit_to_rgba32(0, HANATOHEBI_MESSAGE_HEIGHT,
+			HANATOHEBI_MESSAGE_WIDTH, HANATOHEBI_MESSAGE_HEIGHT, HANATOHEBI_MESSAGE_SURFACE,
+			0, HANATOHEBI_MESSAGE_Y, gfx_get_overlay(HANATOHEBI_MESSAGE_OVERLAY), true);
+	gfx_overlay_enable(HANATOHEBI_MESSAGE_OVERLAY);
+}
+
+/*
+ * Dragon Knight 4 UTIL[31]: native title menu (AI5WIN.exe 0x42cda0 / 0x4cacd0 / 0x4cb8d0).
+ * Buttons are 320x36 cells in TITLE_p.mmo, four states stacked vertically
+ * (normal, hover, selected, disabled). Items gated by a var4 clear flag are disabled
+ * until it is set. Returns the 1-based item in var16[18]; cancel returns 0 in submenus.
+ */
+struct dk4_title_item { int16_t sx, sy, flag; };
+static const struct { unsigned n; struct dk4_title_item item[5]; } dk4_title_menus[3] = {
+	{ 5, { { 0, 928, -1 }, { 320, 928, 2100 }, { 640, 928, 4005 }, { 0, 1072, 1463 }, { 320, 1072, -1 } } },
+	{ 5, { { 640, 1072, 1463 }, { 0, 1216, 1100 }, { 320, 1216, 2101 }, { 640, 1216, 1514 }, { 0, 1360, -1 } } },
+	{ 4, { { 320, 1360, -1 }, { 640, 1360, -1 }, { 0, 1504, -1 }, { 320, 1504, -1 } } },
+};
+#define DK4_TITLE_X 240
+#define DK4_TITLE_Y 360
+#define DK4_TITLE_W 320
+#define DK4_TITLE_H 36
+#define DK4_TITLE_STEP 44
+
+static bool dk4_title_item_enabled(const struct dk4_title_item *it)
+{
+	return it->flag < 0 || mem_get_var4(it->flag) == 1;
+}
+
+static unsigned dk4_title_menu(unsigned mode)
+{
+	if (mode >= ARRAY_SIZE(dk4_title_menus))
+		return 0;
+	unsigned n = dk4_title_menus[mode].n;
+	const struct dk4_title_item *items = dk4_title_menus[mode].item;
+	struct cg *cg = asset_cg_load("TITLE_p.mmo");
+	if (!cg || !cg->pixels || cg->palette) {
+		WARNING("dragon_knight4: TITLE_p.mmo unavailable for title menu");
+		if (cg)
+			cg_free(cg);
+		return 1;
+	}
+	SDL_Surface *parts = SDL_CreateRGBSurfaceWithFormatFrom(cg->pixels, cg->metrics.w,
+			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
+	SDL_Surface *dst = gfx_get_surface(0);
+	SDL_Rect area = { DK4_TITLE_X, DK4_TITLE_Y, DK4_TITLE_W,
+		(int)(n - 1) * DK4_TITLE_STEP + DK4_TITLE_H };
+	SDL_Surface *bg = SDL_CreateRGBSurfaceWithFormat(0, area.w, area.h, 32,
+			dst->format->format);
+	SDL_SetSurfaceBlendMode(dst, SDL_BLENDMODE_NONE);
+	SDL_BlitSurface(dst, &area, bg, NULL);
+	SDL_SetSurfaceBlendMode(bg, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceBlendMode(parts, SDL_BLENDMODE_BLEND);
+
+	_input_wait_until_up(INPUT_ACTIVATE);
+	_input_wait_until_up(INPUT_CANCEL);
+
+	int sel = -1, drawn = -2;
+	unsigned prev_mx = ~0u, prev_my = ~0u;
+	bool prev_up = false, prev_down = false, key_nav = false;
+	unsigned result = 0;
+	while (!vm_restart_requested()) {
+		vm_peek();
+		unsigned mx, my;
+		cursor_get_pos(&mx, &my);
+		int hit = -1;
+		if ((int)mx >= area.x && (int)mx < area.x + area.w && (int)my >= area.y) {
+			unsigned i = ((int)my - area.y) / DK4_TITLE_STEP;
+			if (i < n && ((int)my - area.y) % DK4_TITLE_STEP < DK4_TITLE_H
+					&& dk4_title_item_enabled(&items[i]))
+				hit = i;
+		}
+		if (mx != prev_mx || my != prev_my) {
+			if (hit >= 0)
+				sel = hit;
+			prev_mx = mx;
+			prev_my = my;
+			key_nav = false;
+		}
+		bool up = input_down(INPUT_UP), down = input_down(INPUT_DOWN);
+		if ((up && !prev_up) || (down && !prev_down)) {
+			int step = up ? -1 : 1;
+			int i = sel < 0 ? (up ? (int)n : -1) : sel;
+			for (unsigned k = 0; k < n; k++) {
+				i = (i + step + (int)n) % (int)n;
+				if (dk4_title_item_enabled(&items[i]))
+					break;
+			}
+			sel = i;
+			key_nav = true;
+		}
+		prev_up = up;
+		prev_down = down;
+
+		if (sel != drawn) {
+			SDL_BlitSurface(bg, NULL, dst, &area);
+			for (unsigned i = 0; i < n; i++) {
+				unsigned state = !dk4_title_item_enabled(&items[i]) ? 3 : ((int)i == sel ? 2 : 0);
+				SDL_Rect src = { items[i].sx, items[i].sy + state * DK4_TITLE_H,
+					DK4_TITLE_W, DK4_TITLE_H };
+				SDL_Rect d = { area.x, area.y + i * DK4_TITLE_STEP, DK4_TITLE_W, DK4_TITLE_H };
+				SDL_BlitSurface(parts, &src, dst, &d);
+			}
+			gfx_dirty(0, area.x, area.y, area.w, area.h);
+			drawn = sel;
+		}
+
+		if (input_down(INPUT_ACTIVATE)) {
+			int pick = key_nav ? sel : hit;
+			_input_wait_until_up(INPUT_ACTIVATE);
+			if (pick >= 0 && dk4_title_item_enabled(&items[pick])) {
+				result = pick + 1;
+				break;
+			}
+		}
+		if (input_down(INPUT_CANCEL)) {
+			_input_wait_until_up(INPUT_CANCEL);
+			if (mode != 0)
+				break;
+		}
+	}
+	SDL_BlitSurface(bg, NULL, dst, &area);
+	gfx_dirty(0, area.x, area.y, area.w, area.h);
+	SDL_FreeSurface(bg);
+	SDL_FreeSurface(parts);
+	cg_free(cg);
+	return result;
+}
+
+static void dk4_draw_message(SDL_Surface *overlay, const uint8_t *text, size_t size)
+{
+	const SDL_Rect body = {56, 360, 700, 144};
+	const SDL_Rect name = {0, 218, 295, 123};
+	struct cg *cg = asset_cg_load("mes_p01.mmo");
+	if (!cg)
+		return;
+	SDL_Surface *art = cg->palette ? NULL : SDL_CreateRGBSurfaceWithFormatFrom(
+			cg->pixels, cg->metrics.w, cg->metrics.h, 32, cg->metrics.w * 4,
+			SDL_PIXELFORMAT_RGBA32);
+	if (!art) {
+		cg_free(cg);
+		return;
+	}
+	SDL_SetSurfaceBlendMode(art, SDL_BLENDMODE_NONE);
+	SDL_FillRect(overlay, NULL, 0);
+	SDL_Rect box = {50, 436, body.w, body.h};
+	SDL_BlitSurface(art, &body, overlay, &box);
+	if (dk4_speaker[0]) {
+		SDL_Rect plate = {45, 345, name.w, name.h};
+		SDL_BlitSurface(art, &name, overlay, &plate);
+	}
+	SDL_FreeSurface(art);
+	cg_free(cg);
+
+	uint32_t bg, fg;
+	gfx_text_get_colors(&bg, &fg);
+	unsigned font_size = gfx.text.size;
+	unsigned weight = mem_get_sysvar16(mes_sysvar16_font_weight);
+	gfx_text_set_size(20, weight);
+	gfx_text_set_colors(0, 0xffffff);
+	int x = 76, y = 457;
+	for (size_t i = 0; i < size;) {
+		switch (text[i++]) {
+		case 0x01:
+		case 0x02: {
+			const uint8_t *end = memchr(text + i, 0, size - i);
+			if (!end)
+				goto done;
+			while (text + i < end) {
+				const char *p = (const char *)text + i;
+				int ch = 0;
+				int step = SJIS_2BYTE(*p) ? 20 : 10;
+				if (step == 20 && end - (text + i) < 2)
+					break;
+				if (x + step > 724) {
+					x = 76;
+					y += 25;
+				}
+				i = sjis_char2unicode(p, &ch) - (const char *)text;
+				if (ch > 0 && ch != ' ' && ch != 0x3000)
+					_gfx_text_draw_glyph(overlay, x, y, ch);
+				x += step;
+			}
+			i = end - text + 1;
+			break;
+		}
+		case 0x13:
+			if (i >= size)
+				goto done;
+			i++;
+			x = 76;
+			y += 25;
+			break;
+		default:
+			goto done;
+		}
+	}
+done:
+	gfx_text_set_size(16, weight);
+	SDL_Color white = {255, 255, 255, 255}, black = {0, 0, 0, 255};
+	draw_encoded_on_rgba32(overlay, 105, 415, dk4_speaker, white, black);
+	gfx_text_set_size(font_size, weight);
+	gfx_text_set_colors(bg, fg);
+	gfx_overlay_enable(DK4_MESSAGE_OVERLAY);
+}
+
+static void dk4_util_message(struct param_list *params)
+{
+	unsigned op = vm_expr_param(params, 1);
+	switch (op) {
+	case 0:
+		dk4_close_message();
+		break;
+	case 2:
+		gfx_overlay_disable(DK4_MESSAGE_OVERLAY);
+		break;
+	case 3: {
+		if (params->nr_params < 5 || !dk4_scene_visible)
+			return;
+		size_t size;
+		const uint8_t *message = vm_mes_read_absolute(vm_expr_param(params, 4), &size);
+		if (!message || size < 5)
+			return;
+		uint32_t length = le_get32(message, 0);
+		if (length < 5 || length >= size || (message[4] != 1 && message[4] != 2))
+			return;
+		dk4_draw_message(gfx_get_overlay(DK4_MESSAGE_OVERLAY), message + 4, length - 4);
+		gfx_update();
+		while (input_down(INPUT_ACTIVATE) && !vm_restart_requested()) {
+			vm_peek();
+			vm_delay(16);
+		}
+		while (!input_down(INPUT_ACTIVATE) && !input_down(INPUT_CTRL)
+				&& !vm_restart_requested()) {
+			vm_peek();
+			vm_delay(16);
+		}
+		break;
+	}
+	}
+}
+
+static void dk4_util_loading(struct param_list *params)
+{
+	switch (vm_expr_param(params, 1)) {
+	case 0: {
+		struct cg *cg = asset_cg_load("nowloading02.mmo");
+		if (!cg)
+			return;
+		SDL_Surface *art = cg->palette ? NULL : SDL_CreateRGBSurfaceWithFormatFrom(
+				cg->pixels, cg->metrics.w, cg->metrics.h, 32, cg->metrics.w * 4,
+				SDL_PIXELFORMAT_RGBA32);
+		if (art) {
+			SDL_Surface *overlay = gfx_get_overlay(DK4_LOADING_OVERLAY);
+			SDL_FillRect(overlay, NULL, 0);
+			SDL_Rect dst = {cg->metrics.x, cg->metrics.y, 0, 0};
+			SDL_SetSurfaceBlendMode(art, SDL_BLENDMODE_NONE);
+			SDL_BlitSurface(art, NULL, overlay, &dst);
+			SDL_FreeSurface(art);
+			gfx_overlay_enable(DK4_LOADING_OVERLAY);
+		}
+		cg_free(cg);
+		break;
+	}
+	case 1:
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+		break;
+	default:
+		return;
+	}
+	gfx_update();
+}
+
+static bool dk4_render_scene(float *depth, uint16_t *selection)
+{
+	if (!dk4_scene_visible || !dk4_scene.mesh_count ||
+			dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
+		return false;
+	SDL_Surface *overlay = gfx_get_overlay(DK4_SCENE_OVERLAY);
+	SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormat(0, dk4_viewport.w,
+			dk4_viewport.h, 32, SDL_PIXELFORMAT_RGBA32);
+	if (!frame)
+		return false;
+	size_t count = (size_t)frame->w * frame->h;
+	float *scratch = depth ? NULL : xmalloc(count * sizeof(*scratch));
+	struct cg target = {.metrics = {.w = frame->w, .h = frame->h}, .pixels = frame->pixels};
+	dk4_scene_alpha_cut = fmaxf(0.0f, dk4_scene_alpha_cut - 0.04f);
+	unsigned alpha_cut = (unsigned)(dk4_scene_alpha_cut * 255.0f);
+	dk4_scene_render(&dk4_scene, &target, depth ? depth : scratch, selection, alpha_cut);
+	free(scratch);
+	SDL_SetSurfaceBlendMode(frame, SDL_BLENDMODE_NONE);
+	SDL_FillRect(overlay, NULL, 0);
+	SDL_Rect dst = dk4_viewport;
+	SDL_BlitSurface(frame, NULL, overlay, &dst);
+	SDL_FreeSurface(frame);
+	gfx_overlay_enable(DK4_SCENE_OVERLAY);
+	gfx_update();
+	return true;
+}
+
+static void dk4_present_scene(void)
+{
+	dk4_render_scene(NULL, NULL);
+}
+
+static uint16_t dk4_scene_selection(const float *depth, const uint16_t *selection)
+{
+	unsigned sx, sy;
+	cursor_get_pos(&sx, &sy);
+	int px = (int)sx - dk4_viewport.x, py = (int)sy - dk4_viewport.y;
+	if (px < 0 || py < 0 || px >= dk4_viewport.w || py >= dk4_viewport.h)
+		return UINT16_MAX;
+	size_t i = (size_t)py * dk4_viewport.w + px;
+	if (selection[i] != UINT16_MAX)
+		return selection[i];
+
+	float x, z;
+	if (!dk4_scene_unproject(&dk4_scene, dk4_viewport.w, dk4_viewport.h, px, py, depth[i], &x, &z))
+		return UINT16_MAX;
+	return dk4_map_pick(&dk4_scene.map, x, z);
+}
+
+static uint16_t dk4_run_scene(void)
+{
+	if (!dk4_scene.mesh_count || dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
+		return UINT16_MAX;
+
+	dk4_scene_visible = true;
+	size_t count = (size_t)dk4_viewport.w * dk4_viewport.h;
+	float *depth = xmalloc(count * sizeof(*depth));
+	uint16_t *selection = xmalloc(count * sizeof(*selection));
+	bool redraw = true, activate_was_down = true;
+	uint16_t result = UINT16_MAX;
+	while (!vm_restart_requested()) {
+		if (redraw || dk4_scene_alpha_cut > 0.0f) {
+			if (!dk4_render_scene(depth, selection))
+				break;
+			redraw = false;
+		}
+		vm_peek();
+		if (vm_restart_requested())
+			break;
+		bool activate = input_down(INPUT_ACTIVATE);
+		if (activate && !activate_was_down) {
+			result = dk4_scene_selection(depth, selection);
+			if (result != UINT16_MAX)
+				break;
+		}
+		activate_was_down = activate;
+
+		int turn = (int)input_down(INPUT_RIGHT) - (int)input_down(INPUT_LEFT);
+		int move = (int)input_down(INPUT_UP) - (int)input_down(INPUT_DOWN);
+		if (turn) {
+			dk4_scene.yaw = fmodf(dk4_scene.yaw + 2.0f * turn, 360.0f);
+			redraw = true;
+		}
+		if (move) {
+			float yaw = dk4_scene.yaw * (float)(M_PI / 180.0);
+			float x = dk4_scene.x + sinf(yaw) * (0.12f * move);
+			float z = dk4_scene.z + cosf(yaw) * (0.12f * move);
+			if (dk4_map_can_walk(&dk4_scene.map, dk4_scene.x, dk4_scene.z, x, z)) {
+				dk4_scene.x = x;
+				dk4_scene.z = z;
+				redraw = true;
+			}
+		}
+		vm_delay(16);
+	}
+	free(selection);
+	free(depth);
+	return result;
+}
+
+static float dk4_world_coord(struct param_list *params, unsigned index)
+{
+	return (int32_t)vm_expr_param(params, index) * 0.1f + 0.05f;
+}
+
+static void dk4_util_scene(struct param_list *params)
+{
+	unsigned op = vm_expr_param(params, 1);
+	if (op == 0) {
+		/* The original scene loader's return value is not a VM result. */
+		const char *map = vm_string_param(params, 2);
+		const char *model = vm_string_param(params, 3);
+		if (!dk4_scene_load(&dk4_scene, map, model))
+			WARNING("DK4: could not load scene \"%s\" with model \"%s\"", map, model);
+		else {
+			dk4_hide_scene();
+			dk4_scene_visible = true;
+		}
+		return;
+	}
+	if (op == 1) {
+		uint16_t result = dk4_run_scene();
+		if (!vm_restart_requested())
+			mem_set_var16(21, result);
+		return;
+	}
+	if (op == 2) {
+		dk4_unload_scene();
+		return;
+	}
+	if (!dk4_scene.mesh_count)
+		return;
+	switch (op) {
+	case 3:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		dk4_present_scene();
+		break;
+	case 5: {
+		struct dk4_map_object *actor = dk4_scene_actor(&dk4_scene, vm_expr_param(params, 2));
+		if (actor) {
+			actor->hidden = vm_expr_param(params, 3) != 1;
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 7: {
+		struct dk4_map_object *actor = dk4_scene_actor(&dk4_scene, vm_expr_param(params, 2));
+		if (actor) {
+			actor->x = dk4_world_coord(params, 3);
+			actor->y = (int32_t)vm_expr_param(params, 4) * 0.1f;
+			actor->z = dk4_world_coord(params, 5);
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 18:
+		switch (vm_expr_param(params, 2)) {
+		case 0:
+			dk4_scene_visible = false;
+			dk4_scene_alpha_cut = 0.0f;
+			gfx_overlay_disable(DK4_SCENE_OVERLAY);
+			break;
+		case 1:
+			dk4_scene_visible = true;
+			dk4_scene_alpha_cut = 0.0f;
+			dk4_present_scene();
+			break;
+		}
+		break;
+	case 23:
+		dk4_scene_visible = true;
+		dk4_scene_alpha_cut = 1.0f;
+		dk4_present_scene();
+		break;
+	case 34: {
+		const char *model = vm_string_param(params, 2);
+		if (!dk4_scene_register_object_model(&dk4_scene, model))
+			WARNING("DK4: could not register object model \"%s\"", model);
+		break;
+	}
+	case 100:
+	case 104:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		if (op != 100) {
+			dk4_scene.pitch = (int32_t)vm_expr_param(params, 4);
+			dk4_scene.yaw = -(float)(int32_t)vm_expr_param(params, 5);
+		}
+		dk4_present_scene();
+		break;
+	case 105:
+		dk4_scene.x = dk4_world_coord(params, 2);
+		dk4_scene.z = dk4_world_coord(params, 3);
+		dk4_scene.pitch = (int32_t)vm_expr_param(params, 4);
+		dk4_scene.yaw = -(float)(int32_t)vm_expr_param(params, 6);
+		dk4_present_scene();
+		break;
+	case 102:
+		dk4_scene.pitch = (float)(int32_t)vm_expr_param(params, 2)
+				* (vm_expr_param(params, 3) == 1 ? 1.0f : -1.0f);
+		dk4_scene.yaw = (float)(int32_t)vm_expr_param(params, 4)
+				* (vm_expr_param(params, 5) == 1 ? -1.0f : 1.0f);
+		dk4_present_scene();
+		break;
+	case 109: {
+		SDL_Rect rect = { (int)vm_expr_param(params, 2), (int)vm_expr_param(params, 3),
+			(int)vm_expr_param(params, 4), (int)vm_expr_param(params, 5) };
+		if (rect.x >= 0 && rect.y >= 0 && rect.w > 0 && rect.h > 0
+				&& rect.x <= gfx_view.w && rect.y <= gfx_view.h
+				&& rect.w <= gfx_view.w - rect.x && rect.h <= gfx_view.h - rect.y) {
+			dk4_viewport = rect;
+			dk4_present_scene();
+		}
+		break;
+	}
+	case 115:
+		dk4_present_scene();
+		break;
+	default:
+		break;
+	}
+}
+
 static void cai5_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -4131,6 +5618,55 @@ static void cai5_stmt_util(void)
 	if (params.nr_params == 0)
 		return;
 	uint32_t no = vm_expr_param(&params, 0);
+	if (game->id == GAME_RAIMUIRO_SENKITAN && no == 14 && params.nr_params >= 2) {
+		if (vm_expr_param(&params, 1) == 0) {
+			senkitan_refresh_choice(senkitan_choice_rect);
+			gfx_overlay_enable(SENKITAN_CHOICE_OVERLAY);
+		} else {
+			gfx_overlay_disable(SENKITAN_CHOICE_OVERLAY);
+		}
+		return;
+	}
+	if (game->id == GAME_KAKYUUSEI2) {
+		switch (no) {
+		case 502:
+			kakyuusei2_present_message();
+			return;
+		case 503:
+			gfx_overlay_disable(0);
+			return;
+		}
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 502) {
+		ryuukitan_show_message();
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 503) {
+		gfx_overlay_disable(0);
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X) {
+		switch (no) {
+		case 506:
+			gfx_overlay_disable(0);
+			return;
+		case 504:
+		case 505:
+		case 507:
+		case 508:
+		case 509:
+		case 510:
+			return;
+		}
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 1102) {
+		ryuukitan_util_caption(&params);
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_RYUUKITAN_X && no == 1108) {
+		ryuukitan_util_title_menu(&params);
+		return;
+	}
 
 	/* Doukyuusei 2008 uses its exact game->util[] table */
 	if (game->id == GAME_DOUKYUUSEI_2008) {
@@ -4217,22 +5753,42 @@ static void cai5_stmt_util(void)
 			}
 			return;
 		}
+		case 26:
+			dk4_util_loading(&params);
+			return;
 		case 200:
 		case 201:
 		case 202:
 		case 203:
 		case 204:
 		case 205:
-			d2008_run_crossfade(32);
+			if (dk4_background_surface != 0)
+				d2008_crossfade_from(dk4_background_surface, 32);
+			return;
+		case 31:
+			if (params.nr_params >= 3 && vm_expr_param(&params, 1) == 1) {
+				unsigned r = dk4_title_menu(vm_expr_param(&params, 2));
+				mem_set_var16(18, r);
+				mem_set_var32(18, r);
+			}
+			return;
+		case 400:
+			return;
+		case 11000:
+			dk4_util_scene(&params);
 			return;
 		case 10:
+			dk4_util_message(&params);
+			return;
 		case 11:
+			if (params.nr_params > 1 && params.params[1].type == MES_PARAM_STRING
+					&& !strcmp(vm_string_param(&params, 1), "$ff"))
+				dk4_close_message();
+			return;
 		case 13:
-		case 31:
 		case 32:
 		case 41:
 		case 10000:
-		case 11000:
 			mem_set_var16(18, 0);
 			mem_set_var32(18, 0);
 			return;
@@ -4248,6 +5804,16 @@ static void cai5_stmt_util(void)
 	if (game && game->id == GAME_DATSUIJAN3 && dj3_handle_util(no, &params))
 		return;
 
+	if (game->id == GAME_HANATOHEBI) {
+		switch (no) {
+		case 502:
+			hanatohebi_show_message_window();
+			return;
+		case 503:
+			gfx_overlay_disable(HANATOHEBI_MESSAGE_OVERLAY);
+			return;
+		}
+	}
 	/* Shared Cai5* (kakyuusei2, hanatohebi, datsuijan3, raimuiro_senkitan, raimuiro_ryuukitan_x) */
 	switch (no) {
 	case 0:
@@ -4262,7 +5828,10 @@ static void cai5_stmt_util(void)
 		}
 		break;
 	case 3:
-		d2008_util_pattern_wipe(&params);
+		if (game->id == GAME_KAKYUUSEI2 || game->id == GAME_RAIMUIRO_RYUUKITAN_X)
+			mem_set_var32(25, SDL_GetTicks());
+		else
+			d2008_util_pattern_wipe(&params);
 		break;
 	case 23:
 		/* kakyuusei2 & raimuiro_ryuukitan_x crossfade step init (var16[5]) */
@@ -4498,7 +6067,7 @@ struct game game_doukyuusei_2008 = {
 		[27] = d2008_sys_ini,
 		[28] = cai5_sys_28,
 		[29] = d2008_sys_time,
-		[30] = cai5_sys_noop,
+		[30] = cai5_sys_map,
 		[31] = cai5_sys_noop,
 		[32] = cai5_sys_noop,
 		[33] = cai5_sys_speaker,
@@ -4540,6 +6109,25 @@ struct game game_doukyuusei_2008 = {
 };
 
 static struct game cai5_variant_game;
+
+static void hanatohebi_sys_graphics(struct param_list *params)
+{
+	if (vm_expr_param(params, 0) != 13) {
+		d2008_sys_graphics(params);
+		return;
+	}
+
+	int x1 = (int)vm_expr_param(params, 1);
+	int y1 = (int)vm_expr_param(params, 2);
+	int x2 = (int)vm_expr_param(params, 3);
+	int y2 = (int)vm_expr_param(params, 4);
+	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	gfx_alpha_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, dst, 0);
+	if (dst == 1 && d2008_meswnd.mes_visible) {
+		d2008_meswnd.mes_dirty = true;
+		d2008_meswnd.overlay_dirty = true;
+	}
+}
 
 struct game *cai5_get_game(enum ai5_game_id id)
 {
@@ -4591,6 +6179,7 @@ struct game *cai5_get_game(enum ai5_game_id id)
 		}
 		break;
 	case GAME_HANATOHEBI:
+		cai5_variant_game.sys[11] = hanatohebi_sys_graphics;
 		cai5_variant_game.var4_size = 0x2000;
 		cai5_variant_game.mem16_size = 0x4000;
 		break;

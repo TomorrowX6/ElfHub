@@ -859,7 +859,7 @@ static int try_open_silky_varlen_utf16(Ai6Archive *arc, uint64_t file_len, int o
 }
 
 /* Variant 6: Silky's 40-byte fixed-entry archive (GARbro ArcARC.cs: u32 le count + N * [name[32], u32 offset, u32 size])
- * obf_mode: 0 = plain, 1 = sub (n - k), 2 = add (n - k) */
+ * obf_mode: 0 = plain, 1 = sub (n - k), 2 = add (n - k), 3 = Lime Mahjong XOR */
 static int try_open_silky_fixed_40(Ai6Archive *arc, uint64_t file_len, int obf_mode, int require_dot) {
     if (fseeko(arc->fp, 0, SEEK_SET) != 0) return -1;
     uint8_t b[40];
@@ -873,12 +873,21 @@ static int try_open_silky_fixed_40(Ai6Archive *arc, uint64_t file_len, int obf_m
     if (!entries) return -1;
 
     uint32_t dot_count = 0;
+    uint64_t next_offset = hdr_end;
     for (uint32_t i = 0; i < count; i++) {
         if (fread(b, 1, 40, arc->fp) != 40) { free(entries); return -1; }
+        if (obf_mode == 3) {
+            for (size_t k = 0; k < sizeof(b); k++) b[k] ^= 0x80u >> (k % 8);
+        }
         Ai6ArcEntry *e = &entries[i];
         size_t n = 0;
         while (n < 32 && b[n] != 0) n++;
         if (n == 0) { free(entries); return -1; }
+        if (obf_mode == 3) {
+            for (size_t k = n; k < 32; k++) {
+                if (b[k] != 0) { free(entries); return -1; }
+            }
+        }
         if (obf_mode == 1) {
             for (size_t k = 0; k < n; k++) e->name[k] = (char)(uint8_t)(b[k] - (uint8_t)(n - k));
         } else if (obf_mode == 2) {
@@ -892,6 +901,8 @@ static int try_open_silky_fixed_40(Ai6Archive *arc, uint64_t file_len, int obf_m
 
         uint64_t off = (uint64_t)le32(b + 32);
         uint32_t sz  = le32(b + 36);
+        if (obf_mode == 3 && off != next_offset) { free(entries); return -1; }
+        next_offset = off + sz;
         if (sz > 0) {
             if (off < hdr_end || off > file_len || (uint64_t)sz > file_len - off) {
                 free(entries);
@@ -905,7 +916,7 @@ static int try_open_silky_fixed_40(Ai6Archive *arc, uint64_t file_len, int obf_m
         e->packed = sz;
         e->size   = sz;
     }
-    if (require_dot && dot_count * 2u < count) {
+    if ((require_dot && dot_count * 2u < count) || (obf_mode == 3 && next_offset != file_len)) {
         free(entries);
         return -1;
     }
@@ -1054,6 +1065,7 @@ int ai6_arc_open(Ai6Archive *arc, const char *path) {
         for (int fm = 0; fm < 3; fm++) {
             if (try_open_silky_fixed_40(arc, file_len, fm, require_dot) == 0) goto opened;
         }
+        if (require_dot && try_open_silky_fixed_40(arc, file_len, 3, 1) == 0) goto opened;
     }
 
 fail:

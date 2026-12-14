@@ -47,6 +47,13 @@ if(ANDROID)
         z m log android GLESv2
     )
 else()
+    include(CTest)
+    if(BUILD_TESTING)
+        add_executable(ai6_arc_test ai6_arc_test.c ai6_arc.c ai6_lzss.c)
+        target_link_libraries(ai6_arc_test PRIVATE z)
+        add_test(NAME ai6_arc_test COMMAND ai6_arc_test)
+    endif()
+
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL2 REQUIRED sdl2)
     pkg_check_modules(FT REQUIRED freetype2)

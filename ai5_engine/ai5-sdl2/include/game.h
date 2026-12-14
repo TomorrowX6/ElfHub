@@ -143,6 +143,8 @@ extern struct game game_elle_koihime;
 extern struct game game_yukinojou;
 extern struct game game_yukinojou2;
 extern struct game game_beyond;
+void allstars_init(void);
+void allstars_sys_map(struct param_list *params);
 extern struct game game_datsuijan2;
 extern struct game game_hyakki;
 extern struct game game_doukyuusei;

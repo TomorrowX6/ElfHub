@@ -1005,6 +1005,13 @@ static bool ime_cursor_inside = false;
 static bool ime_enabled = false;
 static bool ime_composition_started = false;
 static bool ime_composition_finished = false;
+// text committed without a composition (hardware keyboard, no IME)
+static bool ime_commit_pending = false;
+// directly committed text the script has not read yet; the scripts close and
+// reopen the IME after every read, so text typed in between is carried over
+static char ime_unread[256] = {0};
+static uint32_t ime_disable_ticks = 0;
+#define IME_CARRY_MS 1000
 
 #if 0
 #define IME_LOG(...) NOTICE(__VA_ARGS__)
@@ -1016,9 +1023,12 @@ static void ime_reset(void)
 {
 	ime_composition_started = false;
 	ime_composition_finished = false;
+	ime_commit_pending = false;
 	ime_cursor_pos = 0;
 	ime_cursor_inside = false;
 }
+
+static void ime_direct_commit(const char *utf8);
 
 static void ime_enable(void)
 {
@@ -1026,15 +1036,31 @@ static void ime_enable(void)
 	ime_reset();
 	ime_enabled = true;
 	memset(ime_buf, 0, sizeof(ime_buf));
+	if (ime_unread[0] && SDL_GetTicks() - ime_disable_ticks < IME_CARRY_MS)
+		ime_direct_commit(ime_unread);
+	else
+		ime_unread[0] = '\0';
+#ifdef __ANDROID__
+	// keep text events for hardware keyboards, but no soft keyboard over the kana grid
+	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
 	SDL_StartTextInput();
+	SDL_ResetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD);
+#else
+	SDL_StartTextInput();
+#endif
 }
 
 static void ime_disable(void)
 {
 	IME_LOG("ime_disable()");
+#ifndef __ANDROID__
+	// Android delivers text from its UI thread at any time; stopping here
+	// would drop keys typed while the scripts briefly reopen the IME
 	SDL_StopTextInput();
+#endif
 	ime_reset();
 	ime_enabled = false;
+	ime_disable_ticks = SDL_GetTicks();
 }
 
 static inline bool ime_is_sjis_lead(uint8_t b)
@@ -1457,7 +1483,16 @@ static void ai_shimai_ime(struct param_list *params)
 	case 4: mem_set_var16(18, ime_cursor_inside); break; // ???
 	case 5: mem_set_var16(18, ime_cursor_pos); break;
 	case 6: sys_ime_strcmp(params); break;
-	case 7: mem_set_var16(18, ime_composition_finished ? 2 : 0); break;
+	case 7:
+		mem_set_var16(18, ime_composition_finished ? 2 : 0);
+		// the text-reading loop checks this right after the start flag;
+		// other callers poll only the start flag and must not consume it
+		if (ime_commit_pending) {
+			ime_commit_pending = false;
+			ime_composition_started = false;
+			ime_unread[0] = '\0';
+		}
+		break;
 	default: WARNING("System.IME.function[%u] not implemented",
 				 vm_expr_param(params, 0));
 	}
@@ -1505,11 +1540,15 @@ static void util_strcpy(struct param_list *params)
 		return;
 	}
 	size_t len = strlen(src) + 1;
-	if ((size_t)dst_off >= sizeof(struct memory) || len > sizeof(struct memory) - dst_off) {
+	if ((size_t)dst_off >= sizeof(struct memory) || len + 1 > sizeof(struct memory) - dst_off) {
 		WARNING("Invalid destination for strcpy");
 		return;
 	}
 	memmove(memory_raw + dst_off, src, len);
+	// text strings are farcalled as MES code: the first NUL ends the text
+	// statement and the second ends the procedure, so stale bytes after a
+	// shorter string are never executed
+	memory_raw[dst_off + len] = 0;
 }
 
 static void util_strcpy2(struct param_list *params)
@@ -1821,18 +1860,58 @@ static void ai_shimai_fini(void)
 	memset(prepared_voice, 0, sizeof(prepared_voice));
 }
 
+// text committed without a composition (hardware keyboard, no IME)
+static void ime_direct_commit(const char *utf8)
+{
+	uint8_t prev[IME_BUF_LEN];
+	bool append = ime_commit_pending;
+	if (append)
+		memcpy(prev, ime_buf, sizeof(prev));
+	ime_commit_text(utf8);
+	if (append) {
+		size_t plen = strlen((char*)prev);
+		size_t nlen = strlen((char*)ime_buf);
+		if (plen + nlen > IME_BUF_LEN - 2) {
+			memcpy(ime_buf, prev, sizeof(prev));
+		} else {
+			memmove(ime_buf + plen, ime_buf, nlen + 1);
+			memcpy(ime_buf, prev, plen);
+			ime_buf[plen + nlen + 1] = '\0';
+		}
+	}
+	// the scripts only read text after seeing a composition start
+	ime_composition_started = true;
+	ime_commit_pending = true;
+}
+
+static void ime_unread_append(const char *utf8)
+{
+	size_t len = strlen(ime_unread);
+	if (len + strlen(utf8) < sizeof(ime_unread))
+		strcpy(ime_unread + len, utf8);
+}
+
 static bool ai_shimai_handle_event(SDL_Event *e)
 {
-	if (!ime_enabled)
+	if (!ime_enabled) {
+		if (e->type == SDL_TEXTINPUT
+				&& SDL_GetTicks() - ime_disable_ticks < IME_CARRY_MS)
+			ime_unread_append(e->text.text);
 		return false;
+	}
 	switch (e->type) {
 	case SDL_TEXTINPUT:
 		IME_LOG("ime_text_input_event(...)");
-		ime_commit_text(e->text.text);
+		if (ime_composition_started && !ime_commit_pending) {
+			ime_commit_text(e->text.text);
+			break;
+		}
+		ime_unread_append(e->text.text);
+		ime_direct_commit(e->text.text);
 		break;
 	case SDL_TEXTEDITING:
 		// XXX: ignore spurious editing events
-		if (!ime_composition_started && !e->edit.text[0])
+		if ((!ime_composition_started || ime_commit_pending) && !e->edit.text[0])
 			break;
 		IME_LOG("ime_text_editing_event(...)");
 		if (!e->edit.text[0]) {
@@ -2455,12 +2534,22 @@ static void ek_get_cursor_segment(struct param_list *params)
 	unsigned x = vm_expr_param(params, 0);
 	unsigned y = vm_expr_param(params, 1);
 	uint32_t off = mem_get_sysvar32(mes_sysvar32_a6_offset);
-	if (params->nr_params >= 3) {
-		uint32_t p2 = vm_expr_param(params, 2);
-		uint32_t fd_off = offsetof(struct memory, file_data);
-		off = (p2 >= fd_off && p2 < fd_off + MEMORY_FILE_DATA_SIZE) ? (p2 - fd_off) : p2;
-	}
+	// the scripts pass System.a6_offset / System.cg_offset: already file_data-relative
+	if (params->nr_params >= 3)
+		off = vm_expr_param(params, 2);
 	_sys_get_cursor_segment(x, y, off);
+}
+
+static void yukino2_get_cursor_segment(struct param_list *params)
+{
+	if (params->nr_params >= 3) {
+		ek_get_cursor_segment(params);
+		return;
+	}
+	uint32_t off = mem_get_sysvar32(mes_sysvar32_a6_offset);
+	if (off >= offsetof(struct memory, file_data))
+		off -= offsetof(struct memory, file_data);
+	_sys_get_cursor_segment(vm_expr_param(params, 0), vm_expr_param(params, 1), off);
 }
 
 static void ek_overlay(struct param_list *params)
@@ -2519,6 +2608,292 @@ static void ek_sys24(struct param_list *params)
 		mem_set_var32(18, 1);
 	}
 	(void)params;
+}
+
+static const char ek_name_kana[] =
+	/* あいうえお　かきくけこ　さしすせそ */
+	"\x82\xa0\x82\xa2\x82\xa4\x82\xa6\x82\xa8\x81\x40\x82\xa9\x82\xab\x82\xad\x82\xaf\x82\xb1\x81\x40\x82\xb3\x82\xb5\x82\xb7\x82\xb9\x82\xbb\x81\x40"
+	/* たちつてと　なにぬねの　はひふへほ */
+	"\x82\xbd\x82\xbf\x82\xc2\x82\xc4\x82\xc6\x81\x40\x82\xc8\x82\xc9\x82\xca\x82\xcb\x82\xcc\x81\x40\x82\xcd\x82\xd0\x82\xd3\x82\xd6\x82\xd9\x81\x40"
+	/* まみむめも　や　ゆ　よ　らりるれろ */
+	"\x82\xdc\x82\xdd\x82\xde\x82\xdf\x82\xe0\x81\x40\x82\xe2\x81\x40\x82\xe4\x81\x40\x82\xe6\x81\x40\x82\xe7\x82\xe8\x82\xe9\x82\xea\x82\xeb\x81\x40"
+	/* わゐゑをん　がぎぐげご　ざじずぜぞ */
+	"\x82\xed\x82\xee\x82\xef\x82\xf0\x82\xf1\x81\x40\x82\xaa\x82\xac\x82\xae\x82\xb0\x82\xb2\x81\x40\x82\xb4\x82\xb6\x82\xb8\x82\xba\x82\xbc\x81\x40"
+	/* だぢづでど　ばびぶべぼ　ぱぴぷぺぽ */
+	"\x82\xbe\x82\xc0\x82\xc3\x82\xc5\x82\xc7\x81\x40\x82\xce\x82\xd1\x82\xd4\x82\xd7\x82\xda\x81\x40\x82\xcf\x82\xd2\x82\xd5\x82\xd8\x82\xdb\x81\x40"
+	/* ぁぃぅぇぉ　っゃゅょゎ　・ー～ */
+	"\x82\x9f\x82\xa1\x82\xa3\x82\xa5\x82\xa7\x81\x40\x82\xc1\x82\xe1\x82\xe3\x82\xe5\x82\xec\x81\x40\x81\x45\x81\x5b\x81\x60\x81\x40\x81\x40\x81\x40"
+	/* アイウエオ　カキクケコ　サシスセソ */
+	"\x83\x41\x83\x43\x83\x45\x83\x47\x83\x49\x81\x40\x83\x4a\x83\x4c\x83\x4e\x83\x50\x83\x52\x81\x40\x83\x54\x83\x56\x83\x58\x83\x5a\x83\x5c\x81\x40"
+	/* タチツテト　ナニヌネノ　ハヒフヘホ */
+	"\x83\x5e\x83\x60\x83\x63\x83\x65\x83\x67\x81\x40\x83\x69\x83\x6a\x83\x6b\x83\x6c\x83\x6d\x81\x40\x83\x6e\x83\x71\x83\x74\x83\x77\x83\x7a\x81\x40"
+	/* マミムメモ　ヤ　ユ　ヨ　ラリルレロ */
+	"\x83\x7d\x83\x7e\x83\x80\x83\x81\x83\x82\x81\x40\x83\x84\x81\x40\x83\x86\x81\x40\x83\x88\x81\x40\x83\x89\x83\x8a\x83\x8b\x83\x8c\x83\x8d\x81\x40"
+	/* ワヰヱヲン　ガギグゲゴ　ザジズゼゾ */
+	"\x83\x8f\x83\x90\x83\x91\x83\x92\x83\x93\x81\x40\x83\x4b\x83\x4d\x83\x4f\x83\x51\x83\x53\x81\x40\x83\x55\x83\x57\x83\x59\x83\x5b\x83\x5d\x81\x40"
+	/* ダヂヅデド　バビブベボ　パピプペポ */
+	"\x83\x5f\x83\x61\x83\x64\x83\x66\x83\x68\x81\x40\x83\x6f\x83\x72\x83\x75\x83\x78\x83\x7b\x81\x40\x83\x70\x83\x73\x83\x76\x83\x79\x83\x7c\x81\x40"
+	/* ァィゥェォ　ッャュョヮ　ヴヵヶ */
+	"\x83\x40\x83\x42\x83\x44\x83\x46\x83\x48\x81\x40\x83\x62\x83\x83\x83\x85\x83\x87\x83\x8e\x81\x40\x83\x94\x83\x95\x83\x96\x81\x40\x81\x40\x81\x40";
+static const char ek_name_alnum[] =
+	/* ＡＢＣＤＥＦＧＨＩＪＫＬＭＮＯＰＱＲ */
+	"\x82\x60\x82\x61\x82\x62\x82\x63\x82\x64\x82\x65\x82\x66\x82\x67\x82\x68\x82\x69\x82\x6a\x82\x6b\x82\x6c\x82\x6d\x82\x6e\x82\x6f\x82\x70\x82\x71"
+	/* ＳＴＵＶＷＸＹＺ */
+	"\x82\x72\x82\x73\x82\x74\x82\x75\x82\x76\x82\x77\x82\x78\x82\x79\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40"
+	/* ａｂｃｄｅｆｇｈｉｊｋｌｍｎｏｐｑｒ */
+	"\x82\x81\x82\x82\x82\x83\x82\x84\x82\x85\x82\x86\x82\x87\x82\x88\x82\x89\x82\x8a\x82\x8b\x82\x8c\x82\x8d\x82\x8e\x82\x8f\x82\x90\x82\x91\x82\x92"
+	/* ｓｔｕｖｗｘｙｚ */
+	"\x82\x93\x82\x94\x82\x95\x82\x96\x82\x97\x82\x98\x82\x99\x82\x9a\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40"
+	/* ０１２３４５６７８９ */
+	"\x82\x4f\x82\x50\x82\x51\x82\x52\x82\x53\x82\x54\x82\x55\x82\x56\x82\x57\x82\x58\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40"
+	/* ￥－：；（）！＃＄％＆♪ */
+	"\x81\x8f\x81\x7c\x81\x46\x81\x47\x81\x69\x81\x6a\x81\x49\x81\x94\x81\x90\x81\x93\x81\x95\x81\xf4\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40"
+	/* ☆★○●◎◇◆□■△▲▽▼ */
+	"\x81\x99\x81\x9a\x81\x9b\x81\x9c\x81\x9d\x81\x9e\x81\x9f\x81\xa0\x81\xa1\x81\xa2\x81\xa3\x81\xa4\x81\xa5\x81\x40\x81\x40\x81\x40\x81\x40\x81\x40";
+static const struct { uint8_t kana; uint16_t first; } ek_kanji_sections[] = {
+	{ 0x00, 0x889f }, /* あ 亜 */ { 0x02, 0x88c8 }, /* い 以 */ { 0x04, 0x8945 }, /* う 右 */
+	{ 0x06, 0x8960 }, /* え 荏 */ { 0x08, 0x8997 }, /* お 於 */ { 0x09, 0x89ba }, /* か 下 */
+	{ 0x0b, 0x8ae9 }, /* き 企 */ { 0x0d, 0x8be3 }, /* く 九 */ { 0x0f, 0x8c54 }, /* け 卦 */
+	{ 0x11, 0x8cc1 }, /* こ 乎 */ { 0x13, 0x8db1 }, /* さ 些 */ { 0x15, 0x8e64 }, /* し 仕 */
+	{ 0x17, 0x9079 }, /* す 笥 */ { 0x19, 0x90a2 }, /* せ 世 */ { 0x1b, 0x9158 }, /* そ 噌 */
+	{ 0x1d, 0x91bc }, /* た 他 */ { 0x1f, 0x926c }, /* ち 値 */ { 0x22, 0x92c3 }, /* つ 津 */
+	{ 0x24, 0x92e0 }, /* て 亭 */ { 0x26, 0x9365 }, /* と 兎 */ { 0x28, 0x93de }, /* な 奈 */
+	{ 0x29, 0x93f1 }, /* に 二 */ { 0x2a, 0x9447 }, /* ぬ 濡 */ { 0x2b, 0x9448 }, /* ね 禰 */
+	{ 0x2c, 0x9454 }, /* の 乃 */ { 0x2d, 0x9462 }, /* は 巴 */ { 0x30, 0x94d9 }, /* ひ 匪 */
+	{ 0x33, 0x9573 }, /* ふ 不 */ { 0x36, 0x95b8 }, /* へ 丙 */ { 0x39, 0x95db }, /* ほ 保 */
+	{ 0x3c, 0x9680 }, /* ま 摩 */ { 0x3d, 0x96a1 }, /* み 味 */ { 0x3e, 0x96b1 }, /* む 務 */
+	{ 0x3f, 0x96bb }, /* め 冥 */ { 0x40, 0x96cc }, /* も 摸 */ { 0x42, 0x96e7 }, /* や 也 */
+	{ 0x44, 0x96f9 }, /* ゆ 愉 */ { 0x46, 0x975c }, /* よ 予 */ { 0x47, 0x9785 }, /* ら 羅 */
+	{ 0x48, 0x9798 }, /* り 利 */ { 0x49, 0x97da }, /* る 瑠 */ { 0x4a, 0x97df }, /* れ 令 */
+	{ 0x4b, 0x9843 }, /* ろ 呂 */ { 0x4d, 0x9860 }, /* わ 倭 */
+};
+/* Names Elle refuses for the player (existing characters) */
+static const char * const ek_elle_reserved_names[] = {
+	"\x91\xbe\x82\xc1\x82\xbd\x92\x6a", /* 太った男 */
+	"\x95\x73\x8b\x43\x96\xa1\x82\xc8\x92\x6a", /* 不気味な男 */
+	"\x8e\xf3\x95\x74\x82\xcc\x8f\x97", /* 受付の女 */
+	"\x8a\xc5\x8c\xec\x95\x77", /* 看護婦 */
+	"\x8c\x78\x94\xf5\x88\xf5", /* 警備員 */
+	"\x83\x7a\x83\x5a", /* ホセ */
+	"\x83\x4d\x83\x7e\x83\x62\x83\x4e", /* ギミック */
+	"\x83\x84\x83\x93", /* ヤン */
+	"\x8b\xc7\x92\xb7", /* 局長 */
+	"\x83\x8d\x83\x8a\x83\x58", /* ロリス */
+	"\x83\x74\x83\x42\x83\x8a\x83\x58", /* フィリス */
+	"\x83\x72\x83\x62\x83\x4e\x83\x58", /* ビックス */
+	"\x83\x4a\x83\x8b\x83\x8d\x83\x58", /* カルロス */
+	"\x83\x8b\x83\x62\x83\x4a", /* ルッカ */
+	"\x83\x8d\x83\x75", /* ロブ */
+	"\x97\xed\x8e\x71", /* 麗子 */
+	"\x83\x8a\x83\x93\x83\x5f", /* リンダ */
+	"\x82\xc8\x82\xc2\x82\xab", /* なつき */
+	"\x83\x4a\x83\x69", /* カナ */
+	"\x83\x70\x83\x5a\x83\x8a", /* パセリ */
+	"\x83\x4e\x83\x8a\x83\x58", /* クリス */
+	"\x83\x47\x83\x8b", /* エル */
+};
+
+/*
+ * Name entry character tables (Elle UTIL[10], Koihime UTIL[1]).
+ * Table words are SJIS byte pairs read little-endian. Kanji sections start
+ * with a 0xFFxx marker (xx = SJIS offset of the reading's hiragana from あ)
+ * and every section is padded to whole 18-character rows.
+ */
+#define EK_NAME_ROW 18
+#define EK_NAME_SPACE 0x4081
+#define EK_NAME_KANJI_MAX 3400
+
+static uint16_t ek_kanji_table[EK_NAME_KANJI_MAX];
+static unsigned ek_kanji_len;
+
+static uint16_t sjis_next(uint16_t c)
+{
+	unsigned hi = c >> 8, lo = (c & 0xff) + 1;
+	if (lo == 0x7f)
+		lo = 0x80;
+	if (lo > 0xfc) {
+		lo = 0x40;
+		if (++hi == 0xa0)
+			hi = 0xe0;
+	}
+	return (hi << 8) | lo;
+}
+
+static void ek_kanji_table_init(void)
+{
+	if (ek_kanji_len)
+		return;
+	unsigned n = 0;
+	for (unsigned s = 0; s < ARRAY_SIZE(ek_kanji_sections); s++) {
+		uint16_t end = s + 1 < ARRAY_SIZE(ek_kanji_sections)
+			? ek_kanji_sections[s + 1].first : 0x9873; // after 腕 (end of JIS level 1)
+		ek_kanji_table[n++] = 0xff00 | ek_kanji_sections[s].kana;
+		unsigned count = 0;
+		for (uint16_t c = ek_kanji_sections[s].first; c != end; c = sjis_next(c), count++)
+			ek_kanji_table[n++] = (c >> 8) | ((c & 0xff) << 8);
+		for (; count % EK_NAME_ROW; count++)
+			ek_kanji_table[n++] = EK_NAME_SPACE;
+	}
+	ek_kanji_len = n;
+}
+
+static uint16_t ek_name_char(unsigned table, uint32_t i)
+{
+	const char *s;
+	size_t len;
+	switch (table) {
+	case 0: s = ek_name_kana; len = sizeof(ek_name_kana) - 1; break;
+	case 1:
+		ek_kanji_table_init();
+		return i < ek_kanji_len ? ek_kanji_table[i] : 0;
+	case 2: s = ek_name_alnum; len = sizeof(ek_name_alnum) - 1; break;
+	default: return 0;
+	}
+	if (i >= len / 2)
+		return 0;
+	return (uint8_t)s[i * 2] | ((uint8_t)s[i * 2 + 1] << 8);
+}
+
+static uint8_t *ek_mem_words(uint32_t off, uint32_t nr_words)
+{
+	if ((size_t)off >= sizeof(struct memory)
+			|| (size_t)nr_words * 2 > sizeof(struct memory) - off)
+		return NULL;
+	return memory_raw + off;
+}
+
+// Number of markers skipped before reaching `n` characters from `start`.
+static void ek_name_skip(unsigned t, uint32_t start, uint32_t n,
+		uint16_t *chars, uint16_t *markers)
+{
+	uint16_t c = 0, m = 0;
+	while (c < n) {
+		if (ek_name_char(t, start + c + m) >= 0xff00)
+			m++;
+		else
+			c++;
+	}
+	*chars = c;
+	*markers = m;
+}
+
+static void ek_name_append(struct param_list *params)
+{
+	uint32_t src = vm_expr_param(params, 2);
+	uint32_t dst = vm_expr_param(params, 3);
+	uint32_t i = vm_expr_param(params, 4);
+	uint32_t max = vm_expr_param(params, 5);
+	for (; i < max; i++, src += 2) {
+		uint8_t *d = ek_mem_words(dst + i * 2, 2);
+		uint8_t *s = ek_mem_words(src, 1);
+		if (!d || !s)
+			return;
+		if (!le_get16(d, 0))
+			le_put16(d, 2, 0);
+		uint16_t c = le_get16(s, 0);
+		if (!c)
+			return;
+		le_put16(d, 0, c);
+	}
+}
+
+static void ek_name_is_reserved(struct param_list *params)
+{
+	const char *name = mem_get_cstring(vm_expr_param(params, 2));
+	bool reserved = false;
+	for (unsigned i = 0; name && i < ARRAY_SIZE(ek_elle_reserved_names); i++) {
+		if (!strcmp(name, ek_elle_reserved_names[i]))
+			reserved = true;
+	}
+	mem_set_var16(18, reserved);
+}
+
+static void ek_util_name_table(struct param_list *params)
+{
+	unsigned op = vm_expr_param(params, 1);
+	if (op == 5) {
+		ek_name_append(params);
+		return;
+	}
+	if (op == 6) {
+		ek_name_is_reserved(params);
+		return;
+	}
+	unsigned t = vm_expr_param(params, 2);
+	uint32_t idx = vm_expr_param(params, 3);
+	uint16_t chars, markers;
+	switch (op) {
+	case 0: {
+		// copy one row of characters into a string buffer
+		uint32_t count = vm_expr_param(params, 4);
+		uint8_t *dst = ek_mem_words(vm_expr_param(params, 5), count + 1);
+		if (!ek_name_char(t, idx) || !dst) {
+			mem_set_var16(18, 0);
+			break;
+		}
+		for (uint32_t i = 0; i < count; i++)
+			le_put16(dst, i * 2, ek_name_char(t, idx + i));
+		le_put16(dst, count * 2, 0);
+		mem_set_var16(18, 1);
+		break;
+	}
+	case 1:
+		mem_set_var16(18, ek_name_char(t, idx));
+		break;
+	case 2:
+		ek_name_skip(t, idx, vm_expr_param(params, 4), &chars, &markers);
+		mem_set_var16(18, markers);
+		mem_set_var32(18, chars);
+		break;
+	case 3: {
+		// row number of the n-th section
+		uint32_t pos = 0, cells = 0, len = t == 1 ? (ek_kanji_table_init(), ek_kanji_len) : 0;
+		for (uint32_t m = 0; m <= idx && pos < len; ) {
+			if (ek_name_char(t, pos) >= 0xff00) {
+				m++;
+				pos++;
+			} else {
+				pos += EK_NAME_ROW;
+				cells += EK_NAME_ROW;
+			}
+		}
+		mem_set_var16(18, cells / EK_NAME_ROW);
+		break;
+	}
+	case 4:
+		ek_name_skip(t, 0, idx + 1, &chars, &markers);
+		mem_set_var16(18, markers);
+		break;
+	default:
+		WARNING("Util.name_table[%u] not implemented", op);
+		mem_set_var16(18, 0);
+		break;
+	}
+}
+
+static void ek_util_1(struct param_list *params)
+{
+	if (ai5_target_game == GAME_KOIHIME)
+		ek_util_name_table(params);
+}
+
+static void ek_util_5(struct param_list *params)
+{
+	// Koihime: reserved-name check on the entered name; accept every name
+	if (ai5_target_game == GAME_KOIHIME) {
+		mem_set_var16(18, 0);
+		return;
+	}
+	(void)params;
+	WARNING("Util.function[5] not implemented");
+}
+
+static void ek_util_10(struct param_list *params)
+{
+	if (ai5_target_game == GAME_ELLE)
+		ek_util_name_table(params);
+	else
+		WARNING("Util.function[10] not implemented");
 }
 
 static void ek_util_zero_v16_0(struct param_list *params)
@@ -2602,9 +2977,11 @@ struct game game_elle_koihime = {
 	},
 	.util = {
 		[0]  = util_shift_screen,
-		[1]  = util_noop,
+		[1]  = ek_util_1,
 		[2]  = util_strcpy,
+		[5]  = ek_util_5,
 		[6]  = util_noop,
+		[10] = ek_util_10,
 		[14] = ek_util_zero_v16_0,
 		[15] = ek_util_zero_v16_0,
 		[18] = ek_util_wait_ms,
@@ -3048,6 +3425,23 @@ static void yukino_util_27(struct param_list *params)
 		generic_24bit_compose24(params);
 }
 
+static void yukino2_util_50(struct param_list *params)
+{
+	if (params->nr_params < 4 || mem_get_var4(0x0fc1) != 0)
+		return;
+	unsigned layer = vm_expr_param(params, 1);
+	if (vm_expr_param(params, 3) == 255)
+		return;
+
+	// The script uses flag 0x0fc2 to choose a background copy instead of an overlay.
+	if (layer == 0 || (layer == 255
+			&& mem_get_sysvar16(mes_sysvar16_cg_x) == 0
+			&& mem_get_sysvar16(mes_sysvar16_cg_y) == 0
+			&& mem_get_sysvar16(mes_sysvar16_cg_w) == gfx_view.w
+			&& mem_get_sysvar16(mes_sysvar16_cg_h) == gfx_view.h))
+		mem_set_var4(0x0fc2, 2);
+}
+
 static void yukino2_stmt_line_mark(void)
 {
 	struct param_list params = {0};
@@ -3200,7 +3594,7 @@ struct game game_yukinojou2 = {
 		[11] = sys_wait,
 		[12] = sys_set_text_colors_direct,
 		[13] = sys_farcall,
-		[14] = ek_get_cursor_segment,
+		[14] = yukino2_get_cursor_segment,
 		[15] = sys_menu_get_no,
 		[16] = ai_shimai_get_time,
 		[17] = util_noop,
@@ -3225,7 +3619,7 @@ struct game game_yukinojou2 = {
 		[35]  = util_noop,
 		[39]  = util_noop,
 		[43]  = util_noop,
-		[50]  = util_noop,
+		[50]  = yukino2_util_50,
 		[53]  = util_noop,
 		[80]  = yukino_util_80,
 		[81]  = yukino_util_81,
