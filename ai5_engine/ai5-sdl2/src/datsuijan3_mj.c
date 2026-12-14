@@ -1061,14 +1061,21 @@ static bool mj_pause_menu(const struct mj_match *m)
 	return quit;
 }
 
+static uint32_t mj_result_color(const struct mj_match *m, uint32_t rgb)
+{
+	if (!m->d2)
+		return rgb;
+	return ((rgb >> 9) & 0x7c00) | ((rgb >> 6) & 0x03e0) | ((rgb >> 3) & 0x001f);
+}
+
 static void mj_show_hand_result(const struct mj_match *m, int winner, int loser,
 		int win_tile, bool is_tsumo, const struct mj_yaku_result *yr, const int deltas[4])
 {
 	if (!m->d2)
 		audio_se_play("janse3_29.wav", 0);
 	int w = m->d2 ? 540 : 640, h = m->d2 ? 375 : 408;
-	gfx_blend_fill(80, 96, w, h, 0, 0x0c1422, 238);
-	mj_stroke_rect(0, 80, 96, w, h, 0xe8b848, 2);
+	gfx_blend_fill(80, 96, w, h, 0, mj_result_color(m, 0x0c1422), 238);
+	mj_stroke_rect(0, 80, 96, w, h, mj_result_color(m, 0xe8b848), 2);
 
 	SDL_Surface *s0 = gfx_get_surface(0);
 	SDL_Color gold  = { 255, 225, 100, 255 };
@@ -1096,7 +1103,7 @@ static void mj_show_hand_result(const struct mj_match *m, int winner, int loser,
 		if (!is_tsumo && win_tile >= 0) {
 			tx += 8;
 			mj_blit_tile_scaled((win_tile % 9) * 24, (win_tile / 9) * 40, 24, 40, 0, tx, 148, 28, 44);
-			mj_stroke_rect(0, tx - 1, 147, 30, 46, 0xffd040, 2);
+			mj_stroke_rect(0, tx - 1, 147, 30, 46, mj_result_color(m, 0xffd040), 2);
 			tx += 34;
 		}
 		for (int k = 0; k < wp->meld_n; k++) {
