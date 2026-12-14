@@ -60,6 +60,9 @@ static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
 // arrive in one event batch must still be seen by a slow polling loop
 static bool key_press_pending[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
+// a touch moves the cursor and presses in one event; hold the press back for
+// one poll so hover-driven menus see the new cursor position first
+static bool touch_press_deferred = false;
 static bool touch_two_finger = false;
 static int wheel_delta = 0;
 static vm_timer_t controller_poll_timer = 0;
@@ -73,6 +76,7 @@ static void input_clear_state(void)
 	memset(key_down, 0, sizeof(key_down));
 	memset(key_down_timestamp, 0, sizeof(key_down_timestamp));
 	memset(key_press_pending, 0, sizeof(key_press_pending));
+	touch_press_deferred = false;
 	touch_two_finger = false;
 	wheel_delta = 0;
 }
@@ -568,6 +572,7 @@ void handle_events(void)
 			} else {
 				touch_two_finger = false;
 				input_key_event(INPUT_ACTIVATE, true);
+				touch_press_deferred = true;
 			}
 			break;
 		}
@@ -690,12 +695,18 @@ static bool analog_dpad_down(float x, float y, enum input_event_type type)
 	}
 }
 
+static bool input_analog_down(enum input_event_type type);
+
 bool input_down(enum input_event_type type)
 {
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
 	handle_events();
 	if (type == INPUT_CTRL && atomic_load(&g_ai5_skip_active))
 		return true;
+	if (type == INPUT_ACTIVATE && touch_press_deferred) {
+		touch_press_deferred = false;
+		return false;
+	}
 	if (key_down[type]) {
 		key_press_pending[type] = false;
 		return true;
@@ -706,9 +717,11 @@ bool input_down(enum input_event_type type)
 				&& SDL_GetTicks() - key_down_timestamp[type] < 500)
 			return true;
 	}
-	if (key_down_timestamp[type] != 0
-			&& SDL_GetTicks() - key_down_timestamp[type] < 30)
-		return true;
+	return input_analog_down(type);
+}
+
+static bool input_analog_down(enum input_event_type type)
+{
 	if (have_analog_dpad() && event_is_dir(type)) {
 		if (config.controller.left_stick == CONFIG_STICK_DPAD) {
 			float x = controller_get_stick_axis(SDL_CONTROLLER_AXIS_LEFTX);
@@ -734,9 +747,14 @@ bool input_down(enum input_event_type type)
 	return false;
 }
 
+// waits on the physical state only, so a new tap arriving meanwhile stays
+// pending for the next input_down()
 void _input_wait_until_up(enum input_event_type type)
 {
-	while (input_down(type)) {
+	while (true) {
+		handle_events();
+		if (!key_down[type] && !input_analog_down(type))
+			break;
 		vm_peek();
 		vm_delay(16);
 	}
