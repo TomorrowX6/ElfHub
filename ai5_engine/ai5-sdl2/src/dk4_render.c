@@ -102,10 +102,10 @@ static void raster_tri(struct cg *dst, float *zbuf, const ClipVert *p0, const Cl
             }
 
             if (ca <= alpha_cut) continue;
+            if (ca >= 128) zbuf[idx] = inv_z;
             ca -= alpha_cut;
             uint8_t *dp = dst->pixels + idx * 4u;
             if (ca == 255) {
-                zbuf[idx] = inv_z;
                 dp[0] = cr; dp[1] = cg; dp[2] = cb; dp[3] = 255;
             } else {
                 unsigned a = ca;
@@ -116,7 +116,6 @@ static void raster_tri(struct cg *dst, float *zbuf, const ClipVert *p0, const Cl
                 dp[1] = (uint8_t)((cg * a + dp[1] * background + alpha / 2u) / alpha);
                 dp[2] = (uint8_t)((cb * a + dp[2] * background + alpha / 2u) / alpha);
                 dp[3] = (uint8_t)alpha;
-                if (ca >= 128) zbuf[idx] = inv_z;
             }
         }
     }
