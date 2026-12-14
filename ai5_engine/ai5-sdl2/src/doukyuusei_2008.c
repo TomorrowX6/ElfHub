@@ -4541,6 +4541,25 @@ struct game game_doukyuusei_2008 = {
 
 static struct game cai5_variant_game;
 
+static void hanatohebi_sys_graphics(struct param_list *params)
+{
+	if (vm_expr_param(params, 0) != 13) {
+		d2008_sys_graphics(params);
+		return;
+	}
+
+	int x1 = (int)vm_expr_param(params, 1);
+	int y1 = (int)vm_expr_param(params, 2);
+	int x2 = (int)vm_expr_param(params, 3);
+	int y2 = (int)vm_expr_param(params, 4);
+	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	gfx_alpha_fill(x1, y1, x2 - x1 + 1, y2 - y1 + 1, dst, 0);
+	if (dst == 1 && d2008_meswnd.mes_visible) {
+		d2008_meswnd.mes_dirty = true;
+		d2008_meswnd.overlay_dirty = true;
+	}
+}
+
 struct game *cai5_get_game(enum ai5_game_id id)
 {
 	if (id == GAME_DOUKYUUSEI_2008)
@@ -4591,6 +4610,7 @@ struct game *cai5_get_game(enum ai5_game_id id)
 		}
 		break;
 	case GAME_HANATOHEBI:
+		cai5_variant_game.sys[11] = hanatohebi_sys_graphics;
 		cai5_variant_game.var4_size = 0x2000;
 		cai5_variant_game.mem16_size = 0x4000;
 		break;
