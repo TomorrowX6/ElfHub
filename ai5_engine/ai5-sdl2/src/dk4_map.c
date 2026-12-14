@@ -95,7 +95,19 @@ bool dk4_map_decode(struct dk4_map *map, const uint8_t *data, size_t size)
 	for (size_t i = 0; i < count; ++i) {
 		const uint8_t *record = data + DK4_MAP_HEADER_SIZE + i * DK4_MAP_OBJECT_SIZE;
 		struct dk4_map_object *object = &parsed.objects[i];
-		memcpy(object->model, record, sizeof(object->model) - 1);
+		size_t name_start = 0, name_end = 0;
+		while (name_end < 0x400 && record[name_end]) {
+			uint8_t ch = record[name_end++];
+			if (((ch >= 0x81 && ch <= 0x9f) || (ch >= 0xe0 && ch <= 0xfc))
+					&& name_end < 0x400 && record[name_end])
+				name_end++;
+			else if (ch == '/' || ch == '\\')
+				name_start = name_end;
+		}
+		size_t name_len = name_end - name_start;
+		if (name_len >= sizeof(object->model))
+			goto fail;
+		memcpy(object->model, record + name_start, name_len);
 		object->x = read_float(record, 0x400);
 		object->y = read_float(record, 0x404);
 		object->z = read_float(record, 0x408);
