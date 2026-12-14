@@ -180,6 +180,7 @@ static void mj_blit_tile_scaled(int sx, int sy, int sw, int sh,
 		return;
 	SDL_Surface *ss = gfx.surface[11].s;
 	SDL_Surface *ds = gfx.surface[dst_i].s;
+	const uint8_t key_green = game->bpp == 16 ? 248 : 255;
 	if (sx < 0 || sy < 0 || sx + sw > ss->w || sy + sh > ss->h)
 		return;
 	if (SDL_MUSTLOCK(ss)) SDL_LockSurface(ss);
@@ -195,7 +196,7 @@ static void mj_blit_tile_scaled(int sx, int sy, int sw, int sh,
 			if (tx < 0 || tx >= ds->w) continue;
 			int srx = sx + (c * sw) / dw;
 			const uint8_t *sp = srow + srx * 3;
-			if (sp[0] == 0 && sp[1] == 255 && sp[2] == 0)
+			if (sp[0] == 0 && sp[1] == key_green && sp[2] == 0)
 				continue;
 			uint8_t *dp = drow + tx * 3;
 			dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2];
@@ -656,6 +657,7 @@ static int mj_ai_pick_discard(const struct mj_player *pl, int round_wind, int se
 
 struct mj_match {
 	int building_id;
+	bool d2;
 	bool allow_kuitan;
 	bool allow_agari_yame;
 	bool is_hanchan;
@@ -729,9 +731,79 @@ struct mj_btn {
 	uint32_t color;
 };
 
+static int mj_hand_x(int i, int count)
+{
+	return 148 + i * 33 + ((i == count - 1 && count % 3 == 2) ? 10 : 0);
+}
+
+static void mj_match_cursor(const struct mj_match *m, int *x, int *y)
+{
+	unsigned ux, uy;
+	cursor_get_pos(&ux, &uy);
+	*x = m->d2 ? ux * 5 / 4 : ux;
+	*y = m->d2 ? uy * 5 / 4 : uy;
+}
+
+static void d2_mj_render(const struct mj_match *m, const struct mj_btn *btns,
+		int nr_btns, int hover_btn, const bool *riichi_ok)
+{
+	SDL_Surface *s = gfx_get_surface(0);
+	SDL_Color white = { 255, 255, 255, 255 };
+	gfx_copy(0, 0, 640, 480, 10, 0, 0, 0);
+	char info[80];
+	snprintf(info, sizeof(info), "%s%d   Tiles: %d   Points: %d",
+			mj_wind_kanji[m->round_wind & 1], m->round_num + 1,
+			m->wall_end - m->wall_pos, m->p[0].score);
+	ui_draw_text(s, 218, 212, info, white);
+	int dora = m->dora_ind;
+	gfx_copy_masked(dora % 9 * 24, dora / 9 * 40, 24, 40, 11, 310, 240, 0, 0x03e0);
+	for (int seat = 0; seat < 4; seat++) {
+		const struct mj_player *p = &m->p[seat];
+		static const int xs[] = { 224, 380, 224, 116 };
+		static const int ys[] = { 286, 116, 108, 116 };
+		int cols = seat & 1 ? 3 : 8;
+		for (int i = 0; i < p->discard_n; i++) {
+			int t = p->discards[i];
+			mj_blit_tile_scaled(t % 9 * 24, t / 9 * 40, 24, 40, 0,
+					xs[seat] + i % cols * 23, ys[seat] + i / cols * 23, 20, 22);
+		}
+		for (int k = 0; k < p->meld_n; k++) {
+			const struct mj_meld *meld = &p->melds[k];
+			for (int i = 0; i < meld->count; i++) {
+				int t = meld->tiles[i];
+				mj_blit_tile_scaled(t % 9 * 24, t / 9 * 40, 24, 40, 0,
+						xs[seat] + i * 17, (seat == 0 ? 390 : 20) + k * 18, 16, 18);
+			}
+		}
+	}
+	for (int i = 0; i < m->p[0].hand_n; i++) {
+		int tile = m->p[0].hand[i];
+		int x = mj_hand_x(i, m->p[0].hand_n) * 4 / 5;
+		int y = i == m->selected_tile ? 420 : 432;
+		gfx_copy_masked(tile % 9 * 24, tile / 9 * 40, 24, 40, 11, x, y, 0, 0x03e0);
+		if (m->riichi_selecting && riichi_ok && riichi_ok[i])
+			mj_stroke_rect(0, x, y, 24, 40, 0x03e0, 1);
+	}
+	for (int i = 0; i < nr_btns; i++) {
+		const struct mj_btn *b = &btns[i];
+		int x = b->x * 4 / 5, y = b->y * 4 / 5, w = b->w * 4 / 5, h = b->h * 4 / 5;
+		gfx_fill(x, y, w, h, 0, i == hover_btn ? 0x4230 : 0x2529);
+		ui_draw_text(s, x + (w - ui_measure_text(b->label)) / 2, y + 6, b->label, white);
+	}
+	gfx_fill(571, 452, 62, 23, 0, 0x2529);
+	ui_draw_text(s, 579, 454, "MENU", white);
+	if (m->status_msg[0] && SDL_GetTicks() < m->status_until)
+		ui_draw_text(s, (640 - ui_measure_text(m->status_msg)) / 2, 350, m->status_msg, white);
+	gfx_update();
+}
+
 static void mj_render_table(const struct mj_match *m, const struct mj_btn *btns, int nr_btns,
 		int hover_btn, const bool *riichi_ok)
 {
+	if (m->d2) {
+		d2_mj_render(m, btns, nr_btns, hover_btn, riichi_ok);
+		return;
+	}
 	/* 1. Table background from surf[10] (dai_1.gcc) */
 	gfx_copy(0, 0, MJ_W, MJ_H, 10, 0, 0, 0);
 
@@ -927,10 +999,11 @@ static void mj_set_status(struct mj_match *m, const char *msg, uint32_t ms)
 	m->status_until = SDL_GetTicks() + ms;
 }
 
-static bool mj_pause_menu(void)
+static bool mj_pause_menu(const struct mj_match *m)
 {
 	/* Returns true if player chose to quit match and go to ranking */
-	gfx_copy(0, 0, MJ_W, MJ_H, 0, 0, 0, 14);
+	int w = m->d2 ? 640 : MJ_W, h = m->d2 ? 480 : MJ_H;
+	gfx_copy(0, 0, w, h, 0, 0, 0, 14);
 	bool quit = false;
 	bool dirty = true;
 	bool prev_lmb = false, prev_rmb = false;
@@ -939,9 +1012,8 @@ static bool mj_pause_menu(void)
 
 	while (!vm_restart_requested()) {
 		vm_peek();
-		unsigned ux = 0, uy = 0;
-		cursor_get_pos(&ux, &uy);
-		int mx = (int)ux, my = (int)uy;
+		int mx, my;
+		mj_match_cursor(m, &mx, &my);
 		bool lmb = input_down(INPUT_ACTIVATE);
 		bool rmb = input_down(INPUT_CANCEL);
 		if (rmb && !prev_rmb) {
@@ -965,25 +1037,26 @@ static bool mj_pause_menu(void)
 		prev_rmb = rmb;
 
 		if (dirty) {
-			gfx_copy(0, 0, MJ_W, MJ_H, 14, 0, 0, 0);
-			gfx_blend_fill(240, 196, 320, 192, 0, 0x101828, 235);
-			mj_stroke_rect(0, 240, 196, 320, 192, 0xd0a840, 2);
-			ui_draw_text(gfx_get_surface(0), 336, 212, "MAHJONG MENU",
+			int scale = m->d2 ? 4 : 5;
+			gfx_copy(0, 0, w, h, 14, 0, 0, 0);
+			gfx_blend_fill(240 * scale / 5, 196 * scale / 5, 320 * scale / 5, 192 * scale / 5, 0, 0x101828, 235);
+			mj_stroke_rect(0, 240 * scale / 5, 196 * scale / 5, 320 * scale / 5, 192 * scale / 5, 0xd0a840, 2);
+			ui_draw_text(gfx_get_surface(0), 336 * scale / 5, 212 * scale / 5, "MAHJONG MENU",
 					(SDL_Color){ 255, 225, 120, 255 });
-			gfx_blend_fill(280, 250, 240, 46, 0, 0x204830, 240);
-			mj_stroke_rect(0, 280, 250, 240, 46, 0x90e0a0, 2);
-			ui_draw_text(gfx_get_surface(0), 342, 264, "RESUME MATCH",
+			gfx_blend_fill(280 * scale / 5, 250 * scale / 5, 240 * scale / 5, 46 * scale / 5, 0, 0x204830, 240);
+			mj_stroke_rect(0, 280 * scale / 5, 250 * scale / 5, 240 * scale / 5, 46 * scale / 5, 0x90e0a0, 2);
+			ui_draw_text(gfx_get_surface(0), 342 * scale / 5, 264 * scale / 5, "RESUME MATCH",
 					(SDL_Color){ 255, 255, 255, 255 });
-			gfx_blend_fill(280, 312, 240, 46, 0, 0x602028, 240);
-			mj_stroke_rect(0, 280, 312, 240, 46, 0xf09090, 2);
-			ui_draw_text(gfx_get_surface(0), 312, 326, "END MATCH -> RESULTS",
+			gfx_blend_fill(280 * scale / 5, 312 * scale / 5, 240 * scale / 5, 46 * scale / 5, 0, 0x602028, 240);
+			mj_stroke_rect(0, 280 * scale / 5, 312 * scale / 5, 240 * scale / 5, 46 * scale / 5, 0xf09090, 2);
+			ui_draw_text(gfx_get_surface(0), 312 * scale / 5, 326 * scale / 5, "END MATCH -> RESULTS",
 					(SDL_Color){ 255, 255, 255, 255 });
 			gfx_update();
 			dirty = false;
 		}
 		vm_delay(16);
 	}
-	gfx_copy(0, 0, MJ_W, MJ_H, 14, 0, 0, 0);
+	gfx_copy(0, 0, w, h, 14, 0, 0, 0);
 	gfx_update();
 	return quit;
 }
@@ -991,9 +1064,11 @@ static bool mj_pause_menu(void)
 static void mj_show_hand_result(const struct mj_match *m, int winner, int loser,
 		int win_tile, bool is_tsumo, const struct mj_yaku_result *yr, const int deltas[4])
 {
-	audio_se_play("janse3_29.wav", 0);
-	gfx_blend_fill(80, 96, 640, 408, 0, 0x0c1422, 238);
-	mj_stroke_rect(0, 80, 96, 640, 408, 0xe8b848, 2);
+	if (!m->d2)
+		audio_se_play("janse3_29.wav", 0);
+	int w = m->d2 ? 540 : 640, h = m->d2 ? 375 : 408;
+	gfx_blend_fill(80, 96, w, h, 0, 0x0c1422, 238);
+	mj_stroke_rect(0, 80, 96, w, h, 0xe8b848, 2);
 
 	SDL_Surface *s0 = gfx_get_surface(0);
 	SDL_Color gold  = { 255, 225, 100, 255 };
@@ -1053,7 +1128,7 @@ static void mj_show_hand_result(const struct mj_match *m, int winner, int loser,
 		ui_draw_text(s0, 140, 280 + s * 34, row,
 				deltas[s] > 0 ? green : (deltas[s] < 0 ? red : white));
 	}
-	ui_draw_text(s0, 260, 456, "Tap / Click / Enter to continue", gold);
+	ui_draw_text(s0, 260, m->d2 ? 446 : 456, "Tap / Click / Enter to continue", gold);
 	gfx_update();
 
 	_input_wait_until_up(INPUT_ACTIVATE);
@@ -1151,13 +1226,14 @@ static void mj_remove_tile_once(struct mj_player *pl, int tile)
 	}
 }
 
-static void mj_run_match(int building_id)
+static void mj_run_match(int building_id, const int *opponents, int *result_order)
 {
 	struct mj_match m = {0};
 	m.building_id = building_id;
-	m.allow_kuitan = (mem_get_var4(40) != 0);
-	m.allow_agari_yame = (mem_get_var4(41) != 0);
-	m.is_hanchan = (mem_get_var4(42) != 0);
+	m.d2 = opponents != NULL;
+	m.allow_kuitan = m.d2 || mem_get_var4(40) != 0;
+	m.allow_agari_yame = !m.d2 && mem_get_var4(41) != 0;
+	m.is_hanchan = !m.d2 && mem_get_var4(42) != 0;
 	m.round_wind = 0;
 	m.round_num = 0;
 	m.dealer = 0;
@@ -1165,7 +1241,7 @@ static void mj_run_match(int building_id)
 	m.riichi_sticks = 0;
 
 	for (int s = 0; s < 4; s++) {
-		m.p[s].char_id = (int)mem_get_var4((uint32_t)s);
+		m.p[s].char_id = m.d2 ? (s ? opponents[s - 1] : 0) : (int)mem_get_var4((uint32_t)s);
 		m.p[s].score = 25000;
 	}
 
@@ -1286,9 +1362,8 @@ static void mj_run_match(int building_id)
 
 					while (discard_idx < 0 && !did_tsumo && !match_quit && !vm_restart_requested()) {
 						vm_peek();
-						unsigned ux = 0, uy = 0;
-						cursor_get_pos(&ux, &uy);
-						int mx = (int)ux, my = (int)uy;
+						int mx, my;
+						mj_match_cursor(&m, &mx, &my);
 
 						bool left = input_down(INPUT_LEFT);
 						bool right = input_down(INPUT_RIGHT);
@@ -1321,7 +1396,7 @@ static void mj_run_match(int building_id)
 								m.riichi_selecting = false;
 								dirty = true;
 							} else {
-								if (mj_pause_menu()) { match_quit = true; break; }
+								if (mj_pause_menu(&m)) { match_quit = true; break; }
 								dirty = true;
 							}
 						}
@@ -1330,7 +1405,7 @@ static void mj_run_match(int building_id)
 							/* MENU button */
 							if (mx >= 714 && mx <= 792 && my >= 566 && my <= 594) {
 								_input_wait_until_up(INPUT_ACTIVATE);
-								if (mj_pause_menu()) { match_quit = true; break; }
+								if (mj_pause_menu(&m)) { match_quit = true; break; }
 								dirty = true;
 							} else if (nhb >= 0) {
 								int bid = btns[nhb].id;
@@ -1360,8 +1435,7 @@ static void mj_run_match(int building_id)
 								/* Hit-test player tiles */
 								int hit_i = -1;
 								for (int i = 0; i < m.p[0].hand_n; i++) {
-									int gap = (i == m.p[0].hand_n - 1 && (m.p[0].hand_n % 3 == 2)) ? 10 : 0;
-									int tx = 148 + i * 33 + gap;
+									int tx = mj_hand_x(i, m.p[0].hand_n);
 									if (mx >= tx && mx < tx + 33) { hit_i = i; break; }
 								}
 								if (hit_i >= 0) {
@@ -1373,7 +1447,8 @@ static void mj_run_match(int building_id)
 											m.riichi_sticks++;
 											m.riichi_selecting = false;
 											mj_set_status(&m, "RIICHI!", 1500);
-											audio_se_play("janse3_38.wav", 0);
+											if (!m.d2)
+												audio_se_play("janse3_38.wav", 0);
 											discard_idx = hit_i;
 										}
 									} else if (hit_i == m.selected_tile) {
@@ -1403,7 +1478,8 @@ static void mj_run_match(int building_id)
 						break;
 
 					if (did_tsumo) {
-						mj_show_cutin(0, 1, "TSUMO!");
+						if (!m.d2)
+							mj_show_cutin(0, 1, "TSUMO!");
 						int deltas[4] = {0};
 						for (int s = 1; s < 4; s++) {
 							int pay = (s == m.dealer) ? tsumo_yr.points_tsumo_oya : tsumo_yr.points_tsumo_ko;
@@ -1433,7 +1509,8 @@ static void mj_run_match(int building_id)
 				/* ===== AI OPPONENT TURN ===== */
 				if (tsumo_yr.valid) {
 					m.p[cur].expr_id = 2;
-					mj_show_cutin(cur, 1, "TSUMO!");
+					if (!m.d2)
+						mj_show_cutin(cur, 1, "TSUMO!");
 					int deltas[4] = {0};
 					for (int s = 0; s < 4; s++) {
 						if (s == cur) continue;
@@ -1471,7 +1548,8 @@ static void mj_run_match(int building_id)
 						m.p[cur].score -= 1000;
 						m.riichi_sticks++;
 						m.p[cur].expr_id = 1;
-						mj_show_cutin(cur, 0, "RIICHI!");
+						if (!m.d2)
+							mj_show_cutin(cur, 0, "RIICHI!");
 					}
 				}
 				mj_render_table(&m, NULL, 0, -1, NULL);
@@ -1501,7 +1579,8 @@ static void mj_run_match(int building_id)
 			m.last_discard_seat = cur;
 			m.last_discard_tile = tile;
 			m.selected_tile = -1;
-			audio_se_play("janse3_25.wav", 0);
+			if (!m.d2)
+				audio_se_play("janse3_25.wav", 0);
 
 			/* Check Ron / Pon / Chi from other seats! */
 			bool claimed = false;
@@ -1527,9 +1606,8 @@ static void mj_run_match(int building_id)
 					_input_wait_until_up(INPUT_ACTIVATE);
 					while (!vm_restart_requested()) {
 						vm_peek();
-						unsigned ux = 0, uy = 0;
-						cursor_get_pos(&ux, &uy);
-						int mx = (int)ux, my = (int)uy;
+						int mx, my;
+						mj_match_cursor(&m, &mx, &my);
 						int nh = -1;
 						for (int k = 0; k < 2; k++) {
 							if (mx >= rbtns[k].x && mx <= rbtns[k].x + rbtns[k].w
@@ -1557,8 +1635,10 @@ static void mj_run_match(int building_id)
 					}
 				}
 				if (do_ron) {
-					if (s > 0) mj_show_cutin(s, 1, "RON!");
-					else if (cur > 0) mj_show_cutin(cur, 2, "RON!");
+					if (!m.d2) {
+						if (s > 0) mj_show_cutin(s, 1, "RON!");
+						else if (cur > 0) mj_show_cutin(cur, 2, "RON!");
+					}
 					int deltas[4] = {0};
 					int pay = ryr.points_ron + m.honba * 300;
 					deltas[cur] -= pay;
@@ -1599,9 +1679,8 @@ static void mj_run_match(int building_id)
 					_input_wait_until_up(INPUT_ACTIVATE);
 					while (!vm_restart_requested()) {
 						vm_peek();
-						unsigned ux = 0, uy = 0;
-						cursor_get_pos(&ux, &uy);
-						int mx = (int)ux, my = (int)uy;
+						int mx, my;
+						mj_match_cursor(&m, &mx, &my);
 						int nh = -1;
 						for (int k = 0; k < nb; k++) {
 							if (mx >= cbtns[k].x && mx <= cbtns[k].x + cbtns[k].w
@@ -1685,6 +1764,10 @@ static void mj_run_match(int building_id)
 		}
 	}
 	m.p[order[0]].score += m.riichi_sticks * 1000;
+	if (result_order) {
+		memcpy(result_order, order, sizeof(order));
+		return;
+	}
 	for (int r = 0; r < 4; r++) {
 		int s = order[r];
 		mj_last_rank_seats[r] = s;
@@ -1693,6 +1776,11 @@ static void mj_run_match(int building_id)
 		mem_set_var4((uint32_t)(12 + r), (uint8_t)m.p[s].char_id);
 		mem_set_var4((uint32_t)(84 + r), (uint8_t)s);
 	}
+}
+
+void d2_mj_run(const int opponents[3], int order[4])
+{
+	mj_run_match(0, opponents, order);
 }
 
 /* ======================== UTIL[1000] Dispatcher ======================== */
@@ -1757,7 +1845,7 @@ void dj3_util_mahjong(struct param_list *params)
 	}
 	case 1: { /* Run full 4-player Mahjong match */
 		int building_id = params->nr_params > 2 ? (int)vm_expr_param(params, 2) : (int)mem_get_var4(4);
-		mj_run_match(building_id);
+		mj_run_match(building_id, NULL, NULL);
 		break;
 	}
 	default:

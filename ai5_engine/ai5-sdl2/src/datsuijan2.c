@@ -30,6 +30,7 @@
 #include "audio.h"
 #include "backlog.h"
 #include "cursor.h"
+#include "datsuijan3.h"
 #include "game.h"
 #include "gfx.h"
 #include "gfx_private.h"
@@ -1183,6 +1184,176 @@ static void d2_util_town_map(struct param_list *params)
 	archive_data_release(player);
 }
 
+enum {
+	D2_MJ_FIRST_OPPONENT = 60,
+	D2_MJ_NO_OPPONENT = 255,
+	D2_MJ_START = 1,
+	D2_MJ_LEAVE = 2,
+};
+
+static int d2_mj_candidate_count(unsigned venue)
+{
+	return venue == 7 ? 3 : 6;
+}
+
+static void d2_mj_default_opponents(unsigned venue, int opponents[3])
+{
+	for (int i = 0; i < 3; i++) {
+		opponents[i] = mem_get_var4(D2_MJ_FIRST_OPPONENT + i);
+		if (opponents[i] == D2_MJ_NO_OPPONENT)
+			opponents[i] = (venue - 1) * 6 + i + 1;
+	}
+}
+
+static void d2_mj_draw_choice_cg(struct cg *cg, int x, int y)
+{
+	if (!cg)
+		return;
+	gfx_draw_cg_at(12, cg, 0, 960);
+	gfx_copy_masked(0, 960, cg->metrics.w, cg->metrics.h, 12, x, y, 0, D2_MASK_COLOR);
+}
+
+static void d2_mj_select(unsigned venue, unsigned result_var)
+{
+	struct archive_data *frames = asset_data_load("MJN__CHOICE.FSP");
+	if (!frames)
+		VM_ERROR("datsuijan2 UTIL[130](1): missing selection frames");
+	int opponents[3];
+	d2_mj_default_opponents(venue, opponents);
+	struct cg *faces[6] = {0}, *names[6] = {0};
+	int count = d2_mj_candidate_count(venue);
+	for (int i = 0; i < count; i++) {
+		int id = (venue - 1) * 6 + i + 1;
+		char path[24];
+		snprintf(path, sizeof(path), "FACE%02d.GPR", id);
+		faces[i] = asset_cg_load(path);
+		snprintf(path, sizeof(path), "NAME%02d.GPR", id);
+		names[i] = asset_cg_load(path);
+	}
+
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+	vm_flag_off(FLAG_ANIM_ENABLE);
+	cursor_show();
+	_input_wait_until_up(INPUT_ACTIVATE);
+	unsigned result = D2_MJ_LEAVE;
+	int next_seat = 0;
+	while (!vm_restart_requested()) {
+		gfx_copy(0, 0, 640, 480, 4, 0, 0, 0);
+		d2_map_sprite(frames, 19, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 19 + venue, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 27, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 30, 12, 0, 0, 0, false);
+		d2_map_sprite(frames, 41, 12, 0, 0, 0, false);
+		for (int seat = 0; seat < 3; seat++) {
+			int i = opponents[seat] - ((int)venue - 1) * 6 - 1;
+			if (i >= 0 && i < count) {
+				d2_mj_draw_choice_cg(faces[i], 88 + seat * 216, 120);
+				d2_mj_draw_choice_cg(names[i], 64 + seat * 216, 166);
+			}
+			d2_map_sprite(frames, 10 + 3 * seat, 12, 0, 0, 0, false);
+		}
+		for (int i = 0; i < count; i++) {
+			d2_mj_draw_choice_cg(faces[i], 36 + i * 104, 386);
+			d2_mj_draw_choice_cg(names[i], 16 + i * 104, 448);
+		}
+		vm_peek();
+		if (input_down(INPUT_CANCEL)) {
+			_input_wait_until_up(INPUT_CANCEL);
+			break;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			unsigned x, y;
+			cursor_get_pos(&x, &y);
+			_input_wait_until_up(INPUT_ACTIVATE);
+			if (y >= 12 && y < 40) {
+				if (x >= 200 && x < 312) {
+					result = D2_MJ_START;
+					break;
+				}
+				if (x >= 328 && x < 440)
+					break;
+			}
+			if (y >= 348 && y < 472 && x >= 8 && (x - 8) / 104 < (unsigned)count) {
+				int id = (venue - 1) * 6 + (x - 8) / 104 + 1;
+				int seat;
+				for (seat = 0; seat < 3 && opponents[seat] != id; seat++);
+				if (seat == 3) {
+					opponents[next_seat] = id;
+					next_seat = (next_seat + 1) % 3;
+				}
+			}
+		}
+		vm_delay(16);
+	}
+	if (result == D2_MJ_START) {
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, opponents[i]);
+	}
+	if (result_var < D2_VAR4_SIZE)
+		mem_set_var4(result_var, result);
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+	for (int i = 0; i < count; i++) {
+		cg_free(faces[i]);
+		cg_free(names[i]);
+	}
+	archive_data_release(frames);
+}
+
+static void d2_util_mahjong(struct param_list *params)
+{
+	unsigned sub = params->nr_params > 1 ? vm_expr_param(params, 1) : UINT32_MAX;
+	unsigned venue = params->nr_params > 2 ? vm_expr_param(params, 2) : 0;
+	if ((sub == 0 || sub == 1 || sub == 2 || sub == 50 || sub == 100 || sub == 101)
+			&& (venue < 1 || venue > (sub == 1 || sub == 100 ? 7 : 8))) {
+		WARNING("datsuijan2 UTIL[130](%u): invalid venue %u", sub, venue);
+		return;
+	}
+	switch (sub) {
+	case 50:
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, D2_MJ_NO_OPPONENT);
+		break;
+	case 0: {
+		int opponents[3];
+		d2_mj_default_opponents(venue, opponents);
+		for (int i = 0; i < 3; i++)
+			mem_set_var4(D2_MJ_FIRST_OPPONENT + i, opponents[i]);
+		break;
+	}
+	case 100:
+		gfx_copy(0, 0, 640, 480, 4, 0, 0, 0);
+		break;
+	case 1:
+		if (params->nr_params >= 5)
+			d2_mj_select(venue, vm_expr_param(params, 4));
+		break;
+	case 101:
+		gfx_copy(0, 0, 640, 480, 10, 0, 0, 0);
+		break;
+	case 2: {
+		if (params->nr_params < 6)
+			break;
+		int opponents[3], order[4];
+		for (int i = 0; i < 3; i++)
+			opponents[i] = vm_expr_param(params, 3 + i);
+		uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+		vm_flag_off(FLAG_ANIM_ENABLE);
+		cursor_show();
+		d2_mj_run(opponents, order);
+		mem_set_sysvar16(mes_sysvar16_flags, flags);
+		if (vm_restart_requested())
+			break;
+		for (int i = 0; i < 4; i++)
+			mem_set_var4(63 + i, order[i] ? opponents[order[i] - 1] : 0);
+		mem_set_var4(11, 1);
+		break;
+	}
+	default:
+		WARNING("datsuijan2 UTIL[130](%u) not implemented", sub);
+		break;
+	}
+}
+
 static void d2_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -1214,14 +1385,15 @@ static void d2_stmt_util(void)
 	case 129:
 		d2_util_town_map(&params);
 		break;
-	case 128: /* Cai5Accessories */
-	case 130: /* CMahjonggCore (native 4-player strip mahjong) */
-	{
-		static bool warned[3];
-		if (!warned[no - 128]) {
+	case 130:
+		d2_util_mahjong(&params);
+		break;
+	case 128: { /* Cai5Accessories */
+		static bool warned;
+		if (!warned) {
 			WARNING("datsuijan2 native subsystem UTIL[%u](sub=%u) stubbed",
 					no, params.nr_params > 1 ? vm_expr_param(&params, 1) : 0);
-			warned[no - 128] = true;
+			warned = true;
 		}
 		// scripts poll these in tight loops; yield so the window stays responsive
 		vm_peek();
