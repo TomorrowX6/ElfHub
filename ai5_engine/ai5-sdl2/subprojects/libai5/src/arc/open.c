@@ -1217,7 +1217,10 @@ static bool data_decompress(struct archive_data *file)
 				WARNING("Unknown AWD file type: %u", file->meta.type);
 			return true;
 		}
-	} else if (file->archive->flags & ARCHIVE_RAW) {
+	} else if ((file->archive->flags & ARCHIVE_RAW)
+			|| (ai5_target_game == GAME_KAKYUUSEI2 && file_extension(file->name)
+				&& (!strcasecmp(file_extension(file->name), "mpx")
+					|| !strcasecmp(file_extension(file->name), "chr")))) {
 		return true;
 	} else if (game_is_aiwin()) {
 		// LZSS compressed (bitwise): decompress
