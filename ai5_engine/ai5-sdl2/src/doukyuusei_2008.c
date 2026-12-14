@@ -5474,7 +5474,7 @@ static uint16_t dk4_run_scene(void)
 			float yaw = dk4_scene.yaw * (float)(M_PI / 180.0);
 			float x = dk4_scene.x + sinf(yaw) * (0.12f * move);
 			float z = dk4_scene.z + cosf(yaw) * (0.12f * move);
-			if (dk4_map_can_walk(&dk4_scene.map, x, z)) {
+			if (dk4_map_can_walk(&dk4_scene.map, dk4_scene.x, dk4_scene.z, x, z)) {
 				dk4_scene.x = x;
 				dk4_scene.z = z;
 				redraw = true;

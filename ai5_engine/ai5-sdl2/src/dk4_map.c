@@ -44,11 +44,27 @@ uint16_t dk4_map_pick(const struct dk4_map *map, float x, float z)
 	return id == UINT8_MAX ? UINT16_MAX : id;
 }
 
-bool dk4_map_can_walk(const struct dk4_map *map, float x, float z)
+bool dk4_map_can_walk(const struct dk4_map *map, float x0, float z0, float x1, float z1)
 {
-	size_t col, row;
-	return grid_cell(map, x, z, &col, &row)
-		&& map->collision[row * map->width + col] == 0;
+	size_t col, row, end_col, end_row;
+	if (!grid_cell(map, x0, z0, &col, &row)
+			|| !grid_cell(map, x1, z1, &end_col, &end_row))
+		return false;
+
+	double gx = (double)x0 * DK4_GRID_SCALE, gz = (double)z0 * DK4_GRID_SCALE;
+	double dx = ((double)x1 - x0) * DK4_GRID_SCALE;
+	double dz = ((double)z1 - z0) * DK4_GRID_SCALE;
+	while (col != end_col || row != end_row) {
+		double tx = col == end_col ? INFINITY : (col + (dx > 0) - gx) / dx;
+		double tz = row == end_row ? INFINITY : (row + (dz > 0) - gz) / dz;
+		if (tx <= tz)
+			col = dx > 0 ? col + 1 : col - 1;
+		if (tz <= tx)
+			row = dz > 0 ? row + 1 : row - 1;
+		if (map->collision[row * map->width + col] != 0)
+			return false;
+	}
+	return map->collision[end_row * map->width + end_col] == 0;
 }
 
 static size_t region_bound(float value, size_t limit)

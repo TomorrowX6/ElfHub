@@ -33,7 +33,7 @@ struct dk4_map {
 
 bool dk4_map_decode(struct dk4_map *map, const uint8_t *data, size_t size);
 uint16_t dk4_map_pick(const struct dk4_map *map, float x, float z);
-bool dk4_map_can_walk(const struct dk4_map *map, float x, float z);
+bool dk4_map_can_walk(const struct dk4_map *map, float x0, float z0, float x1, float z1);
 void dk4_map_free(struct dk4_map *map);
 
 #endif
