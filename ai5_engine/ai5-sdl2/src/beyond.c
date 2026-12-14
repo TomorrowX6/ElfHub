@@ -78,6 +78,8 @@ static void beyond_mem_restore(void)
 	mem_set_sysvar16(mes_sysvar16_flags, flags | 4);
 	mem_set_sysvar16(0, HEAP_OFF);
 	mem_set_sysvar32(10, 0);
+	if (game->sys[17] == allstars_sys_map)
+		mem_set_sysvar32(mes_sysvar32_map_data, offsetof(struct memory, map_data));
 	beyond_have_prepared_voice = false;
 }
 
@@ -559,9 +561,13 @@ static void beyond_graphics(struct param_list *params)
 	}
 }
 
+static void beyond_util_refresh(struct param_list *params);
+
 void allstars_init(void)
 {
 	map_version = MAP_VERSION_NEW;
+	game->util[1] = beyond_util_refresh;
+	game->util[2] = beyond_util_refresh;
 }
 
 void allstars_sys_map(struct param_list *params)
