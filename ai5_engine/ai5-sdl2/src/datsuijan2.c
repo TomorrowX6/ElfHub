@@ -1048,6 +1048,26 @@ static unsigned d2_map_destination(unsigned area)
 	return 0;
 }
 
+static bool d2_map_active;
+static bool d2_map_pointer_activate;
+
+static bool d2_handle_event(SDL_Event *event)
+{
+	if (!d2_map_active)
+		return false;
+	if ((event->type == SDL_MOUSEBUTTONDOWN && event->button.button == SDL_BUTTON_LEFT
+				&& (event->button.windowID == 0 || event->button.windowID == gfx.window_id))
+			|| event->type == SDL_FINGERDOWN)
+		d2_map_pointer_activate = true;
+	else if ((event->type == SDL_KEYDOWN
+				&& (event->key.windowID == 0 || event->key.windowID == gfx.window_id)
+				&& (event->key.keysym.sym == SDLK_RETURN || event->key.keysym.sym == SDLK_KP_ENTER))
+			|| (event->type == SDL_CONTROLLERBUTTONDOWN
+				&& event->cbutton.button == SDL_CONTROLLER_BUTTON_A))
+		d2_map_pointer_activate = false;
+	return false;
+}
+
 static void d2_map_find_walkable(const uint8_t *walk, int *x, int *y)
 {
 	int best = D2_MAP_W * D2_MAP_W + D2_MAP_H * D2_MAP_H;
@@ -1109,21 +1129,25 @@ static void d2_util_town_map(struct param_list *params)
 	vm_flag_off(FLAG_ANIM_ENABLE);
 	cursor_show();
 	_input_wait_until_up(INPUT_ACTIVATE);
+	d2_map_pointer_activate = false;
+	d2_map_active = true;
 	while (!vm_restart_requested()) {
 		unsigned frame = (facing == 1 ? 6 : facing == 2 ? 12 : facing == 8 ? 18 : 0);
 		gfx_copy(0, 0, D2_MAP_W, D2_MAP_H, D2_MAP_BASE, 0, 0, 0);
 		d2_map_sprite(player, frame + step % 3, D2_MAP_PLAYER, 0, x - 12, y - 43, true);
 		vm_peek();
 		if (input_down(INPUT_ACTIVATE)) {
-			unsigned mx, my;
-			cursor_get_pos(&mx, &my);
-			if (mx < D2_MAP_W && my < D2_MAP_H)
-				destination = d2_map_destination(hotspots[my * D2_MAP_W + mx]);
-			if (!destination) {
+			if (d2_map_pointer_activate) {
+				unsigned mx, my;
+				cursor_get_pos(&mx, &my);
+				if (mx < D2_MAP_W && my < D2_MAP_H)
+					destination = d2_map_destination(hotspots[my * D2_MAP_W + mx]);
+			} else {
 				unsigned area = walk[y * D2_MAP_W + x];
 				destination = d2_map_destination(area == 12 ? 27 : area);
 			}
 			_input_wait_until_up(INPUT_ACTIVATE);
+			d2_map_pointer_activate = false;
 			if (destination)
 				break;
 		}
@@ -1147,6 +1171,7 @@ static void d2_util_town_map(struct param_list *params)
 		}
 		vm_delay(16);
 	}
+	d2_map_active = false;
 	mem_set_var16(25, destination);
 	mem_set_sysvar16(mes_sysvar16_flags, flags);
 	cg_free(base);
@@ -1346,6 +1371,7 @@ struct game game_datsuijan2 = {
 	.init = d2_init,
 	.fini = d2_fini,
 	.update = d2_update,
+	.handle_event = d2_handle_event,
 	.vm = VM_AI5,
 	.expr_op = { DEFAULT_EXPR_OP },
 	.stmt_op = {
