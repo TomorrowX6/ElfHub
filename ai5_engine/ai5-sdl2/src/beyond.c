@@ -29,6 +29,7 @@
 #include "gfx.h"
 #include "gfx_private.h"
 #include "input.h"
+#include "map.h"
 #include "memory.h"
 #include "savedata.h"
 #include "sys.h"
@@ -555,6 +556,41 @@ static void beyond_graphics(struct param_list *params)
 	case 11: beyond_graphics_crossfade(params); break;
 	default: WARNING("System.Graphics.function[%u] not implemented",
 				 vm_expr_param(params, 0));
+	}
+}
+
+void allstars_init(void)
+{
+	map_version = MAP_VERSION_NEW;
+}
+
+void allstars_sys_map(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0: map_load_tilemap(); break;
+	case 1: map_spawn_sprite(vm_expr_param(params, 1), vm_expr_param(params, 2),
+				vm_expr_param(params, 3)); break;
+	case 2: map_load_tiles(); break;
+	case 4: map_load_sprite_scripts(); break;
+	case 5: map_set_sprite_script(vm_expr_param(params, 1), vm_expr_param(params, 2)); break;
+	case 6: map_place_sprites(); break;
+	case 7: map_set_sprite_state(vm_expr_param(params, 1), vm_expr_param(params, 2)); break;
+	case 8: map_exec_sprites_and_redraw(); break;
+	case 9: map_exec_sprites(); break;
+	case 10:
+	case 11: map_draw_tiles(); break;
+	case 12: map_set_location_mode(vm_expr_param(params, 1)); break;
+	case 13: map_get_location(); break;
+	case 14: map_move_sprite(vm_expr_param(params, 1), vm_expr_param(params, 2)); break;
+	case 15: map_path_sprite(vm_expr_param(params, 1), vm_expr_param(params, 2),
+				 vm_expr_param(params, 3)); break;
+	case 16: map_stop_pathing(); break;
+	case 20: map_rewind_sprite_pos(vm_expr_param(params, 1), vm_expr_param(params, 2)); break;
+	case 24: map_load_palette(vm_string_param(params, 1), vm_expr_param(params, 2)); break;
+	case 25: map_load_bitmap(vm_string_param(params, 1), vm_expr_param(params, 2),
+				 vm_expr_param(params, 3), vm_expr_param(params, 4)); break;
+	default: WARNING("System.Map.function[%u] not implemented",
+				 vm_expr_param(params, 0)); break;
 	}
 }
 

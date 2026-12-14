@@ -1105,6 +1105,8 @@ static void select_generic_profile_from_media(const char *name, bool prefer_alls
 		NOTICE("Booting \"%s\" with 16-bit AI5WIN (beyond/allstars) fallback profile", name);
 		ai5_set_game("allstars");
 		game = use_generic_profile(&game_beyond);
+		game->init = allstars_init;
+		game->sys[17] = allstars_sys_map;
 	} else {
 		NOTICE("Booting \"%s\" with 16-bit AI5WIN (isaku) fallback profile", name);
 		ai5_set_game("isaku");
@@ -1239,6 +1241,8 @@ static bool set_game(const char *name)
 		ai5_set_game("allstars");
 		game = use_generic_profile(&game_beyond);
 		game->id = GAME_ALLSTARS;
+		game->init = allstars_init;
+		game->sys[17] = allstars_sys_map;
 		return true;
 	}
 	if (!strcasecmp(name, "kakyuusei2") || !strcasecmp(name, "kakyusei2")) {
