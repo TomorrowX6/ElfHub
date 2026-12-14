@@ -243,6 +243,8 @@ static char dj3_staged_voice[2][64];
 static bool dj3_voice_pending[2];
 static uint32_t cai5_name_buf_off = 0;
 static SDL_Rect senkitan_message_rect;
+static const SDL_Rect senkitan_choice_rect = { 0, 312, 640, 164 };
+enum { SENKITAN_CHOICE_OVERLAY = 2 };
 static SDL_Rect kakyuusei2_message_rect;
 
 /* Forward declarations */
@@ -733,6 +735,13 @@ static void d2008_stmt_menuexec(void)
 		d2008_active_menu.count = 0;
 	}
 	mem_set_sysvar16(mes_sysvar16_nr_menu_entries, (uint16_t)d2008_active_menu.count);
+	if (game->id == GAME_RAIMUIRO_SENKITAN) {
+		uint8_t *table = memory_raw + D2008_MAPDATA_RAW_OFF;
+		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
+			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
+			le_put32(table, i * 4, (uint32_t)(item->code - memory_raw) + item->ptr);
+		}
+	}
 
 	// Clear MENU_RETURN before calling init proc 8
 	mem_set_sysvar16(mes_sysvar16_flags,
@@ -2287,6 +2296,16 @@ static void d2008_sys_farcall(struct param_list *params)
 	struct vm_pointer saved_ip = vm.ip;
 	vm.ip.code = memory_raw + addr;
 	vm.ip.ptr = 0;
+	if (game->id == GAME_RAIMUIRO_SENKITAN) {
+		for (unsigned i = 0; i < d2008_active_menu.count; i++) {
+			const struct d2008_menu_item *item = &d2008_active_menu.items[i];
+			if (addr == (uint32_t)(item->code - memory_raw) + item->ptr) {
+				vm.ip.code = item->code;
+				vm.ip.ptr = item->ptr;
+				break;
+			}
+		}
+	}
 	game->vm.exec();
 	vm.ip = saved_ip;
 }
@@ -2321,10 +2340,10 @@ static void d2008_sys_get_cursor_seg(struct param_list *params)
 static void d2008_sys_menu_get_no(struct param_list *params)
 {
 	uint32_t idx = vm_expr_param(params, 0);
-	if (idx < d2008_active_menu.count)
-		mem_set_var16(18, (uint16_t)d2008_active_menu.items[idx].param0);
-	else
-		mem_set_var16(18, 0xffff);
+	uint16_t no = idx < d2008_active_menu.count ?
+		(uint16_t)d2008_active_menu.items[idx].param0 : 0xffff;
+	mem_set_sysvar16(mes_sysvar16_menu_no, no);
+	mem_set_var16(18, no);
 }
 
 static bool d2008_input_state(uint32_t idx)
@@ -2576,11 +2595,47 @@ static void cai5_sys_display_number(struct param_list *params)
 	d2008_draw_text_common(_sys_number_to_string(val, digits, false));
 }
 
+static void senkitan_refresh_choice(SDL_Rect rect)
+{
+	if (!SDL_IntersectRect(&senkitan_choice_rect, &rect, &rect))
+		return;
+	SDL_Surface *overlay = gfx_get_overlay(SENKITAN_CHOICE_OVERLAY);
+	gfx_alpha_blit_to_rgba32(rect.x, rect.y, rect.w, rect.h, 7, rect.x, rect.y,
+			overlay, true);
+	SDL_Rect rows = { 68, 362, 504, 3 * 28 };
+	if (SDL_IntersectRect(&rows, &rect, &rows)) {
+		gfx_alpha_blit_to_rgba32(rows.x, rows.y - 362 + 84, rows.w, rows.h,
+				7, rows.x, rows.y, overlay, false);
+		gfx_alpha_blit_to_rgba32(rows.x, rows.y - 362, rows.w, rows.h,
+				7, rows.x, rows.y, overlay, false);
+	}
+	gfx_screen_dirty();
+}
+
 static void cai5_sys_msgbox(struct param_list *params)
 {
 	/* Shared Cai5* SYS[21]: overlay / message-window rect setup & show/hide */
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_sys_msgbox(params);
+		return;
+	}
+	if (game->id == GAME_RAIMUIRO_SENKITAN && params->nr_params >= 2
+			&& vm_expr_param(params, 1) == 1) {
+		switch (vm_expr_param(params, 0)) {
+		case 1:
+			gfx_overlay_enable(SENKITAN_CHOICE_OVERLAY);
+			break;
+		case 2:
+			gfx_overlay_disable(SENKITAN_CHOICE_OVERLAY);
+			break;
+		case 3:
+			if (params->nr_params >= 6)
+				senkitan_refresh_choice((SDL_Rect){
+					vm_expr_param(params, 2), vm_expr_param(params, 3),
+					vm_expr_param(params, 4), vm_expr_param(params, 5)
+				});
+			break;
+		}
 		return;
 	}
 	if (game->id == GAME_KAKYUUSEI2 && params->nr_params >= 2
@@ -4394,6 +4449,15 @@ static void cai5_stmt_util(void)
 	if (params.nr_params == 0)
 		return;
 	uint32_t no = vm_expr_param(&params, 0);
+	if (game->id == GAME_RAIMUIRO_SENKITAN && no == 14 && params.nr_params >= 2) {
+		if (vm_expr_param(&params, 1) == 0) {
+			senkitan_refresh_choice(senkitan_choice_rect);
+			gfx_overlay_enable(SENKITAN_CHOICE_OVERLAY);
+		} else {
+			gfx_overlay_disable(SENKITAN_CHOICE_OVERLAY);
+		}
+		return;
+	}
 	if (game->id == GAME_KAKYUUSEI2) {
 		switch (no) {
 		case 502:
