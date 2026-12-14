@@ -4950,6 +4950,127 @@ static void hanatohebi_show_message_window(void)
 	gfx_overlay_enable(HANATOHEBI_MESSAGE_OVERLAY);
 }
 
+/*
+ * Dragon Knight 4 UTIL[31]: native title menu (AI5WIN.exe 0x42cda0 / 0x4cacd0 / 0x4cb8d0).
+ * Buttons are 320x36 cells in TITLE_p.mmo, four states stacked vertically
+ * (normal, hover, selected, disabled). Items gated by a var4 clear flag are disabled
+ * until it is set. Returns the 1-based item in var16[18]; cancel returns 0 in submenus.
+ */
+struct dk4_title_item { int16_t sx, sy, flag; };
+static const struct { unsigned n; struct dk4_title_item item[5]; } dk4_title_menus[3] = {
+	{ 5, { { 0, 928, -1 }, { 320, 928, 2100 }, { 640, 928, 4005 }, { 0, 1072, 1463 }, { 320, 1072, -1 } } },
+	{ 5, { { 640, 1072, 1463 }, { 0, 1216, 1100 }, { 320, 1216, 2101 }, { 640, 1216, 1514 }, { 0, 1360, -1 } } },
+	{ 4, { { 320, 1360, -1 }, { 640, 1360, -1 }, { 0, 1504, -1 }, { 320, 1504, -1 } } },
+};
+#define DK4_TITLE_X 240
+#define DK4_TITLE_Y 360
+#define DK4_TITLE_W 320
+#define DK4_TITLE_H 36
+#define DK4_TITLE_STEP 44
+
+static bool dk4_title_item_enabled(const struct dk4_title_item *it)
+{
+	return it->flag < 0 || mem_get_var4(it->flag) == 1;
+}
+
+static unsigned dk4_title_menu(unsigned mode)
+{
+	if (mode >= ARRAY_SIZE(dk4_title_menus))
+		return 0;
+	unsigned n = dk4_title_menus[mode].n;
+	const struct dk4_title_item *items = dk4_title_menus[mode].item;
+	struct cg *cg = asset_cg_load("TITLE_p.mmo");
+	if (!cg || !cg->pixels || cg->palette) {
+		WARNING("dragon_knight4: TITLE_p.mmo unavailable for title menu");
+		if (cg)
+			cg_free(cg);
+		return 1;
+	}
+	SDL_Surface *parts = SDL_CreateRGBSurfaceWithFormatFrom(cg->pixels, cg->metrics.w,
+			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
+	SDL_Surface *dst = gfx_get_surface(0);
+	SDL_Rect area = { DK4_TITLE_X, DK4_TITLE_Y, DK4_TITLE_W,
+		(int)(n - 1) * DK4_TITLE_STEP + DK4_TITLE_H };
+	SDL_Surface *bg = SDL_CreateRGBSurfaceWithFormat(0, area.w, area.h, 32,
+			dst->format->format);
+	SDL_SetSurfaceBlendMode(dst, SDL_BLENDMODE_NONE);
+	SDL_BlitSurface(dst, &area, bg, NULL);
+	SDL_SetSurfaceBlendMode(bg, SDL_BLENDMODE_NONE);
+	SDL_SetSurfaceBlendMode(parts, SDL_BLENDMODE_BLEND);
+
+	_input_wait_until_up(INPUT_ACTIVATE);
+	_input_wait_until_up(INPUT_CANCEL);
+
+	int sel = -1, drawn = -2;
+	unsigned prev_mx = ~0u, prev_my = ~0u;
+	bool prev_up = false, prev_down = false;
+	unsigned result = 0;
+	while (!vm_restart_requested()) {
+		vm_peek();
+		unsigned mx, my;
+		cursor_get_pos(&mx, &my);
+		int hit = -1;
+		if ((int)mx >= area.x && (int)mx < area.x + area.w && (int)my >= area.y) {
+			unsigned i = ((int)my - area.y) / DK4_TITLE_STEP;
+			if (i < n && ((int)my - area.y) % DK4_TITLE_STEP < DK4_TITLE_H
+					&& dk4_title_item_enabled(&items[i]))
+				hit = i;
+		}
+		if (mx != prev_mx || my != prev_my) {
+			if (hit >= 0)
+				sel = hit;
+			prev_mx = mx;
+			prev_my = my;
+		}
+		bool up = input_down(INPUT_UP), down = input_down(INPUT_DOWN);
+		if ((up && !prev_up) || (down && !prev_down)) {
+			int step = up ? -1 : 1;
+			int i = sel < 0 ? (up ? (int)n : -1) : sel;
+			for (unsigned k = 0; k < n; k++) {
+				i = (i + step + (int)n) % (int)n;
+				if (dk4_title_item_enabled(&items[i]))
+					break;
+			}
+			sel = i;
+		}
+		prev_up = up;
+		prev_down = down;
+
+		if (sel != drawn) {
+			SDL_BlitSurface(bg, NULL, dst, &area);
+			for (unsigned i = 0; i < n; i++) {
+				unsigned state = !dk4_title_item_enabled(&items[i]) ? 3 : ((int)i == sel ? 2 : 0);
+				SDL_Rect src = { items[i].sx, items[i].sy + state * DK4_TITLE_H,
+					DK4_TITLE_W, DK4_TITLE_H };
+				SDL_Rect d = { area.x, area.y + i * DK4_TITLE_STEP, DK4_TITLE_W, DK4_TITLE_H };
+				SDL_BlitSurface(parts, &src, dst, &d);
+			}
+			gfx_dirty(0, area.x, area.y, area.w, area.h);
+			drawn = sel;
+		}
+
+		if (input_down(INPUT_ACTIVATE)) {
+			int pick = hit >= 0 ? hit : sel;
+			_input_wait_until_up(INPUT_ACTIVATE);
+			if (pick >= 0 && dk4_title_item_enabled(&items[pick])) {
+				result = pick + 1;
+				break;
+			}
+		}
+		if (input_down(INPUT_CANCEL)) {
+			_input_wait_until_up(INPUT_CANCEL);
+			if (mode != 0)
+				break;
+		}
+	}
+	SDL_BlitSurface(bg, NULL, dst, &area);
+	gfx_dirty(0, area.x, area.y, area.w, area.h);
+	SDL_FreeSurface(bg);
+	SDL_FreeSurface(parts);
+	cg_free(cg);
+	return result;
+}
+
 static void cai5_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -5100,10 +5221,18 @@ static void cai5_stmt_util(void)
 		case 205:
 			d2008_run_crossfade(32);
 			return;
+		case 31:
+			if (params.nr_params >= 3 && vm_expr_param(&params, 1) == 1) {
+				unsigned r = dk4_title_menu(vm_expr_param(&params, 2));
+				mem_set_var16(18, r);
+				mem_set_var32(18, r);
+			}
+			return;
+		case 400:
+			return;
 		case 10:
 		case 11:
 		case 13:
-		case 31:
 		case 32:
 		case 41:
 		case 10000:
