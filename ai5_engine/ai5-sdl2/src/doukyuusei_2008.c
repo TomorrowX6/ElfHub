@@ -419,9 +419,8 @@ static unsigned dk4_background_surface;
 static struct dk4_scene dk4_scene;
 static SDL_Rect dk4_viewport;
 static bool dk4_scene_visible;
-static uint32_t dk4_scene_fade_start;
 static unsigned dk4_scene_fade_steps;
-enum { DK4_SCENE_OVERLAY = 2, DK4_SCENE_FADE_STEPS = 25 };
+enum { DK4_LOADING_OVERLAY = 1, DK4_SCENE_OVERLAY = 2, DK4_SCENE_FADE_STEPS = 25 };
 
 static void dk4_present_scene(void);
 
@@ -505,8 +504,10 @@ static void d2008_fini(void)
 {
 	if (game->id == GAME_KAKYUUSEI2)
 		kakyuusei2_map_fini();
-	if (game && game->id == GAME_DRAGON_KNIGHT4)
+	if (game && game->id == GAME_DRAGON_KNIGHT4) {
 		dk4_unload_scene();
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+	}
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_fini();
 	}
@@ -522,14 +523,8 @@ static void d2008_fini(void)
 static void d2008_update(void)
 {
 	d2008_anim_tick();
-	if (dk4_scene_fade_steps) {
-		unsigned elapsed = (vm_get_ticks() - dk4_scene_fade_start) / 16;
-		unsigned remaining = DK4_SCENE_FADE_STEPS - min(elapsed, DK4_SCENE_FADE_STEPS);
-		if (remaining != dk4_scene_fade_steps) {
-			dk4_scene_fade_steps = remaining;
-			dk4_present_scene();
-		}
-	}
+	if (dk4_scene_fade_steps)
+		dk4_present_scene();
 	if (d2008_meswnd.overlay_dirty) {
 		d2008_meswnd_refresh_overlay();
 	}
@@ -1593,8 +1588,10 @@ void d2008_reset_scene_state_for_jump(void)
 {
 	d2008_anim_halt_all();
 	vm_reset_transient_state_for_load();
-	if (game && game->id == GAME_DRAGON_KNIGHT4)
+	if (game && game->id == GAME_DRAGON_KNIGHT4) {
 		dk4_unload_scene();
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+	}
 	/* Clear script-local subs/menus pointing into memory.file_data while preserving resident LIBLARY.LIB */
 	for (unsigned i = 0; i < D2008_MAX_SUBS; i++) {
 		if (d2008_subs[i].code == memory.file_data) {
@@ -5234,6 +5231,37 @@ static unsigned dk4_title_menu(unsigned mode)
 	return result;
 }
 
+static void dk4_util_loading(struct param_list *params)
+{
+	switch (vm_expr_param(params, 1)) {
+	case 0: {
+		struct cg *cg = asset_cg_load("nowloading02.mmo");
+		if (!cg)
+			return;
+		SDL_Surface *art = cg->palette ? NULL : SDL_CreateRGBSurfaceWithFormatFrom(
+				cg->pixels, cg->metrics.w, cg->metrics.h, 32, cg->metrics.w * 4,
+				SDL_PIXELFORMAT_RGBA32);
+		if (art) {
+			SDL_Surface *overlay = gfx_get_overlay(DK4_LOADING_OVERLAY);
+			SDL_FillRect(overlay, NULL, 0);
+			SDL_Rect dst = {cg->metrics.x, cg->metrics.y, 0, 0};
+			SDL_SetSurfaceBlendMode(art, SDL_BLENDMODE_NONE);
+			SDL_BlitSurface(art, NULL, overlay, &dst);
+			SDL_FreeSurface(art);
+			gfx_overlay_enable(DK4_LOADING_OVERLAY);
+		}
+		cg_free(cg);
+		break;
+	}
+	case 1:
+		gfx_overlay_disable(DK4_LOADING_OVERLAY);
+		break;
+	default:
+		return;
+	}
+	gfx_update();
+}
+
 static void dk4_present_scene(void)
 {
 	if (!dk4_scene_visible || !dk4_scene.mesh_count ||
@@ -5247,6 +5275,8 @@ static void dk4_present_scene(void)
 	size_t count = (size_t)frame->w * frame->h;
 	float *depth = xmalloc(count * sizeof(*depth));
 	struct cg target = {.metrics = {.w = frame->w, .h = frame->h}, .pixels = frame->pixels};
+	if (dk4_scene_fade_steps)
+		dk4_scene_fade_steps--;
 	unsigned alpha_cut = dk4_scene_fade_steps * 255 / DK4_SCENE_FADE_STEPS;
 	dk4_scene_render(&dk4_scene, &target, depth, alpha_cut);
 	free(depth);
@@ -5326,7 +5356,6 @@ static void dk4_util_scene(struct param_list *params)
 	case 23:
 		dk4_scene_visible = true;
 		dk4_scene_fade_steps = DK4_SCENE_FADE_STEPS;
-		dk4_scene_fade_start = vm_get_ticks();
 		dk4_present_scene();
 		break;
 	case 34: {
@@ -5520,6 +5549,9 @@ static void cai5_stmt_util(void)
 			}
 			return;
 		}
+		case 26:
+			dk4_util_loading(&params);
+			return;
 		case 200:
 		case 201:
 		case 202:
