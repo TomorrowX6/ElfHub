@@ -23,6 +23,6 @@ bool dk4_scene_load(struct dk4_scene *scene, const char *map_name, const char *m
 void dk4_scene_free(struct dk4_scene *scene);
 bool dk4_scene_register_object_model(struct dk4_scene *scene, const char *name);
 struct dk4_map_object *dk4_scene_actor(struct dk4_scene *scene, uint32_t id);
-void dk4_scene_render(const struct dk4_scene *scene, struct cg *dst, float *depth);
+void dk4_scene_render(const struct dk4_scene *scene, struct cg *dst, float *depth, unsigned alpha_cut);
 
 #endif

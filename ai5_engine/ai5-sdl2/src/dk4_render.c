@@ -24,7 +24,7 @@ static ClipVert lerp_v(const ClipVert *a, const ClipVert *b, float t) {
 }
 
 static void raster_tri(struct cg *dst, float *zbuf, const ClipVert *p0, const ClipVert *p1, const ClipVert *p2,
-                       const struct cg *tex, float mr, float mg, float mb) {
+                       const struct cg *tex, float mr, float mg, float mb, unsigned alpha_cut) {
     const int W = dst->metrics.w, H = dst->metrics.h;
     /* Backface / degenerate check (screen-space signed area) */
     float area = (p1->x - p0->x) * (p2->y - p0->y) - (p2->x - p0->x) * (p1->y - p0->y);
@@ -101,6 +101,8 @@ static void raster_tri(struct cg *dst, float *zbuf, const ClipVert *p0, const Cl
                 cr = (uint8_t)fmaxf(0.0f, fminf(255.0f, 200.0f * mr * sh));
             }
 
+            if (ca <= alpha_cut) continue;
+            ca -= alpha_cut;
             uint8_t *dp = dst->pixels + idx * 4u;
             if (ca == 255) {
                 zbuf[idx] = inv_z;
@@ -121,7 +123,7 @@ static void raster_tri(struct cg *dst, float *zbuf, const ClipVert *p0, const Cl
 }
 
 static void render_mesh(const struct dk4_scene *scene, struct cg *dst, float *depth,
-		size_t index, float x, float y, float z, float rotation)
+		size_t index, float x, float y, float z, float rotation, unsigned alpha_cut)
 {
 	const Ai6XMesh *mesh = &scene->meshes[index];
 	const float radians = (float)(M_PI / 180.0);
@@ -188,23 +190,23 @@ static void render_mesh(const struct dk4_scene *scene, struct cg *dst, float *de
 				texture = scene->textures[mat->tex_idx];
 		}
 		for (int j = 1; j + 1 < count; j++)
-			raster_tri(dst, depth, polygon, &polygon[j], &polygon[j + 1], texture, r, g, b);
+			raster_tri(dst, depth, polygon, &polygon[j], &polygon[j + 1], texture, r, g, b, alpha_cut);
 	}
 }
 
-void dk4_scene_render(const struct dk4_scene *scene, struct cg *dst, float *depth)
+void dk4_scene_render(const struct dk4_scene *scene, struct cg *dst, float *depth, unsigned alpha_cut)
 {
 	size_t size = (size_t)dst->metrics.w * dst->metrics.h;
 	memset(depth, 0, size * sizeof(*depth));
 	memset(dst->pixels, 0, size * 4);
 	if (!scene->mesh_count)
 		return;
-	render_mesh(scene, dst, depth, 0, 0, 0, 0, 0);
+	render_mesh(scene, dst, depth, 0, 0, 0, 0, 0, alpha_cut);
 	for (size_t i = 0; i < scene->map.object_count; i++) {
 		const struct dk4_map_object *obj = &scene->map.objects[i];
 		if (obj->hidden)
 			continue;
 		render_mesh(scene, dst, depth, scene->placement_mesh[i],
-				obj->x, obj->y, obj->z, obj->yaw_degrees);
+				obj->x, obj->y, obj->z, obj->yaw_degrees, alpha_cut);
 	}
 }

@@ -418,11 +418,18 @@ static void d2008_mem_init(void)
 static unsigned dk4_background_surface;
 static struct dk4_scene dk4_scene;
 static SDL_Rect dk4_viewport;
-enum { DK4_SCENE_OVERLAY = 2 };
+static bool dk4_scene_visible;
+static uint32_t dk4_scene_fade_start;
+static unsigned dk4_scene_fade_steps;
+enum { DK4_SCENE_OVERLAY = 2, DK4_SCENE_FADE_STEPS = 25 };
+
+static void dk4_present_scene(void);
 
 static void dk4_hide_scene(void)
 {
 	dk4_viewport = (SDL_Rect){0};
+	dk4_scene_visible = false;
+	dk4_scene_fade_steps = 0;
 	gfx_overlay_disable(DK4_SCENE_OVERLAY);
 }
 
@@ -515,6 +522,14 @@ static void d2008_fini(void)
 static void d2008_update(void)
 {
 	d2008_anim_tick();
+	if (dk4_scene_fade_steps) {
+		unsigned elapsed = (vm_get_ticks() - dk4_scene_fade_start) / 16;
+		unsigned remaining = DK4_SCENE_FADE_STEPS - min(elapsed, DK4_SCENE_FADE_STEPS);
+		if (remaining != dk4_scene_fade_steps) {
+			dk4_scene_fade_steps = remaining;
+			dk4_present_scene();
+		}
+	}
 	if (d2008_meswnd.overlay_dirty) {
 		d2008_meswnd_refresh_overlay();
 	}
@@ -5221,7 +5236,8 @@ static unsigned dk4_title_menu(unsigned mode)
 
 static void dk4_present_scene(void)
 {
-	if (!dk4_scene.mesh_count || dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
+	if (!dk4_scene_visible || !dk4_scene.mesh_count ||
+			dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
 		return;
 	SDL_Surface *overlay = gfx_get_overlay(DK4_SCENE_OVERLAY);
 	SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormat(0, dk4_viewport.w,
@@ -5231,7 +5247,8 @@ static void dk4_present_scene(void)
 	size_t count = (size_t)frame->w * frame->h;
 	float *depth = xmalloc(count * sizeof(*depth));
 	struct cg target = {.metrics = {.w = frame->w, .h = frame->h}, .pixels = frame->pixels};
-	dk4_scene_render(&dk4_scene, &target, depth);
+	unsigned alpha_cut = dk4_scene_fade_steps * 255 / DK4_SCENE_FADE_STEPS;
+	dk4_scene_render(&dk4_scene, &target, depth, alpha_cut);
 	free(depth);
 	SDL_SetSurfaceBlendMode(frame, SDL_BLENDMODE_NONE);
 	SDL_FillRect(overlay, NULL, 0);
@@ -5256,8 +5273,10 @@ static void dk4_util_scene(struct param_list *params)
 		const char *model = vm_string_param(params, 3);
 		if (!dk4_scene_load(&dk4_scene, map, model))
 			WARNING("DK4: could not load scene \"%s\" with model \"%s\"", map, model);
-		else
+		else {
 			dk4_hide_scene();
+			dk4_scene_visible = true;
+		}
 		return;
 	}
 	if (!dk4_scene.mesh_count)
@@ -5290,6 +5309,26 @@ static void dk4_util_scene(struct param_list *params)
 		}
 		break;
 	}
+	case 18:
+		switch (vm_expr_param(params, 2)) {
+		case 0:
+			dk4_scene_visible = false;
+			dk4_scene_fade_steps = 0;
+			gfx_overlay_disable(DK4_SCENE_OVERLAY);
+			break;
+		case 1:
+			dk4_scene_visible = true;
+			dk4_scene_fade_steps = 0;
+			dk4_present_scene();
+			break;
+		}
+		break;
+	case 23:
+		dk4_scene_visible = true;
+		dk4_scene_fade_steps = DK4_SCENE_FADE_STEPS;
+		dk4_scene_fade_start = vm_get_ticks();
+		dk4_present_scene();
+		break;
 	case 34: {
 		const char *model = vm_string_param(params, 2);
 		if (!dk4_scene_register_object_model(&dk4_scene, model))
