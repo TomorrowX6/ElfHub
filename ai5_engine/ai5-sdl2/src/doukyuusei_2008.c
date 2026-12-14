@@ -239,6 +239,14 @@ static struct {
 	int prev_status_y;
 } d2008_meswnd = {0};
 
+/* Nonomura SYS[21] message windows: 0 = text (surface 6 band 0), 1 = choices (surface 6 at screen
+ * coords), 2 = dialogs (surface 3 at screen coords) */
+static struct {
+	bool visible;
+	int x, y, w, h;
+} nn_win[3];
+static bool nn_win_dirty;
+
 /* Datsuijan 3 staged voice slots (SYS[7] sub=2 stages, sub=3 plays, sub=4 checks playing) */
 static char dj3_staged_voice[2][64];
 static bool dj3_voice_pending[2];
@@ -251,6 +259,8 @@ static void kakyuusei2_map_fini(void);
 
 /* Forward declarations */
 static void d2008_meswnd_refresh_overlay(void);
+static void nn_win_render(void);
+static void nn_win_mark_dirty(unsigned surface);
 static void d2008_meswnd_update_statusbar(void);
 static void d2008_anim_halt_all(void);
 static void d2008_anim_tick(void);
@@ -447,6 +457,18 @@ static void d2008_init(void)
 	gfx_text_set_size(16, 0);
 	gfx_alpha_fill(0, 0, (int)cai5_view_w(), (int)cai5_view_h(), 1, 0x00);
 	gfx_overlay_disable(0);
+	memset(nn_win, 0, sizeof(nn_win));
+	nn_win_dirty = false;
+	if (game && game->id == GAME_NONOMURA) {
+		/* AI5WIN.exe 0x4070ec: system UI atlas (message frame, menu buttons) preloaded into surface 7 */
+		struct cg *cg = asset_cg_load("MWAKU.GCC");
+		if (cg) {
+			gfx_draw_cg_at(7, cg, 0, 0);
+			cg_free(cg);
+		} else {
+			WARNING("nonomura: failed to load MWAKU.GCC");
+		}
+	}
 	if (game && game->id == GAME_DATSUIJAN3) {
 		gfx_alpha_fill(0, 0, (int)cai5_view_w(), (int)cai5_view_h(), 2, 0x00);
 		dj3_init();
@@ -475,6 +497,8 @@ static void d2008_update(void)
 	if (d2008_meswnd.overlay_dirty) {
 		d2008_meswnd_refresh_overlay();
 	}
+	if (nn_win_dirty)
+		nn_win_render();
 }
 
 /* ======================== 2008 Backlog Helpers ======================== */
@@ -563,6 +587,8 @@ static void d2008_draw_text_common(const char *text)
 		d2008_meswnd_refresh_overlay();
 	} else if (surface == 2 && game && game->id == GAME_DATSUIJAN3) {
 		dj3_on_surface2_text_dirty();
+	} else if (game && game->id == GAME_NONOMURA) {
+		nn_win_mark_dirty(surface);
 	}
 }
 
@@ -894,7 +920,9 @@ static void d2008_anim_draw_call(uint8_t *base, uint32_t draw_idx)
 	uint32_t dy = le_get32(base, off + 24);
 	if (op == 0 || op == 1) {
 		uint32_t mask = mem_get_sysvar32(9);
-		gfx_copy_masked((int)sx, (int)sy, (int)w, (int)h, 7, (int)dx, (int)dy, 0, mask);
+		/* nonomura loads anim frames ("*an.gcc") into surface 1; surface 7 holds MWAKU.GCC */
+		unsigned src = game->id == GAME_NONOMURA ? 1 : 7;
+		gfx_copy_masked((int)sx, (int)sy, (int)w, (int)h, src, (int)dx, (int)dy, 0, mask);
 	}
 }
 
@@ -2042,6 +2070,8 @@ static void d2008_sys_display(struct param_list *params)
 static void d2008_sys_graphics(struct param_list *params)
 {
 	uint32_t op = vm_expr_param(params, 0);
+	if (game->id == GAME_NONOMURA)
+		nn_win_mark_dirty(6);
 	switch (op) {
 	case 0: { // copy(x1, y1, x2, y2, src, dx, dy, dst)
 		int x1 = (int)vm_expr_param(params, 1);
@@ -2616,6 +2646,89 @@ static void senkitan_refresh_choice(SDL_Rect rect)
 	gfx_screen_dirty();
 }
 
+static void nn_win_render(void)
+{
+	nn_win_dirty = false;
+	bool any = false;
+	for (int i = 0; i < 3; i++)
+		any |= nn_win[i].visible;
+	SDL_Surface *ov = gfx_get_overlay(0);
+	SDL_FillRect(ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
+	if (!any) {
+		gfx.overlay[0].enabled = false;
+		gfx_screen_dirty();
+		return;
+	}
+	for (int i = 0; i < 3; i++) {
+		if (!nn_win[i].visible || nn_win[i].w <= 0 || nn_win[i].h <= 0)
+			continue;
+		unsigned src = i == 2 ? 3 : 6;
+		int sx = i == 0 ? 0 : nn_win[i].x;
+		int sy = i == 0 ? 0 : nn_win[i].y;
+		gfx_alpha_blit_to_rgba32(sx, sy, nn_win[i].w, nn_win[i].h, src,
+				nn_win[i].x, nn_win[i].y, ov, true);
+		// background (black) pixels are drawn translucent, everything else opaque
+		SDL_Rect r = { nn_win[i].x, nn_win[i].y, nn_win[i].w, nn_win[i].h };
+		SDL_Rect clip = { 0, 0, ov->w, ov->h };
+		if (!SDL_IntersectRect(&r, &clip, &r))
+			continue;
+		if (SDL_MUSTLOCK(ov)) SDL_LockSurface(ov);
+		for (int row = 0; row < r.h; row++) {
+			uint8_t *dp = (uint8_t*)ov->pixels + (size_t)(r.y + row) * ov->pitch + r.x * 4;
+			for (int col = 0; col < r.w; col++, dp += 4)
+				dp[3] = (dp[0] | dp[1] | dp[2]) ? 0xff : 0xa0;
+		}
+		if (SDL_MUSTLOCK(ov)) SDL_UnlockSurface(ov);
+	}
+	gfx_overlay_enable(0);
+	gfx_screen_dirty();
+}
+
+static void nn_win_mark_dirty(unsigned surface)
+{
+	if (surface != 3 && surface != 6)
+		return;
+	for (int i = 0; i < 3; i++) {
+		if (nn_win[i].visible)
+			nn_win_dirty = true;
+	}
+}
+
+static void nn_sys_msgbox(struct param_list *params)
+{
+	if (params->nr_params < 2)
+		return;
+	uint32_t op = vm_expr_param(params, 0);
+	uint32_t win = vm_expr_param(params, 1);
+	if (win >= 3)
+		return;
+	switch (op) {
+	case 0: // define (x1, y1, x2, y2)
+	case 4:
+		if (params->nr_params >= 6) {
+			int x1 = (int)vm_expr_param(params, 2);
+			int y1 = (int)vm_expr_param(params, 3);
+			nn_win[win].x = x1;
+			nn_win[win].y = y1;
+			nn_win[win].w = (int)vm_expr_param(params, 4) - x1;
+			nn_win[win].h = (int)vm_expr_param(params, 5) - y1;
+		}
+		break;
+	case 1:
+		nn_win[win].visible = true;
+		break;
+	case 2:
+		nn_win[win].visible = false;
+		break;
+	case 3: // refresh a sub-rect
+		break;
+	default:
+		WARNING("nonomura SYS[21](%u) not implemented", op);
+		return;
+	}
+	nn_win_render();
+}
+
 static void cai5_sys_msgbox(struct param_list *params)
 {
 	/* Shared Cai5* SYS[21]: overlay / message-window rect setup & show/hide */
@@ -2697,7 +2810,8 @@ static void cai5_sys_msgbox(struct param_list *params)
 		}
 		}
 	}
-	(void)params;
+	if (game && game->id == GAME_NONOMURA)
+		nn_sys_msgbox(params);
 }
 
 static void cai5_sys_ime_cursor(struct param_list *params)
