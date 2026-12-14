@@ -1870,7 +1870,7 @@ static bool ai_shimai_handle_event(SDL_Event *e)
 	}
 	case SDL_TEXTEDITING:
 		// XXX: ignore spurious editing events
-		if (!ime_composition_started && !e->edit.text[0])
+		if ((!ime_composition_started || ime_commit_pending) && !e->edit.text[0])
 			break;
 		IME_LOG("ime_text_editing_event(...)");
 		if (!e->edit.text[0]) {
