@@ -364,8 +364,10 @@ static void d2_sys_cursor(struct param_list *params)
 	case 2: {
 		unsigned x = 0, y = 0;
 		cursor_get_pos(&x, &y);
-		mem_set_sysvar16(mes_sysvar16_cursor_x, x);
-		mem_set_sysvar16(mes_sysvar16_cursor_y, y);
+		if (game == &game_datsuijan2) {
+			mem_set_sysvar16(mes_sysvar16_cursor_x, x);
+			mem_set_sysvar16(mes_sysvar16_cursor_y, y);
+		}
 		mem_set_var16(17, (uint16_t)x);
 		mem_set_var16(18, (uint16_t)y);
 		break;
