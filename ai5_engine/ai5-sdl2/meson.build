@@ -16,6 +16,7 @@ endif
 libm = meson.get_compiler('c').find_library('m', required: false)
 sdl2 = dependency('sdl2', static : static_libs)
 sdl2_ttf = dependency('SDL2_ttf', static : static_libs)
+zlib = dependency('zlib', static : static_libs)
 
 avcodec = dependency('libavcodec', required: false, static : static_libs)
 avformat = dependency('libavformat', required: false, static : static_libs)
@@ -25,7 +26,7 @@ swscale = dependency('libswscale', required: false, static : static_libs)
 libai5_proj = subproject('libai5')
 libai5_dep = libai5_proj.get_variable('libai5_dep')
 
-incdirs = include_directories('include')
+incdirs = include_directories('include', '../../engine')
 
 version_h = vcs_tag(fallback : 'unknown',
                     input : 'version.h.in',
@@ -47,6 +48,8 @@ sources = [
   'src/doukyuusei.c',
   'src/doukyuusei_2008.c',
   'src/dk4_map.c',
+  'src/dk4_scene.c',
+  '../../engine/ai6_xmesh.c',
   'src/doukyuusei2.c',
   'src/dungeon.c',
   'src/effect.c',
@@ -98,7 +101,7 @@ if embed_fonts
   endif
 endif
 
-deps = [libai5_dep, libm, sdl2, sdl2_ttf]
+deps = [libai5_dep, libm, sdl2, sdl2_ttf, zlib]
 if avcodec.found() and avformat.found() and avutil.found() and swscale.found()
   add_project_arguments('-DHAVE_FFMPEG', language : 'c')
   sources += 'src/movie.c'

@@ -42,6 +42,7 @@
 #include "audio.h"
 #include "cursor.h"
 #include "datsuijan3.h"
+#include "dk4_scene.h"
 #include "game.h"
 #include "gfx_private.h"
 #include "input.h"
@@ -415,6 +416,7 @@ static void d2008_mem_init(void)
 }
 
 static unsigned dk4_background_surface;
+static struct dk4_scene dk4_scene;
 
 static void d2008_init(void)
 {
@@ -482,6 +484,7 @@ static void d2008_fini(void)
 {
 	if (game->id == GAME_KAKYUUSEI2)
 		kakyuusei2_map_fini();
+	dk4_scene_free(&dk4_scene);
 	if (game && game->id == GAME_DATSUIJAN3) {
 		dj3_fini();
 	}
@@ -5359,13 +5362,28 @@ static void cai5_stmt_util(void)
 			return;
 		case 400:
 			return;
+		case 11000:
+			switch (vm_expr_param(&params, 1)) {
+			case 0: {
+				const char *map = vm_string_param(&params, 2);
+				const char *model = vm_string_param(&params, 3);
+				if (!dk4_scene_load(&dk4_scene, map, model))
+					WARNING("DK4: could not load scene \"%s\" with model \"%s\"", map, model);
+				return;
+			}
+			case 1:
+				dk4_scene_free(&dk4_scene);
+				break;
+			}
+			mem_set_var16(18, 0);
+			mem_set_var32(18, 0);
+			return;
 		case 10:
 		case 11:
 		case 13:
 		case 32:
 		case 41:
 		case 10000:
-		case 11000:
 			mem_set_var16(18, 0);
 			mem_set_var32(18, 0);
 			return;
