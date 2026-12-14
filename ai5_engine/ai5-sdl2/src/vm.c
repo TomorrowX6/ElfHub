@@ -52,6 +52,7 @@ struct memory_ptr memory_ptr = {0};
 struct game *game = NULL;
 
 static uint32_t vm_mes_size = 0;
+static uint32_t vm_mes_header_size = 0;
 static bool vm_mes_loaded = false;
 static bool vm_restart_pending = false;
 static uint16_t nonomura_args[4096];
@@ -375,8 +376,21 @@ void vm_load_mes(char *name)
 	ai5_encoding_probe_buffer(slice.data, slice.size);
 	vm_load_file(&slice, 0);
 	vm_mes_size = (uint32_t)slice.size;
+	vm_mes_header_size = (uint32_t)(slice.size <= file->size ? file->size - slice.size : 0);
 	vm_mes_loaded = true;
 	archive_data_release(file);
+}
+
+const uint8_t *vm_mes_read_absolute(uint32_t offset, size_t *size)
+{
+	*size = 0;
+	if (!vm_mes_loaded || offset < vm_mes_header_size)
+		return NULL;
+	offset -= vm_mes_header_size;
+	if (offset >= vm_mes_size)
+		return NULL;
+	*size = vm_mes_size - offset;
+	return memory.file_data + offset;
 }
 
 void vm_load_resident_mes(const char *name, uint32_t file_data_offset)
