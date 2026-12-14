@@ -363,6 +363,8 @@ static void d2_sys_cursor(struct param_list *params)
 	case 2: {
 		unsigned x = 0, y = 0;
 		cursor_get_pos(&x, &y);
+		mem_set_sysvar16(mes_sysvar16_cursor_x, x);
+		mem_set_sysvar16(mes_sysvar16_cursor_y, y);
 		mem_set_var16(17, (uint16_t)x);
 		mem_set_var16(18, (uint16_t)y);
 		break;
@@ -556,6 +558,16 @@ static void d2_sys_audio(struct param_list *params)
 		mem_set_var16(18, audio_is_playing(AUDIO_CH_BGM) ? 1 : 0);
 		mem_set_var32(18, audio_is_playing(AUDIO_CH_BGM) ? 1 : 0);
 		break;
+	case 6:
+		mem_set_var16(18, (uint16_t)d2_bgm_vol);
+		mem_set_var32(18, (uint32_t)d2_bgm_vol);
+		break;
+	case 8: {
+		uint32_t fading = audio_is_fading(AUDIO_CH_BGM) ? 1 : 0;
+		mem_set_var16(18, (uint16_t)fading);
+		mem_set_var32(18, fading);
+		break;
+	}
 	case 7:
 		if (params->nr_params > 2) {
 			d2_bgm_vol = ((int)vm_expr_param(params, 2) - 100) * 50;
@@ -697,7 +709,8 @@ static void d2_sys_load_image(struct param_list *params)
 
 static void d2_sys_display(struct param_list *params)
 {
-	uint32_t sub = params->nr_params > 0 ? vm_expr_param(params, 0) : 0;
+	// no arguments: present surface 15 like sub 1
+	uint32_t sub = params->nr_params > 0 ? vm_expr_param(params, 0) : 1;
 	if (sub == 0) {
 		uint16_t col = 0;
 		if (params->nr_params >= 4)
@@ -1011,11 +1024,19 @@ static void d2_stmt_util(void)
 	case 128: /* Cai5Accessories */
 	case 129: /* Cai5MiniMapUser (native town map) */
 	case 130: /* CMahjonggCore (native 4-player strip mahjong) */
-		WARNING("datsuijan2 native subsystem UTIL[%u](sub=%u) stubbed",
-				no, params.nr_params > 1 ? vm_expr_param(&params, 1) : 0);
+	{
+		static bool warned[3];
+		if (!warned[no - 128]) {
+			WARNING("datsuijan2 native subsystem UTIL[%u](sub=%u) stubbed",
+					no, params.nr_params > 1 ? vm_expr_param(&params, 1) : 0);
+			warned[no - 128] = true;
+		}
+		// scripts poll these in tight loops; yield so the window stays responsive
+		vm_peek();
 		mem_set_var16(18, 0);
 		mem_set_var32(18, 0);
 		break;
+	}
 	case 997:
 		if (params.nr_params > 1)
 			d2_haitype = (int)vm_expr_param(&params, 1);

@@ -56,6 +56,9 @@ static bool controller_ltrigger_mapped_explicitly = false;
 static bool controller_rtrigger_mapped_explicitly = false;
 
 static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
+// set on press, cleared once input_down() reports it: a tap whose down and up
+// arrive in one event batch must still be seen by a slow polling loop
+static bool key_press_pending[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
 static bool touch_two_finger = false;
 static int wheel_delta = 0;
@@ -69,6 +72,7 @@ static void input_clear_state(void)
 {
 	memset(key_down, 0, sizeof(key_down));
 	memset(key_down_timestamp, 0, sizeof(key_down_timestamp));
+	memset(key_press_pending, 0, sizeof(key_press_pending));
 	touch_two_finger = false;
 	wheel_delta = 0;
 }
@@ -235,6 +239,7 @@ static void input_set_key_state(enum input_event_type type, bool down)
 	if (down) {
 		uint32_t ts = SDL_GetTicks();
 		key_down_timestamp[type] = ts ? ts : 1;
+		key_press_pending[type] = true;
 	}
 }
 
@@ -503,8 +508,10 @@ void handle_events(void)
 			/* Cancelled touch (Android ACTION_CANCEL): clear touch state without firing click */
 			key_down[INPUT_ACTIVATE] = false;
 			key_down_timestamp[INPUT_ACTIVATE] = 0;
+			key_press_pending[INPUT_ACTIVATE] = false;
 			key_down[INPUT_CANCEL] = false;
 			key_down_timestamp[INPUT_CANCEL] = 0;
+			key_press_pending[INPUT_CANCEL] = false;
 			touch_two_finger = false;
 			if (game && game->handle_event)
 				game->handle_event(&e);
@@ -556,6 +563,7 @@ void handle_events(void)
 				touch_two_finger = true;
 				input_key_event(INPUT_ACTIVATE, false);
 				key_down_timestamp[INPUT_ACTIVATE] = 0;
+				key_press_pending[INPUT_ACTIVATE] = false;
 				input_key_event(INPUT_CANCEL, true);
 			} else {
 				touch_two_finger = false;
@@ -688,8 +696,18 @@ bool input_down(enum input_event_type type)
 	handle_events();
 	if (type == INPUT_CTRL && atomic_load(&g_ai5_skip_active))
 		return true;
-	if (key_down[type] || (key_down_timestamp[type] != 0
-			&& SDL_GetTicks() - key_down_timestamp[type] < 30))
+	if (key_down[type]) {
+		key_press_pending[type] = false;
+		return true;
+	}
+	if (key_press_pending[type]) {
+		key_press_pending[type] = false;
+		if (key_down_timestamp[type] != 0
+				&& SDL_GetTicks() - key_down_timestamp[type] < 500)
+			return true;
+	}
+	if (key_down_timestamp[type] != 0
+			&& SDL_GetTicks() - key_down_timestamp[type] < 30)
 		return true;
 	if (have_analog_dpad() && event_is_dir(type)) {
 		if (config.controller.left_stick == CONFIG_STICK_DPAD) {
