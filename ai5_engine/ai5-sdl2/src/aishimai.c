@@ -1005,6 +1005,8 @@ static bool ime_cursor_inside = false;
 static bool ime_enabled = false;
 static bool ime_composition_started = false;
 static bool ime_composition_finished = false;
+// text committed without a composition (hardware keyboard, no IME)
+static bool ime_commit_pending = false;
 
 #if 0
 #define IME_LOG(...) NOTICE(__VA_ARGS__)
@@ -1016,6 +1018,7 @@ static void ime_reset(void)
 {
 	ime_composition_started = false;
 	ime_composition_finished = false;
+	ime_commit_pending = false;
 	ime_cursor_pos = 0;
 	ime_cursor_inside = false;
 }
@@ -1459,7 +1462,13 @@ static void ai_shimai_ime(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0: ime_enable(); break;
 	case 1: ime_disable(); break;
-	case 2: mem_set_var16(18, ime_composition_started); break;
+	case 2:
+		mem_set_var16(18, ime_composition_started);
+		if (ime_commit_pending) {
+			ime_commit_pending = false;
+			ime_composition_started = false;
+		}
+		break;
 	case 3: sys_ime_get_text(params); break;
 	case 4: mem_set_var16(18, ime_cursor_inside); break; // ???
 	case 5: mem_set_var16(18, ime_cursor_pos); break;
@@ -1833,10 +1842,32 @@ static bool ai_shimai_handle_event(SDL_Event *e)
 	if (!ime_enabled)
 		return false;
 	switch (e->type) {
-	case SDL_TEXTINPUT:
+	case SDL_TEXTINPUT: {
 		IME_LOG("ime_text_input_event(...)");
+		bool was_composing = ime_composition_started && !ime_commit_pending;
+		uint8_t prev[IME_BUF_LEN];
+		if (ime_commit_pending)
+			memcpy(prev, ime_buf, sizeof(prev));
 		ime_commit_text(e->text.text);
+		if (!was_composing) {
+			// the scripts only read text after seeing a composition start,
+			// so report one before the commit
+			if (ime_commit_pending) {
+				size_t plen = strlen((char*)prev);
+				size_t nlen = strlen((char*)ime_buf);
+				if (plen + nlen > IME_BUF_LEN - 2) {
+					memcpy(ime_buf, prev, sizeof(prev));
+				} else {
+					memmove(ime_buf + plen, ime_buf, nlen + 1);
+					memcpy(ime_buf, prev, plen);
+					ime_buf[plen + nlen + 1] = '\0';
+				}
+			}
+			ime_composition_started = true;
+			ime_commit_pending = true;
+		}
 		break;
+	}
 	case SDL_TEXTEDITING:
 		// XXX: ignore spurious editing events
 		if (!ime_composition_started && !e->edit.text[0])
