@@ -40,6 +40,8 @@ Engine groups follow the current `GameCatalog.kt` entries, not the original rele
 | 13 | `elf_wonderland2` | 4673 | 2012 | エルフ イン ワンダーランド２ | エルフ イン ワンダーランド２ | 800×600 |
 | 14 | `words_worth` | 7802 | 1993 | 光与影的传说 | WORDS・WORTH | 640×480 |
 
+The catalog group is not a compatibility guarantee. The online `raimuiro_jankitan` package uses the Lime Mahjong runtime and an obfuscated 40-byte archive index that neither bundled engine accepts. AI5WIN auto-detection is based on filenames such as `script.arc`; switching to AI6WIN does not make this package playable.
+
 ### 2.2 AI5WIN / AIWIN Titles (30 Games)
 
 | # | Slug (`id`) | gal.games ID | Year | Chinese Title | `ai5GameId` (`libai5`) | `ai5-sdl2` VM | Res |
