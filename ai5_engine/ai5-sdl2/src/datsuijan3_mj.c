@@ -761,7 +761,7 @@ static void d2_mj_render(const struct mj_match *m, const struct mj_btn *btns,
 		const struct mj_player *p = &m->p[seat];
 		static const int xs[] = { 224, 380, 224, 116 };
 		static const int ys[] = { 286, 116, 108, 116 };
-		int cols = seat & 1 ? 3 : 8;
+		int cols = seat & 1 ? 3 : 6;
 		for (int i = 0; i < p->discard_n; i++) {
 			int t = p->discards[i];
 			mj_blit_tile_scaled(t % 9 * 24, t / 9 * 40, 24, 40, 0,
