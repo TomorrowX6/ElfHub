@@ -4124,6 +4124,24 @@ static void d2008_util_noop(struct param_list *params)
 }
 
 /* Custom Cai5* UTIL dispatcher supporting IDs up to 65535 across all 8 Cai5* games */
+enum {
+	HANATOHEBI_MESSAGE_SURFACE = 9,
+	HANATOHEBI_MESSAGE_OVERLAY = 2,
+	HANATOHEBI_MESSAGE_WIDTH = 640,
+	HANATOHEBI_MESSAGE_HEIGHT = 128,
+	HANATOHEBI_MESSAGE_Y = 344,
+};
+
+static void hanatohebi_show_message_window(void)
+{
+	gfx_copy_with_alpha(0, 0, HANATOHEBI_MESSAGE_WIDTH, HANATOHEBI_MESSAGE_HEIGHT,
+			HANATOHEBI_MESSAGE_SURFACE, 0, HANATOHEBI_MESSAGE_HEIGHT, HANATOHEBI_MESSAGE_SURFACE);
+	gfx_alpha_blit_to_rgba32(0, HANATOHEBI_MESSAGE_HEIGHT,
+			HANATOHEBI_MESSAGE_WIDTH, HANATOHEBI_MESSAGE_HEIGHT, HANATOHEBI_MESSAGE_SURFACE,
+			0, HANATOHEBI_MESSAGE_Y, gfx_get_overlay(HANATOHEBI_MESSAGE_OVERLAY), true);
+	gfx_overlay_enable(HANATOHEBI_MESSAGE_OVERLAY);
+}
+
 static void cai5_stmt_util(void)
 {
 	struct param_list params = {0};
@@ -4248,6 +4266,16 @@ static void cai5_stmt_util(void)
 	if (game && game->id == GAME_DATSUIJAN3 && dj3_handle_util(no, &params))
 		return;
 
+	if (game->id == GAME_HANATOHEBI) {
+		switch (no) {
+		case 502:
+			hanatohebi_show_message_window();
+			return;
+		case 503:
+			gfx_overlay_disable(HANATOHEBI_MESSAGE_OVERLAY);
+			return;
+		}
+	}
 	/* Shared Cai5* (kakyuusei2, hanatohebi, datsuijan3, raimuiro_senkitan, raimuiro_ryuukitan_x) */
 	switch (no) {
 	case 0:
