@@ -3244,7 +3244,9 @@ static uint16_t k2_step_player(void)
 		dy = (ty >= sp->y + sp->h) - (ty < sp->y + 1);
 	}
 	if (dx || dy) {
-		if (k2_move(sp, dx, 0) || k2_move(sp, 0, dy)) {
+		bool moved_x = k2_move(sp, dx, 0);
+		bool moved_y = k2_move(sp, 0, dy);
+		if (moved_x || moved_y) {
 			if (k2_map.location_mode == MAP_LOCATION_MODE_ONESHOT)
 				k2_map.location_enabled = true;
 			return K2_NO_LOCATION;
