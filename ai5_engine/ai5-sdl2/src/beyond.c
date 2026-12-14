@@ -572,6 +572,13 @@ static void beyond_backlog(struct param_list *params)
 	}
 }
 
+static void beyond_blit_message(SDL_Rect region)
+{
+	SDL_Surface *overlay = gfx_get_overlay(MESSAGE_OVERLAY);
+	SDL_Rect dst = region;
+	SDL_BlitSurface(gfx_get_surface(MESSAGE_SURFACE), &region, overlay, &dst);
+}
+
 static void beyond_overlay(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
@@ -593,7 +600,9 @@ static void beyond_overlay(struct param_list *params)
 			int h = (int)vm_expr_param(params, 5);
 			if (slot == MESSAGE_OVERLAY) {
 				beyond_message_overlay = (SDL_Rect){ x, y, w, h };
-				gfx_copy(x, y, w, h, MESSAGE_SURFACE, x, y, 0);
+				SDL_FillRect(gfx_get_overlay(MESSAGE_OVERLAY), NULL, 0);
+				beyond_blit_message(beyond_message_overlay);
+				gfx_overlay_enable(MESSAGE_OVERLAY);
 				break;
 			}
 			if (slot < GFX_NR_OVERLAYS && beyond_overlay_surf[slot] != 0
@@ -611,8 +620,11 @@ static void beyond_overlay(struct param_list *params)
 	case 2:
 		if (params->nr_params >= 2) {
 			unsigned slot = vm_expr_param(params, 1);
-			if (slot == MESSAGE_OVERLAY)
+			if (slot == MESSAGE_OVERLAY) {
 				beyond_message_overlay = (SDL_Rect){0};
+				gfx_overlay_disable(MESSAGE_OVERLAY);
+				break;
+			}
 			if (slot < GFX_NR_OVERLAYS && beyond_overlay_surf[slot] != 0) {
 				SDL_Surface *ov = gfx_get_overlay((int)slot);
 				if (ov) {
@@ -666,8 +678,7 @@ static void beyond_util_refresh(struct param_list *params)
 		};
 		SDL_Rect region;
 		if (SDL_IntersectRect(&dirty, &beyond_message_overlay, &region))
-			gfx_copy(region.x, region.y, region.w, region.h, MESSAGE_SURFACE,
-					region.x, region.y, 0);
+			beyond_blit_message(region);
 	}
 	gfx_screen_dirty();
 	gfx_update();
