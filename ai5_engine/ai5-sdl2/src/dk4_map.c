@@ -10,6 +10,9 @@ enum {
 	DK4_MAP_HEADER_SIZE = 24,
 	DK4_MAP_OBJECT_SIZE = 0x410,
 	DK4_MAP_ACTOR_SIZE = 0x10c,
+	DK4_MAP_REGION_SIZE = 0x120,
+	DK4_GRID_SUBDIVISIONS = 20,
+	DK4_GRID_SCALE = 10,
 };
 
 static float read_float(const uint8_t *data, size_t offset)
@@ -18,6 +21,40 @@ static float read_float(const uint8_t *data, size_t offset)
 	float value;
 	memcpy(&value, &bits, sizeof(value));
 	return value;
+}
+
+static bool grid_cell(const struct dk4_map *map, float x, float z,
+		size_t *col, size_t *row)
+{
+	double grid_x = (double)x * DK4_GRID_SCALE;
+	double grid_z = (double)z * DK4_GRID_SCALE;
+	if (!(grid_x >= 0 && grid_x < map->width && grid_z >= 0 && grid_z < map->height))
+		return false;
+	*col = (size_t)grid_x;
+	*row = (size_t)grid_z;
+	return true;
+}
+
+uint16_t dk4_map_pick(const struct dk4_map *map, float x, float z)
+{
+	size_t col, row;
+	if (!grid_cell(map, x, z, &col, &row))
+		return UINT16_MAX;
+	uint8_t id = map->selection[row * map->width + col].ids[0];
+	return id == UINT8_MAX ? UINT16_MAX : id;
+}
+
+bool dk4_map_can_walk(const struct dk4_map *map, float x, float z)
+{
+	size_t col, row;
+	return grid_cell(map, x, z, &col, &row)
+		&& map->collision[row * map->width + col] == 0;
+}
+
+static size_t region_bound(float value, size_t limit)
+{
+	double scaled = (double)value * DK4_GRID_SCALE;
+	return scaled <= 0 ? 0 : scaled >= limit ? limit : (size_t)scaled;
 }
 
 bool dk4_map_decode(struct dk4_map *map, const uint8_t *data, size_t size)
@@ -70,14 +107,63 @@ bool dk4_map_decode(struct dk4_map *map, const uint8_t *data, size_t size)
 		}
 		parsed.actors[i] = (struct dk4_map_actor){le_get32(record, 4), placement};
 	}
+	size_t region_offset = actor_offset + actor_count * DK4_MAP_ACTOR_SIZE;
+	size_t region_count = le_get32(data, 20);
+	if (region_count > (size - region_offset) / DK4_MAP_REGION_SIZE)
+		goto fail;
+	size_t collision_offset = region_offset + region_count * DK4_MAP_REGION_SIZE;
+	size_t width = le_get32(data, 4), height = le_get32(data, 8);
+	if (!width || !height || width > (size - collision_offset)
+			/ DK4_GRID_SUBDIVISIONS / DK4_GRID_SUBDIVISIONS / height)
+		goto fail;
+	parsed.width = width * DK4_GRID_SUBDIVISIONS;
+	parsed.height = height * DK4_GRID_SUBDIVISIONS;
+	size_t cells = parsed.width * parsed.height;
+	if (cells > SIZE_MAX / sizeof(*parsed.selection))
+		goto fail;
+	parsed.selection = malloc(cells * sizeof(*parsed.selection));
+	if (!parsed.selection)
+		goto fail;
+	memset(parsed.selection, UINT8_MAX, cells * sizeof(*parsed.selection));
+	for (size_t i = region_count; i > 0; i--) {
+		const uint8_t *record = data + region_offset + (i - 1) * DK4_MAP_REGION_SIZE;
+		float x0 = read_float(record, 4), z0 = read_float(record, 12);
+		float x1 = read_float(record, 16), z1 = read_float(record, 24);
+		if (!isfinite(x0) || !isfinite(z0) || !isfinite(x1) || !isfinite(z1))
+			goto fail;
+		if (record[0] == UINT8_MAX)
+			continue;
+		size_t col0 = region_bound(x0, parsed.width), col1 = region_bound(x1, parsed.width);
+		size_t row0 = region_bound(z0, parsed.height), row1 = region_bound(z1, parsed.height);
+		for (size_t row = row0; row < row1; row++) {
+			for (size_t col = col0; col < col1; col++) {
+				struct dk4_map_cell *cell = &parsed.selection[row * parsed.width + col];
+				for (size_t slot = 0; slot < sizeof(cell->ids); slot++) {
+					if (cell->ids[slot] == UINT8_MAX) {
+						cell->ids[slot] = record[0];
+						break;
+					}
+				}
+			}
+		}
+	}
+	parsed.collision = malloc(cells);
+	if (!parsed.collision)
+		goto fail;
+	memcpy(parsed.collision, data + collision_offset, cells);
 	dk4_map_free(map);
 	*map = parsed;
 	return true;
+fail:
+	dk4_map_free(&parsed);
+	return false;
 }
 
 void dk4_map_free(struct dk4_map *map)
 {
 	free(map->objects);
 	free(map->actors);
+	free(map->selection);
+	free(map->collision);
 	*map = (struct dk4_map){0};
 }

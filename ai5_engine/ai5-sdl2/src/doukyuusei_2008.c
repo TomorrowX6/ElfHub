@@ -5387,23 +5387,23 @@ static void dk4_util_loading(struct param_list *params)
 	gfx_update();
 }
 
-static void dk4_present_scene(void)
+static bool dk4_render_scene(float *depth, uint16_t *selection)
 {
 	if (!dk4_scene_visible || !dk4_scene.mesh_count ||
 			dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
-		return;
+		return false;
 	SDL_Surface *overlay = gfx_get_overlay(DK4_SCENE_OVERLAY);
 	SDL_Surface *frame = SDL_CreateRGBSurfaceWithFormat(0, dk4_viewport.w,
 			dk4_viewport.h, 32, SDL_PIXELFORMAT_RGBA32);
 	if (!frame)
-		return;
+		return false;
 	size_t count = (size_t)frame->w * frame->h;
-	float *depth = xmalloc(count * sizeof(*depth));
+	float *scratch = depth ? NULL : xmalloc(count * sizeof(*scratch));
 	struct cg target = {.metrics = {.w = frame->w, .h = frame->h}, .pixels = frame->pixels};
 	dk4_scene_alpha_cut = fmaxf(0.0f, dk4_scene_alpha_cut - 0.04f);
 	unsigned alpha_cut = (unsigned)(dk4_scene_alpha_cut * 255.0f);
-	dk4_scene_render(&dk4_scene, &target, depth, alpha_cut);
-	free(depth);
+	dk4_scene_render(&dk4_scene, &target, depth ? depth : scratch, selection, alpha_cut);
+	free(scratch);
 	SDL_SetSurfaceBlendMode(frame, SDL_BLENDMODE_NONE);
 	SDL_FillRect(overlay, NULL, 0);
 	SDL_Rect dst = dk4_viewport;
@@ -5411,6 +5411,80 @@ static void dk4_present_scene(void)
 	SDL_FreeSurface(frame);
 	gfx_overlay_enable(DK4_SCENE_OVERLAY);
 	gfx_update();
+	return true;
+}
+
+static void dk4_present_scene(void)
+{
+	dk4_render_scene(NULL, NULL);
+}
+
+static uint16_t dk4_scene_selection(const float *depth, const uint16_t *selection)
+{
+	unsigned sx, sy;
+	cursor_get_pos(&sx, &sy);
+	int px = (int)sx - dk4_viewport.x, py = (int)sy - dk4_viewport.y;
+	if (px < 0 || py < 0 || px >= dk4_viewport.w || py >= dk4_viewport.h)
+		return UINT16_MAX;
+	size_t i = (size_t)py * dk4_viewport.w + px;
+	if (selection[i] != UINT16_MAX)
+		return selection[i];
+
+	float x, z;
+	if (!dk4_scene_unproject(&dk4_scene, dk4_viewport.w, dk4_viewport.h, px, py, depth[i], &x, &z))
+		return UINT16_MAX;
+	return dk4_map_pick(&dk4_scene.map, x, z);
+}
+
+static uint16_t dk4_run_scene(void)
+{
+	if (!dk4_scene.mesh_count || dk4_viewport.w <= 0 || dk4_viewport.h <= 0)
+		return UINT16_MAX;
+
+	dk4_scene_visible = true;
+	size_t count = (size_t)dk4_viewport.w * dk4_viewport.h;
+	float *depth = xmalloc(count * sizeof(*depth));
+	uint16_t *selection = xmalloc(count * sizeof(*selection));
+	bool redraw = true, activate_was_down = true;
+	uint16_t result = UINT16_MAX;
+	while (!vm_restart_requested()) {
+		if (redraw || dk4_scene_alpha_cut > 0.0f) {
+			if (!dk4_render_scene(depth, selection))
+				break;
+			redraw = false;
+		}
+		vm_peek();
+		if (vm_restart_requested())
+			break;
+		bool activate = input_down(INPUT_ACTIVATE);
+		if (activate && !activate_was_down) {
+			result = dk4_scene_selection(depth, selection);
+			if (result != UINT16_MAX)
+				break;
+		}
+		activate_was_down = activate;
+
+		int turn = (int)input_down(INPUT_RIGHT) - (int)input_down(INPUT_LEFT);
+		int move = (int)input_down(INPUT_UP) - (int)input_down(INPUT_DOWN);
+		if (turn) {
+			dk4_scene.yaw = fmodf(dk4_scene.yaw + 2.0f * turn, 360.0f);
+			redraw = true;
+		}
+		if (move) {
+			float yaw = dk4_scene.yaw * (float)(M_PI / 180.0);
+			float x = dk4_scene.x + sinf(yaw) * (0.12f * move);
+			float z = dk4_scene.z + cosf(yaw) * (0.12f * move);
+			if (dk4_map_can_walk(&dk4_scene.map, x, z)) {
+				dk4_scene.x = x;
+				dk4_scene.z = z;
+				redraw = true;
+			}
+		}
+		vm_delay(16);
+	}
+	free(selection);
+	free(depth);
+	return result;
 }
 
 static float dk4_world_coord(struct param_list *params, unsigned index)
@@ -5433,13 +5507,19 @@ static void dk4_util_scene(struct param_list *params)
 		}
 		return;
 	}
+	if (op == 1) {
+		uint16_t result = dk4_run_scene();
+		if (!vm_restart_requested())
+			mem_set_var16(21, result);
+		return;
+	}
+	if (op == 2) {
+		dk4_unload_scene();
+		return;
+	}
 	if (!dk4_scene.mesh_count)
 		return;
 	switch (op) {
-	case 1:
-		dk4_unload_scene();
-		mem_set_var16(18, 0);
-		break;
 	case 3:
 		dk4_scene.x = dk4_world_coord(params, 2);
 		dk4_scene.z = dk4_world_coord(params, 3);

@@ -17,14 +17,23 @@ struct dk4_map_actor {
 	size_t placement;
 };
 
+struct dk4_map_cell {
+	uint8_t ids[4];
+};
+
 struct dk4_map {
 	struct dk4_map_object *objects;
 	size_t object_count;
 	struct dk4_map_actor *actors;
 	size_t actor_count;
+	struct dk4_map_cell *selection;
+	uint8_t *collision;
+	size_t width, height;
 };
 
 bool dk4_map_decode(struct dk4_map *map, const uint8_t *data, size_t size);
+uint16_t dk4_map_pick(const struct dk4_map *map, float x, float z);
+bool dk4_map_can_walk(const struct dk4_map *map, float x, float z);
 void dk4_map_free(struct dk4_map *map);
 
 #endif
