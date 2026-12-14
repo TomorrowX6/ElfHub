@@ -4260,7 +4260,9 @@ static void ryuukitan_util_title_menu(struct param_list *params)
 	case 1: {
 		unsigned rows[5];
 		unsigned count = ryuukitan_menu_rows(rows);
-		unsigned selected = UINT16_MAX;
+		unsigned pointer_x, pointer_y;
+		cursor_get_pos(&pointer_x, &pointer_y);
+		unsigned selected = d2008_a6_lookup(pointer_x, pointer_y, mem_get_sysvar32(3));
 		bool activate = input_down(INPUT_ACTIVATE);
 		bool cancel = input_down(INPUT_CANCEL);
 		bool up = input_down(INPUT_UP);
@@ -4272,7 +4274,12 @@ static void ryuukitan_util_title_menu(struct param_list *params)
 			vm_peek();
 			unsigned x, y;
 			cursor_get_pos(&x, &y);
-			unsigned hit = d2008_a6_lookup(x, y, mem_get_sysvar32(3));
+			unsigned hit = selected;
+			if (x != pointer_x || y != pointer_y) {
+				hit = d2008_a6_lookup(x, y, mem_get_sysvar32(3));
+				pointer_x = x;
+				pointer_y = y;
+			}
 			bool next_up = input_down(INPUT_UP);
 			bool next_down = input_down(INPUT_DOWN);
 			if ((next_up && !up) || (next_down && !down)) {
