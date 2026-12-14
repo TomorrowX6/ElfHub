@@ -2463,6 +2463,18 @@ static void ek_get_cursor_segment(struct param_list *params)
 	_sys_get_cursor_segment(x, y, off);
 }
 
+static void yukino2_get_cursor_segment(struct param_list *params)
+{
+	if (params->nr_params >= 3) {
+		ek_get_cursor_segment(params);
+		return;
+	}
+	uint32_t off = mem_get_sysvar32(mes_sysvar32_a6_offset);
+	if (off >= offsetof(struct memory, file_data))
+		off -= offsetof(struct memory, file_data);
+	_sys_get_cursor_segment(vm_expr_param(params, 0), vm_expr_param(params, 1), off);
+}
+
 static void ek_overlay(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
@@ -3048,6 +3060,23 @@ static void yukino_util_27(struct param_list *params)
 		generic_24bit_compose24(params);
 }
 
+static void yukino2_util_50(struct param_list *params)
+{
+	if (params->nr_params < 4 || mem_get_var4(0x0fc1) != 0)
+		return;
+	unsigned layer = vm_expr_param(params, 1);
+	if (vm_expr_param(params, 3) == 255)
+		return;
+
+	// The script uses flag 0x0fc2 to choose a background copy instead of an overlay.
+	if (layer == 0 || (layer == 255
+			&& mem_get_sysvar16(mes_sysvar16_cg_x) == 0
+			&& mem_get_sysvar16(mes_sysvar16_cg_y) == 0
+			&& mem_get_sysvar16(mes_sysvar16_cg_w) == gfx_view.w
+			&& mem_get_sysvar16(mes_sysvar16_cg_h) == gfx_view.h))
+		mem_set_var4(0x0fc2, 2);
+}
+
 static void yukino2_stmt_line_mark(void)
 {
 	struct param_list params = {0};
@@ -3200,7 +3229,7 @@ struct game game_yukinojou2 = {
 		[11] = sys_wait,
 		[12] = sys_set_text_colors_direct,
 		[13] = sys_farcall,
-		[14] = ek_get_cursor_segment,
+		[14] = yukino2_get_cursor_segment,
 		[15] = sys_menu_get_no,
 		[16] = ai_shimai_get_time,
 		[17] = util_noop,
@@ -3225,7 +3254,7 @@ struct game game_yukinojou2 = {
 		[35]  = util_noop,
 		[39]  = util_noop,
 		[43]  = util_noop,
-		[50]  = util_noop,
+		[50]  = yukino2_util_50,
 		[53]  = util_noop,
 		[80]  = yukino_util_80,
 		[81]  = yukino_util_81,
