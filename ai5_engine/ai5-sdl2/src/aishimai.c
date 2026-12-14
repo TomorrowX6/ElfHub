@@ -1026,7 +1026,10 @@ static void ime_enable(void)
 	ime_reset();
 	ime_enabled = true;
 	memset(ime_buf, 0, sizeof(ime_buf));
+#ifndef __ANDROID__
+	// on Android the soft keyboard would cover the on-screen kana grid
 	SDL_StartTextInput();
+#endif
 }
 
 static void ime_disable(void)

@@ -660,8 +660,6 @@ void gfx_init(const char *name)
 #ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #endif
-	// name entry uses on-screen kana grids; the soft keyboard would cover them
-	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
 	Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_FULLSCREEN_DESKTOP;
 #else
 	Uint32 win_flags = SDL_WINDOW_RESIZABLE;
