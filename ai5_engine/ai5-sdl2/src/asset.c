@@ -27,6 +27,7 @@
 #include "ai5/lzss.h"
 
 #include "ai5.h"
+#include "ai5_encoding.h"
 #include "asset.h"
 #include "audio.h"
 #include "game.h"
@@ -114,7 +115,7 @@ static struct archive *open_arc(const char *name, unsigned flags)
 	return arc;
 }
 
-void asset_init(void)
+void asset_init(bool auto_select_mes)
 {
 	unsigned typ_flags = ARCHIVE_RAW;
 	unsigned mes_flags = ARCHIVE_CACHE;
@@ -133,7 +134,19 @@ void asset_init(void)
 		} \
 	}
 	ARC_OPEN(ASSET_BG,       bg,       typ_flags,  WARNING);
-	ARC_OPEN(ASSET_MES,      mes,      mes_flags,  WARNING);
+	const char *mes_name = config.file.mes.name;
+	if (auto_select_mes && ai5_target_game == GAME_SHUUSAKU && !game->is_generic
+			&& ai5_encoding_get() != AI5_ENC_CP932
+			&& (!mes_name || !strcasecmp(path_basename(mes_name), "MESSAGE.ARC"))) {
+		arc[ASSET_MES] = open_arc("MSG2CHS.ARC", mes_flags);
+		if (arc[ASSET_MES])
+			mes_name = "MSG2CHS.ARC";
+	}
+	if (!arc[ASSET_MES])
+		ARC_OPEN(ASSET_MES, mes, mes_flags, WARNING);
+	if (arc[ASSET_MES] && ai5_target_game == GAME_SHUUSAKU && !game->is_generic
+			&& mes_name && !strcasecmp(path_basename(mes_name), "MSG2CHS.ARC"))
+		ai5_encoding_lock_auto(AI5_ENC_CP936);
 	if (config.file.mes.arc && !arc[ASSET_MES]) {
 		static const char *const mes_fallbacks[] = {
 			"MES_CHS.ARC", "MES_CN.ARC", "MESCHN.ARC", "MES.CHS",

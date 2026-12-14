@@ -19,6 +19,7 @@ enum ai5_encoding ai5_encoding_parse(const char *str);
 const char *ai5_encoding_name(enum ai5_encoding enc);
 
 void ai5_encoding_reset_auto(void);
+void ai5_encoding_lock_auto(enum ai5_encoding enc);
 void ai5_encoding_probe_buffer(const uint8_t *data, size_t len);
 bool ai5_encoding_is_2byte(uint8_t b);
 unsigned ai5_encoding_char_len(const char *s);

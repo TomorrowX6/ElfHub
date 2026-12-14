@@ -249,6 +249,14 @@ void ai5_encoding_reset_auto(void)
 	ai5_encoding_clear_remap();
 }
 
+void ai5_encoding_lock_auto(enum ai5_encoding enc)
+{
+	if (ai5_encoding_get() != AI5_ENC_AUTO)
+		return;
+	atomic_store(&g_auto_enc, enc);
+	atomic_store(&g_auto_locked, true);
+}
+
 static inline bool is_sjis_lead(uint8_t b)
 {
 	return (b >= 0x81 && b <= 0x9F) || (b >= 0xE0 && b <= 0xFC);

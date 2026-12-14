@@ -2491,7 +2491,8 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 	}
 
 	// get ini filename if not specified
-	if (!ini_name)
+	bool auto_select_ini = !ini_name;
+	if (auto_select_ini)
 		ini_name = find_any_game_ini();
 
 	// parse ini file (missing/incomplete INI is filled by synthesize_default_archives below)
@@ -2555,7 +2556,7 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 
 	// initialize subsystems
 	srand((unsigned)time(NULL));
-	asset_init();
+	asset_init(auto_select_ini && (!ini_mes_arc_set || config.file.mes.arc));
 	if (ai5_encoding_get() != AI5_ENC_CP932) {
 		char *secdic_path = path_get_icase("mes_chs.bin");
 		if (secdic_path) {
