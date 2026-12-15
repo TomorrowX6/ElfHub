@@ -108,40 +108,44 @@ object ElfRuntimeUtils {
         }
     }
 
-    fun resolveFontPath(context: Context): String {
-        val userFontDir = AppStorage.fontsDir(context)
-        val userFont = userFontDir.listFiles()?.firstOrNull { f ->
-            if (!f.isFile || f.length() < 4096L) return@firstOrNull false
-            val low = f.name.lowercase(Locale.ROOT)
-            low.endsWith(".ttf") || low.endsWith(".otf") || low.endsWith(".ttc")
-        }
-        if (userFont != null) return userFont.absolutePath
+    private val DEFAULT_SYSTEM_FONT_CANDIDATES = arrayOf(
+        "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSerifCJK-Regular.ttc",
+        "/system/fonts/NotoSansSC-Regular.otf",
+        "/system/fonts/NotoSansHans-Regular.otf",
+        "/system/fonts/NotoSansJP-Regular.otf",
+        "/system/fonts/SEC-NotoSansCJK-Regular.ttc",
+        "/system/fonts/MiSans-Regular.ttf",
+        "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+        "/system/fonts/SysSans-Hans-Regular.ttf",
+        "/system/fonts/OPPOSans-Regular.ttf",
+        "/system/fonts/DroidSansFallback.ttf"
+    )
 
-        val systemCandidates = arrayOf(
-            "/system/fonts/NotoSansCJK-Regular.ttc",
-            "/system/fonts/NotoSerifCJK-Regular.ttc",
-            "/system/fonts/NotoSansSC-Regular.otf",
-            "/system/fonts/NotoSansHans-Regular.otf",
-            "/system/fonts/NotoSansJP-Regular.otf",
-            "/system/fonts/SEC-NotoSansCJK-Regular.ttc",
-            "/system/fonts/MiSans-Regular.ttf",
-            "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
-            "/system/fonts/SysSans-Hans-Regular.ttf",
-            "/system/fonts/OPPOSans-Regular.ttf",
-            "/system/fonts/DroidSansFallback.ttf"
-        )
+    @JvmOverloads
+    fun resolveFontPath(
+        context: Context,
+        customFontPath: String? = null,
+        systemCandidates: Array<String> = DEFAULT_SYSTEM_FONT_CANDIDATES,
+        systemFontsDir: File = File("/system/fonts")
+    ): String {
+        val explicit = customFontPath?.trim().orEmpty()
+        if (explicit.isNotEmpty()) {
+            val customFile = File(explicit)
+            if (customFile.isFile) return customFile.absolutePath
+        }
+
         for (path in systemCandidates) {
             if (File(path).isFile) return path
         }
-        val sysFontsDir = File("/system/fonts")
-        if (sysFontsDir.isDirectory) {
-            val scanned = sysFontsDir.listFiles()
+        if (systemFontsDir.isDirectory) {
+            val scanned = systemFontsDir.listFiles()
                 ?.asSequence()
                 ?.filter { f ->
                     if (!f.isFile) return@filter false
                     val name = f.name
                     val low = name.lowercase(Locale.ROOT)
-                    val extOk = low.endsWith(".ttf") || low.endsWith(".otf") || low.endsWith(".ttc")
+                    val extOk = low.endsWith(".ttf") || low.endsWith(".otf") || low.endsWith(".ttc") || low.endsWith(".otc")
                     extOk && (
                         low.contains("cjk") ||
                             low.contains("hans") ||
@@ -153,8 +157,17 @@ object ElfRuntimeUtils {
                 ?.firstOrNull()
             if (scanned != null) return scanned.absolutePath
         }
-        val roboto = File("/system/fonts/Roboto-Regular.ttf")
+        val roboto = File(systemFontsDir, "Roboto-Regular.ttf")
         if (roboto.isFile) return roboto.absolutePath
+
+        // Last-resort fallback only when no system font exists on the device at all.
+        val userFontDir = AppStorage.fontsDir(context)
+        val userFont = userFontDir.listFiles()
+            ?.asSequence()
+            ?.filter { f -> f.isFile && GameFontSettings.isSupportedFontName(f.name) && f.length() > 0L }
+            ?.sortedBy { it.name }
+            ?.firstOrNull()
+        if (userFont != null) return userFont.absolutePath
         return ""
     }
 

@@ -1099,8 +1099,17 @@ static void yuno_eng_draw_text(const char *text)
 static void yuno_draw_text(const char *text)
 {
 	if (yuno_eng) {
-		yuno_eng_draw_text(text);
-		return;
+		bool has_non_ascii = false;
+		for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+			if (*p >= 0x80u) {
+				has_non_ascii = true;
+				break;
+			}
+		}
+		if (!has_non_ascii) {
+			yuno_eng_draw_text(text);
+			return;
+		}
 	}
 
 	vm_draw_text(text, 8);

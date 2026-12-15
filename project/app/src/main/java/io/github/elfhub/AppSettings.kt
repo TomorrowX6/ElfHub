@@ -17,6 +17,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
+import android.view.ContextThemeWrapper
 import android.widget.Toast
 import java.io.File
 import java.io.FileInputStream
@@ -395,7 +396,7 @@ object AppSettings {
 
     fun effectiveLocale(context: Context): Locale = resolveLocale(context)
 
-    fun wrapThemeContext(base: Context): Context {
+    private fun buildThemeOverrideConfiguration(base: Context): Configuration? {
         val mode = getThemeMode(base)
         val desiredNightBits = when (mode) {
             THEME_LIGHT -> Configuration.UI_MODE_NIGHT_NO
@@ -414,7 +415,7 @@ object AppSettings {
             (desiredLocale.country.isEmpty() || currentLocale.country == desiredLocale.country)
         val forceExplicitNightContext = mode != THEME_AUTO && desiredNightBits != Configuration.UI_MODE_NIGHT_UNDEFINED
 
-        if (nightMatches && localeMatches && !forceExplicitNightContext) return base
+        if (nightMatches && localeMatches && !forceExplicitNightContext) return null
 
         val overrideCfg = Configuration(currentCfg)
         if (!nightMatches || forceExplicitNightContext) {
@@ -424,7 +425,21 @@ object AppSettings {
             overrideCfg.setLocale(desiredLocale)
             overrideCfg.setLayoutDirection(desiredLocale)
         }
+        return overrideCfg
+    }
+
+    fun wrapThemeContext(base: Context): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base) ?: return base
         return base.createConfigurationContext(overrideCfg)
+    }
+
+    fun wrapDialogContext(base: Context, themeRes: Int = resolveThemeRes(base)): Context {
+        val overrideCfg = buildThemeOverrideConfiguration(base)
+        return ContextThemeWrapper(base, themeRes).apply {
+            if (overrideCfg != null) {
+                applyOverrideConfiguration(overrideCfg)
+            }
+        }
     }
 
     // --- Sorting, Favorites, Onboarding, Storage ---
@@ -1069,7 +1084,7 @@ sealed class StorageMigrationState {
 }
 
 object AppStorage {
-    private val MIGRATE_SUBDIRS = listOf("games", "saves", "fonts", "screenshots")
+    private val MIGRATE_SUBDIRS = listOf("games", "saves", "save_backups", "fonts", "screenshots")
     private const val MIGRATE_COPY_BUF_BYTES = 256 * 1024
     private const val MIGRATE_SPACE_MARGIN_BYTES = 32L * 1024L * 1024L
     private const val MIGRATE_PARALLEL_FILE_MAX_BYTES = 4L * 1024L * 1024L
@@ -1380,6 +1395,7 @@ object AppStorage {
     }
     fun gameSaveDirPath(context: Context, gameId: String): File = File(File(rootDir(context), "saves"), gameId)
     fun gameSaveDir(context: Context, gameId: String): File = File(savesRootDir(context), gameId).apply { mkdirs() }
+    fun backupDir(context: Context, gameId: String): File = File(File(rootDir(context), "save_backups"), gameId)
     fun screenshotsDir(context: Context): File = File(rootDir(context), "screenshots").apply { mkdirs() }
     fun cacheDir(context: Context): File = File(context.cacheDir, "elfhub_tmp").apply { mkdirs() }
     fun iconCacheDir(context: Context): File = File(context.cacheDir, "game_icons").apply { mkdirs() }

@@ -359,26 +359,29 @@ internal object ErrorReportKit {
         }
     }
 
+    fun findLatestErrorLogFile(context: Context): File? {
+        val newestPrimary = (collectLogCandidates(context, "last_error.log") + collectCrashLogCandidates(context))
+            .filter { it.isFile && it.length() > 0L }
+            .maxWithOrNull(compareBy<File> { effectiveCrashTimeMs(it) }.thenBy { it.lastModified() })
+        val newestHistory = collectCrashHistoryCandidates(context)
+            .filter { it.isFile && it.length() > 0L }
+            .maxByOrNull { it.lastModified() }
+        return when {
+            newestPrimary != null && newestHistory != null ->
+                if (newestHistory.lastModified() > newestPrimary.lastModified() + 5_000L) newestHistory else newestPrimary
+            newestPrimary != null -> newestPrimary
+            newestHistory != null -> newestHistory
+            else -> null
+        }
+    }
+
     fun showLatestOrEmpty(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
         val appCtx = activity.applicationContext
         val actRef = WeakReference(activity)
         scanExecutor.execute {
             val report = runCatching {
-                val newestCrash = collectCrashLogCandidates(appCtx)
-                    .filter { it.isFile && it.length() > 0L }
-                    .maxWithOrNull(compareBy<File> { effectiveCrashTimeMs(it) }.thenBy { it.lastModified() })
-                val newestHistory = collectCrashHistoryCandidates(appCtx)
-                    .filter { it.isFile && it.length() > 0L }
-                    .maxByOrNull { it.lastModified() }
-                val targetFile = when {
-                    newestCrash != null && newestHistory != null ->
-                        if (newestHistory.lastModified() > newestCrash.lastModified() + 5_000L) newestHistory else newestCrash
-                    newestCrash != null -> newestCrash
-                    newestHistory != null -> newestHistory
-                    else -> null
-                }
-                targetFile?.let { buildFromLogFile(appCtx, it) }
+                findLatestErrorLogFile(appCtx)?.let { buildFromLogFile(appCtx, it) }
             }.getOrNull()
             mainHandler.post {
                 val target = actRef.get() ?: return@post
@@ -391,6 +394,40 @@ internal object ErrorReportKit {
                 }
             }
         }
+    }
+
+    /**
+     * Builds an in-memory synthetic error report for testing the report viewer/export UI
+     * without overwriting any real persisted `last_error.log`.
+     */
+    fun buildDeveloperTestReport(context: Context): ReportData {
+        val appCtx = context.applicationContext ?: context
+        val lctx = AppSettings.wrapThemeContext(appCtx)
+        val now = System.currentTimeMillis()
+        val tsHuman = formatHumanTime(now)
+        val report = buildString {
+            append("============================================================\n")
+            append("ElfHub Error Report (Developer Test)\n")
+            append("============================================================\n")
+            append("Timestamp   : ").append(tsHuman).append('\n')
+            append("App         : ElfHub ").append(appVersionLabel(lctx)).append('\n')
+            append("Device      : ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL)
+                .append(" · Android ").append(Build.VERSION.RELEASE)
+                .append(" · SDK ").append(Build.VERSION.SDK_INT).append('\n')
+            append("Process     : ").append(currentProcessName(appCtx))
+                .append(" (pid=").append(Process.myPid()).append(")\n")
+            append("Crash Type  : DEVELOPER DIAGNOSTIC TEST\n")
+            append("Error       : Synthetic test error generated from Developer Settings\n")
+            append("============================================================\n")
+        }
+        DeveloperLogger.logIfEnabled(appCtx, "ErrorReportKit", "INFO", "Generated synthetic test error report")
+        return DeveloperLogger.buildReportData(
+            kind = ErrorKind.RUNTIME,
+            subtitle = "DEVELOPER DIAGNOSTIC TEST",
+            summary = "Synthetic test error generated from Developer Settings",
+            fullText = report,
+            filePrefix = "ElfHub_TestError"
+        )
     }
 
     fun buildFromGameMessageBox(
@@ -539,8 +576,8 @@ internal object ErrorReportKit {
         )
     }
 
-    fun showReportDialog(activity: Activity, report: ReportData) {
-        if (activity.isFinishing || activity.isDestroyed) return
+    fun showReportDialog(activity: Activity, report: ReportData): Dialog? {
+        if (activity.isFinishing || activity.isDestroyed) return null
         activeStandaloneDialog?.let { prev ->
             if (prev.isShowing) {
                 try {
@@ -574,6 +611,7 @@ internal object ErrorReportKit {
         )
         activeStandaloneDialog = dlg
         activeStandaloneDialogOwner = if (dlg != null) WeakReference(activity) else null
+        return dlg
     }
 
     fun showInGameErrorDialog(

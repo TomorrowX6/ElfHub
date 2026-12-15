@@ -104,7 +104,10 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         findViewById<View>(R.id.btn_hub_mod_manager).setOnClickListener { openModManager() }
         findViewById<View>(R.id.btn_hub_folder_info).setOnClickListener { showFolderInfoDialog() }
         findViewById<View>(R.id.btn_hub_save_manager).setOnClickListener { openSaveManager() }
+        findViewById<View>(R.id.btn_hub_font_settings).setOnClickListener { openFontSettings() }
+        findViewById<View>(R.id.btn_hub_ai_translate).setOnClickListener { openAiTranslateSettings() }
         findViewById<View>(R.id.btn_hub_gamepad_settings).setOnClickListener { openGamepadSettings() }
+        findViewById<View>(R.id.btn_hub_touch_guide).setOnClickListener { openTouchGuide() }
 
         handleRestoreDialogIntent(intent)
         refreshState()
@@ -172,6 +175,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
         renderInstallState(InstallManager.state)
         ErrorReportKit.checkAndShowPendingCrash(this)
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null
             action()
@@ -370,7 +374,10 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             UiKit.styleActionRow(findViewById(R.id.btn_hub_mod_manager), R.drawable.ic_extension, rowAccent)
             UiKit.styleActionRow(folderBtn, R.drawable.ic_folder_open, rowAccent)
             UiKit.styleActionRow(findViewById(R.id.btn_hub_save_manager), R.drawable.ic_save, rowAccent)
+            UiKit.styleActionRow(findViewById(R.id.btn_hub_font_settings), R.drawable.ic_font, rowAccent)
+            UiKit.styleActionRow(findViewById(R.id.btn_hub_ai_translate), R.drawable.ic_language, rowAccent)
             UiKit.styleActionRow(findViewById(R.id.btn_hub_gamepad_settings), R.drawable.ic_gamepad, rowAccent)
+            UiKit.styleActionRow(findViewById(R.id.btn_hub_touch_guide), R.drawable.ic_touch_guide, rowAccent)
             if (installed) {
                 UiKit.styleTonalAccentButton(findViewById(R.id.btn_hub_switch_encoding), item.accentColor)
                 UiKit.styleTonalAccentButton(findViewById(R.id.btn_hub_switch_engine), item.accentColor)
@@ -639,18 +646,28 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             return
         }
         val runningId = AppSettings.getRunningGameId(this)
-        if (ElfRuntimeUtils.isGameProcessRunning(this) && runningId != null && runningId != g.entry.id) {
+        val gameRunning = ElfRuntimeUtils.isGameProcessRunning(this)
+        if (gameRunning && runningId != null && runningId != g.entry.id) {
             showOtherGameRunningDialog(runningId, g, root)
             return
         }
-        startGameActivityNow(g, root)
+        if (gameRunning && runningId == g.entry.id) {
+            startGameActivityNow(g, root)
+            return
+        }
+        val saveDir = AppStorage.gameSaveDirPath(this, g.entry.id)
+        WebDavSettingsDialog.syncBeforeLaunch(this, saveDir) {
+            WebDavSaveSync.markGameSessionStarted(this, saveDir)
+            startGameActivityNow(g, root)
+        }
     }
 
-    private fun buildGameLaunchIntent(g: InstalledGame, root: File): Intent {
+    internal fun buildGameLaunchIntent(g: InstalledGame, root: File): Intent {
         val saveDir = AppStorage.gameSaveDirPath(this, g.entry.id)
         val effEngine = g.effectiveEngine(this)
         val effEncoding = g.effectiveEncoding(this)
         val title = g.entry.localizedTitle(this)
+        val customFont = GameFontSettings.resolveFont(this, g.entry.id)?.absolutePath.orEmpty()
         val ai5Id = if (effEngine == ElfEngine.AI5WIN) {
             g.ai5GameId
                 ?: g.entry.ai5GameId
@@ -667,6 +684,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             putExtra(ElfGameActivity.EXTRA_ENCODING, effEncoding)
             putExtra(ElfGameActivity.EXTRA_AI5_GAME_ID, ai5Id)
             putExtra(ElfGameActivity.EXTRA_GAME_TITLE, title)
+            putExtra(ElfGameActivity.EXTRA_GAME_FONT, customFont)
         }
     }
 
@@ -744,7 +762,11 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 }
                 if (!ElfRuntimeUtils.isGameProcessRunning(this@GameHubActivity) || attempts >= 18) {
                     pendingLaunchRunnable = null
-                    startGameActivityNow(targetGame, targetRoot)
+                    val saveDir = AppStorage.gameSaveDirPath(this@GameHubActivity, targetGame.entry.id)
+                    WebDavSettingsDialog.syncBeforeLaunch(this@GameHubActivity, saveDir) {
+                        WebDavSaveSync.markGameSessionStarted(this@GameHubActivity, saveDir)
+                        startGameActivityNow(targetGame, targetRoot)
+                    }
                 } else {
                     attempts++
                     mainHandler.postDelayed(this, 80L)
@@ -872,12 +894,46 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         })
     }
 
+    private fun openFontSettings() {
+        if (AppStorage.isMigrationInProgress()) {
+            AppStorage.notifyMigrationInProgress(this)
+            return
+        }
+        startActivity(Intent(this, FontSettingsActivity::class.java).apply {
+            putExtra(FontSettingsActivity.EXTRA_GAME_ID, gameId)
+            putExtra(FontSettingsActivity.EXTRA_GAME_KEY, gameId)
+            putExtra(FontSettingsActivity.EXTRA_GAME_TITLE, entry.localizedTitle(this@GameHubActivity))
+        })
+    }
+
+    private fun openAiTranslateSettings() {
+        if (AppStorage.isMigrationInProgress()) {
+            AppStorage.notifyMigrationInProgress(this)
+            return
+        }
+        startActivity(Intent(this, AiTranslateSettingsActivity::class.java).apply {
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_KEY, gameId)
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_ID, gameId)
+            putExtra(AiTranslateSettingsActivity.EXTRA_GAME_TITLE, entry.localizedTitle(this@GameHubActivity))
+        })
+    }
+
     private fun openGamepadSettings() {
         startActivity(Intent(this, GamepadSettingsActivity::class.java).apply {
             putExtra(GamepadSettingsActivity.EXTRA_GAME_ID, gameId)
             putExtra(GamepadSettingsActivity.EXTRA_PROFILE_KEY, gameId)
             putExtra(GamepadSettingsActivity.EXTRA_GAME_TITLE, entry.localizedTitle(this@GameHubActivity))
         })
+    }
+
+    private fun openTouchGuide() {
+        val effEngine = currentGame?.effectiveEngine(this) ?: entry.engine
+        TouchControlsGuide.showDialog(
+            activity = this,
+            initialEngine = TouchControlsGuide.fromGameEngine(effEngine),
+            accentColor = entry.accentColor,
+            onDialogCreated = { trackDialog(it) }
+        )
     }
 
     private fun showEncodingPicker() {

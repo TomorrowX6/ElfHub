@@ -374,6 +374,46 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/row_settings_touch_guide"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_row_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="58dp"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="8dp">
+
+                <ImageView
+                    android:id="@+id/icon_settings_touch_guide"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/settings_touch_guide"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <ImageView
+                    android:id="@+id/chevron_settings_touch_guide"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_chevron_right"
+                    android:tint="@color/ui_text_tertiary" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/row_settings_gamepad"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -735,6 +775,53 @@
             </LinearLayout>
 
             <LinearLayout
+                android:id="@+id/row_settings_webdav"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_row_action"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="58dp"
+                android:orientation="horizontal"
+                android:paddingStart="14dp"
+                android:paddingTop="8dp"
+                android:paddingEnd="12dp"
+                android:paddingBottom="8dp">
+
+                <ImageView
+                    android:id="@+id/icon_settings_webdav"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:importantForAccessibility="no" />
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="14dp"
+                    android:layout_weight="1"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="@string/settings_webdav_sync"
+                    android:textColor="@color/ui_text_primary"
+                    android:textSize="15sp" />
+
+                <TextView
+                    android:id="@+id/value_settings_webdav"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="6dp"
+                    android:textColor="@color/ui_text_secondary"
+                    android:textSize="13.5sp" />
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_chevron_right"
+                    android:tint="@color/ui_text_tertiary" />
+            </LinearLayout>
+
+            <LinearLayout
                 android:id="@+id/row_settings_clear_cache"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -809,34 +896,25 @@
             android:showDividers="middle">
 
             <Button
-                android:id="@+id/btn_settings_qq_group"
+                android:id="@+id/btn_settings_error_log"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/action_qq_group" />
+                android:text="@string/action_error_log" />
 
             <Button
-                android:id="@+id/btn_settings_error_logs"
+                android:id="@+id/btn_settings_developer"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/action_error_logs" />
+                android:text="@string/action_developer_settings" />
 
             <Button
-                android:id="@+id/btn_settings_licenses"
+                android:id="@+id/btn_settings_about"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/action_licenses" />
+                android:text="@string/action_about" />
         </LinearLayout>
-
-        <TextView
-            android:id="@+id/text_settings_version"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="18dp"
-            android:gravity="center"
-            android:textColor="@color/ui_text_tertiary"
-            android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>

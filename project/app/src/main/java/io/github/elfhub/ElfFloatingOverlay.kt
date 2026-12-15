@@ -19,12 +19,13 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.libsdl.app.SDLActivity
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * AliceHub-styled draggable in-game floating button (ElfHub crest icon + live speed badge)
+ * Draggable in-game floating button (ElfHub crest icon + live speed badge)
  * plus a rich dual-engine quick menu triggered from the floating button or Android Back button.
  */
 class ElfFloatingOverlay(
@@ -42,6 +43,7 @@ class ElfFloatingOverlay(
     private val onSpeedChanged: (Int) -> Unit,
     private val onToggleVirtualPad: () -> Boolean,
     private val onOpenGamepadConfig: () -> Unit,
+    private val onOpenTouchGuide: () -> Unit = {},
     private val onScreenshot: () -> Unit,
     private val onReturnToTitle: () -> Unit,
     private val onExitGame: () -> Unit
@@ -383,6 +385,91 @@ class ElfFloatingOverlay(
             virtualPadVisible = onToggleVirtualPad()
         }
         entries += activity.getString(R.string.ingame_gamepad) to { onOpenGamepadConfig() }
+        entries += activity.getString(R.string.settings_touch_guide) to { onOpenTouchGuide() }
+
+        val aiCfg = activity.currentAiTranslateEffectiveConfig()
+        val aiModeShort = if (aiCfg.isInjectMode) {
+            GamepadBridge.tr(activity, "注入", "注入", "Inject")
+        } else {
+            GamepadBridge.tr(activity, "浮窗", "字幕", "Overlay")
+        }
+        val aiLabel = if (activity.isAiTranslateEnabled()) {
+            GamepadBridge.tr(
+                activity,
+                "AI 翻译 · 开（$aiModeShort）",
+                "AI 翻訳 · ON（$aiModeShort）",
+                "AI Translate · ON ($aiModeShort)"
+            )
+        } else {
+            GamepadBridge.tr(activity, "AI 翻译 · 关", "AI 翻訳 · OFF", "AI Translate · OFF")
+        }
+        entries += aiLabel to {
+            val updated = activity.toggleAiTranslateEnabled()
+            val enabledNow = updated.enabled
+            val modeNow = if (updated.isInjectMode) {
+                GamepadBridge.tr(activity, "注入", "注入", "Inject")
+            } else {
+                GamepadBridge.tr(activity, "浮窗", "字幕", "Overlay")
+            }
+            val msg = when {
+                enabledNow && !updated.isReadyToTranslate() ->
+                    activity.getString(R.string.ai_translate_overlay_need_setup)
+                enabledNow ->
+                    GamepadBridge.tr(
+                        activity,
+                        "AI 翻译已开启（$modeNow）",
+                        "AI 翻訳 ON（$modeNow）",
+                        "AI Translate ON ($modeNow)"
+                    )
+                else ->
+                    GamepadBridge.tr(activity, "AI 翻译已关闭", "AI 翻訳 OFF", "AI Translate OFF")
+            }
+            val duration = if (enabledNow && !updated.isReadyToTranslate()) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            Toast.makeText(activity, msg, duration).show()
+        }
+        if (activity.isAiOverlayActive()) {
+            val transLabel = if (activity.isAiOverlayTransparent()) {
+                GamepadBridge.tr(
+                    activity,
+                    "译文透明模式（仅译文）· 开",
+                    "透明字幕モード（訳文のみ）· ON",
+                    "Transparent Subtitle · ON"
+                )
+            } else {
+                GamepadBridge.tr(
+                    activity,
+                    "译文透明模式（仅译文）· 关",
+                    "透明字幕モード（訳文のみ）· OFF",
+                    "Transparent Subtitle · OFF"
+                )
+            }
+            entries += transLabel to {
+                val updated = activity.toggleAiOverlayTransparent()
+                Toast.makeText(
+                    activity,
+                    if (updated.overlayTransparent) {
+                        GamepadBridge.tr(activity, "已开启透明模式（仅显示译文）", "透明モードON（訳文のみ表示）", "Transparent mode ON")
+                    } else {
+                        GamepadBridge.tr(activity, "已关闭透明模式（恢复控制栏）", "透明モードOFF（ツールバー表示）", "Transparent mode OFF")
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            val lockLabel = if (activity.isAiOverlayLocked()) {
+                GamepadBridge.tr(activity, "译文位置锁定 · 开", "字幕位置ロック · ON", "Subtitle Position Lock · ON")
+            } else {
+                GamepadBridge.tr(activity, "译文位置锁定 · 关", "字幕位置ロック · OFF", "Subtitle Position Lock · OFF")
+            }
+            entries += lockLabel to {
+                val updated = activity.toggleAiOverlayLocked()
+                Toast.makeText(
+                    activity,
+                    if (updated.overlayLocked) activity.getString(R.string.ai_translate_locked_toast)
+                    else activity.getString(R.string.ai_translate_unlocked_toast),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
 
         entries += activity.getString(R.string.ingame_screenshot) to { onScreenshot() }
         if (engine == ElfEngine.AI6WIN) {

@@ -285,6 +285,7 @@ class LauncherActivity : ThemedActivity() {
         renderUpdateBanner()
         checkPublicStorageState()
         ErrorReportKit.checkAndShowPendingCrash(this)
+        WebDavSaveSync.flushPendingExitUploadAsync(this)
         AppUpdater.resumePendingInstall(this)
         pendingPostResumeAction?.let { action ->
             pendingPostResumeAction = null

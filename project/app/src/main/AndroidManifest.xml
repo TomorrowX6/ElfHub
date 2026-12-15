@@ -29,6 +29,7 @@
         android:allowBackup="false"
         android:largeHeap="true"
         android:hasFragileUserData="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true">
 
         <meta-data
@@ -78,6 +79,19 @@
             android:exported="false" />
 
         <activity
+            android:name="io.github.elfhub.FontSettingsActivity"
+            android:label="@string/action_font_settings"
+            android:parentActivityName="io.github.elfhub.GameHubActivity"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.elfhub.AiTranslateSettingsActivity"
+            android:label="@string/action_ai_translate"
+            android:parentActivityName="io.github.elfhub.GameHubActivity"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:exported="false" />
+
+        <activity
             android:name="io.github.elfhub.ModManagerActivity"
             android:label="@string/mod_mgr_activity_title"
             android:parentActivityName="io.github.elfhub.GameHubActivity"
@@ -106,9 +120,28 @@
             android:exported="false" />
 
         <activity
+            android:name="io.github.elfhub.DeveloperSettingsActivity"
+            android:label="@string/action_developer_settings"
+            android:parentActivityName="io.github.elfhub.SettingsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.elfhub.RenderTestActivity"
+            android:label="@string/dev_render_test_title"
+            android:parentActivityName="io.github.elfhub.DeveloperSettingsActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
+            android:exported="false" />
+
+        <activity
+            android:name="io.github.elfhub.AboutActivity"
+            android:label="@string/action_about"
+            android:parentActivityName="io.github.elfhub.SettingsActivity"
+            android:exported="false" />
+
+        <activity
             android:name="io.github.elfhub.LicensesMenuActivity"
             android:label="@string/action_licenses"
-            android:parentActivityName="io.github.elfhub.SettingsActivity"
+            android:parentActivityName="io.github.elfhub.AboutActivity"
             android:exported="false" />
 
         <activity

@@ -1,4 +1,5 @@
 #include "ai6_runtime.h"
+#include "ai6_ai_translate.h"
 #include <SDL.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -125,6 +126,7 @@ static void drain_cmds(Ai6Runtime *rt, int paused) {
             if (g_cmds[cur].type == CMD_QUIT) {
                 rt->mode = AI6_MODE_QUIT;
                 atomic_store(&g_quit_requested, 1);
+                ai6_ai_set_quit_requested(1);
                 break;
             }
             cur = (cur + 1) % 64;
@@ -151,7 +153,7 @@ static void drain_cmds(Ai6Runtime *rt, int paused) {
         case CMD_RETURN_TITLE: ai6_runtime_return_title(rt); break;
         case CMD_SCREENSHOT:   ai6_runtime_save_bmp(rt, c.path); break;
         case CMD_SEND_KEY:     ai6_runtime_key(rt, c.arg0, c.arg1); break;
-        case CMD_QUIT:         rt->mode = AI6_MODE_QUIT; atomic_store(&g_quit_requested, 1); break;
+        case CMD_QUIT:         rt->mode = AI6_MODE_QUIT; atomic_store(&g_quit_requested, 1); ai6_ai_set_quit_requested(1); break;
         default: break;
         }
         if (!cmd_lock()) return;
@@ -165,15 +167,18 @@ static int SDLCALL app_event_watch(void *userdata, SDL_Event *ev) {
     case SDL_APP_WILLENTERBACKGROUND:
     case SDL_APP_DIDENTERBACKGROUND:
         atomic_store(&g_app_paused, 1);
+        ai6_ai_set_app_paused(1);
         /* Wait for any in-flight SDL_Renderer/SDL_Texture operation before Android tears down EGL */
         render_lock();
         render_unlock();
         break;
     case SDL_APP_DIDENTERFOREGROUND:
         atomic_store(&g_app_paused, 0);
+        ai6_ai_set_app_paused(0);
         break;
     case SDL_APP_TERMINATING:
         atomic_store(&g_quit_requested, 1);
+        ai6_ai_set_quit_requested(1);
         break;
     default:
         break;
@@ -240,7 +245,7 @@ JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi6SendKey(JN
     (void)e; (void)c; EngineCmd cmd = { CMD_SEND_KEY, (int)key, down ? 1 : 0, "" }; push_cmd(&cmd);
 }
 JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi6Quit(JNIEnv *e, jclass c) {
-    (void)e; (void)c; atomic_store(&g_quit_requested, 1); EngineCmd cmd = { CMD_QUIT, 0, 0, "" }; push_cmd(&cmd);
+    (void)e; (void)c; atomic_store(&g_quit_requested, 1); ai6_ai_set_quit_requested(1); EngineCmd cmd = { CMD_QUIT, 0, 0, "" }; push_cmd(&cmd);
 }
 #endif
 
@@ -349,6 +354,8 @@ int main(int argc, char **argv) {
 
     atomic_store(&g_quit_requested, 0);
     atomic_store(&g_app_paused, 0);
+    ai6_ai_set_quit_requested(0);
+    ai6_ai_set_app_paused(0);
     atomic_store(&g_skip_auto_state, 0);
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS) != 0) {
@@ -492,6 +499,7 @@ int main(int argc, char **argv) {
             case SDL_QUIT:
             case SDL_APP_TERMINATING:
                 atomic_store(&g_quit_requested, 1);
+                ai6_ai_set_quit_requested(1);
                 break;
             case SDL_APP_WILLENTERBACKGROUND:
                 /* g_app_paused is written exclusively by app_event_watch */

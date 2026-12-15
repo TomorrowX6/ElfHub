@@ -14,6 +14,7 @@ set(CORE_SOURCES
     ai6_mov.c
     ai6_vm.c
     ai6_encoding.c
+    ai6_ai_translate.c
     ai6_font.c
     ai6_audio.c
     ai6_save.c

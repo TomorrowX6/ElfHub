@@ -26,6 +26,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "anim.h"
 #include "asset.h"
@@ -318,6 +319,16 @@ static void aiwm_draw_text(const char *_text)
 
 	texthook_push(_text);
 
+	char ai_buf[VM_TXT_BUF_SIZE];
+	bool ai_pushed = false;
+	int ai_prev_enc = -1;
+	if (ai5_ai_inject_is_enabled() &&
+			ai5_ai_translate_for_inject(_text, AI5_ENC_AUTO, ai_buf, sizeof(ai_buf))) {
+		_text = ai_buf;
+		ai_prev_enc = ai5_encoding_push_override(AI5_ENC_UTF8);
+		ai_pushed = true;
+	}
+
 	const uint8_t *text = (const uint8_t *)_text;
 	const uint16_t surface = mem_get_sysvar16(mes_sysvar16_dst_surface);
 	SDL_Surface *overlay = game->id == GAME_KAWARAZAKIKE && surface == 0
@@ -335,6 +346,10 @@ static void aiwm_draw_text(const char *_text)
 		bool zenkaku = SJIS_2BYTE(*text);
 		const uint8_t *next = (const uint8_t *)sjis_char2unicode((const char *)text, &ch);
 		/* '％' (U+FF05) = newline */
+		if (ch == '\r') {
+			text = next;
+			continue;
+		}
 		if (ch == 0xFF05 || ch == '\n') {
 			text = next;
 			x = start_x;
@@ -362,6 +377,8 @@ static void aiwm_draw_text(const char *_text)
 
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y);
+	if (ai_pushed)
+		ai5_encoding_pop_override(ai_prev_enc);
 }
 
 static void aiwm_unprefixed_error(void)

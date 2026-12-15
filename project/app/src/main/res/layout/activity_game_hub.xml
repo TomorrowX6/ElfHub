@@ -291,11 +291,32 @@
                 android:text="@string/action_save_manager" />
 
             <Button
+                android:id="@+id/btn_hub_font_settings"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_font_settings" />
+
+            <Button
+                android:id="@+id/btn_hub_ai_translate"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/action_ai_translate" />
+
+            <Button
                 android:id="@+id/btn_hub_gamepad_settings"
                 style="@style/Widget.Launcher.ActionRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/settings_gamepad" />
+
+            <Button
+                android:id="@+id/btn_hub_touch_guide"
+                style="@style/Widget.Launcher.ActionRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/settings_touch_guide" />
         </LinearLayout>
     </LinearLayout>
 </ScrollView>

@@ -46,8 +46,8 @@ import java.util.Locale
 /**
  * Dual-engine SDL2 runtime activity running in the isolated `:game` process.
  * Loads either `libai6_engine.so` (AI6WIN) or `libai5_engine.so` (AI5WIN) based on EXTRA_ENGINE.
- * Provides AliceHub's floating in-game quick menu, VirtualGamepadView (with 3D Exploration D-Pad preset),
- * physical Bluetooth/USB gamepad routing, and crash report integration.
+ * Provides ElfHub's floating in-game quick menu, VirtualGamepadView (with 3D Exploration D-Pad preset),
+ * physical Bluetooth/USB gamepad routing, developer debug HUD, and crash report integration.
  */
 class ElfGameActivity : SDLActivity() {
     companion object {
@@ -59,6 +59,12 @@ class ElfGameActivity : SDLActivity() {
         const val EXTRA_ENCODING = "EXTRA_ENCODING"
         const val EXTRA_AI5_GAME_ID = "EXTRA_AI5_GAME_ID"
         const val EXTRA_GAME_TITLE = "EXTRA_GAME_TITLE"
+        const val EXTRA_GAME_FONT = "EXTRA_GAME_FONT"
+
+        @JvmStatic
+        fun appendDeveloperEngineArgs(args: MutableList<String>, config: DeveloperConfig.Config) {
+            args.addAll(DeveloperConfig.parseExtraArgs(config.extraEngineArgs))
+        }
     }
 
     private data class LaunchConfig(
@@ -69,7 +75,8 @@ class ElfGameActivity : SDLActivity() {
         val encoding: String,
         val ai5GameId: String,
         val hasExplicitAi5GameId: Boolean,
-        val gameTitle: String
+        val gameTitle: String,
+        val customFontPath: String
     )
 
     private val launchConfigLock = Any()
@@ -88,7 +95,10 @@ class ElfGameActivity : SDLActivity() {
     private var gamepadView: VirtualGamepadView? = null
     private var cursorOverlay: VirtualCursorOverlayView? = null
     private var floatingOverlay: ElfFloatingOverlay? = null
+    private var aiTranslatorOverlay: FloatingTranslatorOverlay? = null
+    private var developerDebugHud: DeveloperDebugHud? = null
     private var gamepadConfigDialog: AlertDialog? = null
+    private var touchGuideDialog: AlertDialog? = null
     private var exitConfirmDialog: Dialog? = null
     private var currentGamepadProfile: GamepadProfile = GamepadProfile()
     private var backInvokedCallback: Any? = null
@@ -176,6 +186,11 @@ class ElfGameActivity : SDLActivity() {
             val resolvedTitle = src?.getStringExtra(EXTRA_GAME_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
                 ?: fallbackGame?.entry?.localizedTitle(this)
                 ?: ElfRuntimeUtils.entryFor(this, resolvedGameId).localizedTitle(this)
+            val resolvedCustomFont = if (src != null && src.hasExtra(EXTRA_GAME_FONT)) {
+                src.getStringExtra(EXTRA_GAME_FONT)?.trim().orEmpty()
+            } else {
+                GameFontSettings.resolveFont(this, resolvedGameId)?.absolutePath.orEmpty()
+            }
 
             val cfg = LaunchConfig(
                 gameId = resolvedGameId,
@@ -185,7 +200,8 @@ class ElfGameActivity : SDLActivity() {
                 encoding = resolvedEncoding,
                 ai5GameId = resolvedAi5Id,
                 hasExplicitAi5GameId = hasExplicitAi5,
-                gameTitle = resolvedTitle
+                gameTitle = resolvedTitle,
+                customFontPath = resolvedCustomFont
             )
             launchConfig = cfg
             return cfg
@@ -218,9 +234,26 @@ class ElfGameActivity : SDLActivity() {
                 sd.parentFile?.let { AppStorage.ensureNoMedia(it) }
             }
         }
-        val fontPath = ElfRuntimeUtils.resolveFontPath(this)
+        val devCfg = DeveloperConfig.load(this)
+        val fontPath = ElfRuntimeUtils.resolveFontPath(this, cfg.customFontPath)
         val crashLogPath = File(getExternalFilesDir(null) ?: filesDir, "crash.log").absolutePath
         runCatching { SDLActivity.nativeSetenv("ELFHUB_CRASH_LOG_PATH", crashLogPath) }
+        if (devCfg.fullLogEnabled) {
+            runCatching {
+                val fullLogPath = DeveloperLogger.fullLogFile(this).absolutePath
+                SDLActivity.nativeSetenv("ELFHUB_FULL_LOG_PATH", fullLogPath)
+            }
+        }
+        if (devCfg.sdlVerboseLog) {
+            runCatching { SDLActivity.nativeSetenv("SDL_EVENT_LOGGING", "1") }
+        }
+        when (devCfg.vsyncOverride) {
+            DeveloperConfig.VSYNC_ON -> runCatching { SDLActivity.nativeSetenv("SDL_RENDER_VSYNC", "1") }
+            DeveloperConfig.VSYNC_OFF -> runCatching { SDLActivity.nativeSetenv("SDL_RENDER_VSYNC", "0") }
+        }
+        if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
+            runCatching { SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride) }
+        }
         val args = mutableListOf(
             "--game-dir", cfg.gameDir,
             "--save-dir", cfg.saveDir,
@@ -255,6 +288,13 @@ class ElfGameActivity : SDLActivity() {
             }
             args += "--controller-disable"
         }
+        appendDeveloperEngineArgs(args, devCfg)
+        DeveloperLogger.logIfEnabled(
+            this,
+            TAG,
+            "INFO",
+            "Launch engine=${cfg.engineMode.id} gameId=${cfg.gameId} font=$fontPath args=${args.joinToString(" ")}"
+        )
         return args.toTypedArray()
     }
 
@@ -341,12 +381,18 @@ class ElfGameActivity : SDLActivity() {
         floatingOverlay?.refreshSpeedBadge()
         syncSkipAndAutoFromNative()
         reloadGamepadProfile()
+        aiTranslatorOverlay?.onActivityResume()
     }
 
     override fun onPause() {
+        aiTranslatorOverlay?.onActivityPause()
         cancelFullscreenFollowUps()
         resetSkipAndAutoLatches(notifyNative = !exitRequested)
         releaseAllRuntimeInputs()
+        val sd = saveDir
+        if (sd.isNotBlank()) {
+            WebDavSaveSync.triggerBackgroundUploadAsync(this, File(sd))
+        }
         super.onPause()
     }
 
@@ -459,6 +505,12 @@ class ElfGameActivity : SDLActivity() {
         exitConfirmDialog = null
         try { if (gamepadConfigDialog?.isShowing == true) gamepadConfigDialog?.dismiss() } catch (_: Throwable) {}
         gamepadConfigDialog = null
+        try { if (touchGuideDialog?.isShowing == true) touchGuideDialog?.dismiss() } catch (_: Throwable) {}
+        touchGuideDialog = null
+        developerDebugHud?.detach()
+        developerDebugHud = null
+        aiTranslatorOverlay?.destroy()
+        aiTranslatorOverlay = null
         floatingOverlay?.detach()
         AppSettings.clearRunningGameIdSync(this)
         GamepadBridge.flushPendingSaves()
@@ -500,6 +552,7 @@ class ElfGameActivity : SDLActivity() {
     private fun hasActiveOverlayDialog(): Boolean =
         exitConfirmDialog?.isShowing == true ||
             gamepadConfigDialog?.isShowing == true ||
+            touchGuideDialog?.isShowing == true ||
             floatingOverlay?.isMenuShowing() == true
 
     private fun cancelFullscreenFollowUps() {
@@ -613,7 +666,7 @@ class ElfGameActivity : SDLActivity() {
         val now = SystemClock.uptimeMillis()
         if (now - lastBackDispatchMs < 350L) return
         lastBackDispatchMs = now
-        // Back opens the AliceHub Floating Menu overlay (which includes Exit to ElfHub)
+        // Back opens the ElfHub Floating Menu overlay (which includes Exit to ElfHub)
         if (floatingOverlay?.isMenuShowing() == true) {
             showExitConfirmDialog()
         } else {
@@ -918,6 +971,7 @@ class ElfGameActivity : SDLActivity() {
                 saved.virtual.enabled
             },
             onOpenGamepadConfig = { openGamepadConfigDialog() },
+            onOpenTouchGuide = { openTouchGuideDialog() },
             onScreenshot = { captureScreenshot() },
             onReturnToTitle = {
                 ElfEngineBridge.returnTitleSafe()
@@ -926,7 +980,13 @@ class ElfGameActivity : SDLActivity() {
             onExitGame = { showExitConfirmDialog() }
         )
         floatingOverlay = overlay
+        ensureAiTranslatorAttached()
         overlay.attach(root)
+
+        val devCfg = DeveloperConfig.load(this)
+        if (devCfg.showPerfHud || devCfg.showTouchDebug) {
+            developerDebugHud = DeveloperDebugHud(this, engineMode.displayName, devCfg).also { it.attach() }
+        }
 
         GamepadBridge.onCursorUpdated = { cx, cy, cw, ch, vis ->
             cursorOverlay?.updateCanvasPosition(cx, cy, cw, ch, vis)
@@ -969,6 +1029,58 @@ class ElfGameActivity : SDLActivity() {
         currentGamepadProfile = loaded
         gamepadView?.setProfile(loaded)
         floatingOverlay?.setVirtualPadVisible(loaded.virtual.enabled)
+    }
+
+    private fun ensureAiTranslatorAttached() {
+        if (isDestroyed) return
+        if (aiTranslatorOverlay == null) {
+            aiTranslatorOverlay = FloatingTranslatorOverlay(this).also { it.attach(initiallyResumed = true) }
+        }
+    }
+
+    fun currentAiTranslateGameKey(): String? =
+        AiTranslateConfig.normalizeGameKey(gameId)
+
+    fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
+        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+
+    fun isAiTranslateEnabled(): Boolean =
+        currentAiTranslateEffectiveConfig().enabled
+
+    fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun isAiOverlayActive(): Boolean =
+        currentAiTranslateEffectiveConfig().let { it.enabled && !it.isInjectMode }
+
+    fun isAiOverlayTransparent(): Boolean =
+        currentAiTranslateEffectiveConfig().overlayTransparent
+
+    fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
+    }
+
+    fun isAiOverlayLocked(): Boolean =
+        currentAiTranslateEffectiveConfig().overlayLocked
+
+    fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
+        val key = currentAiTranslateGameKey()
+        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
+        ensureAiTranslatorAttached()
+        aiTranslatorOverlay?.reloadConfigAndSync()
+        return updated.effectiveForGame(key)
     }
 
     private fun openGamepadConfigDialog() {
@@ -1046,6 +1158,34 @@ class ElfGameActivity : SDLActivity() {
             gamepadConfigDialog = dlg
         } catch (_: WindowManager.BadTokenException) {
         }
+    }
+
+    private fun openTouchGuideDialog() {
+        if (isFinishing || isDestroyed) return
+        val accent = ElfRuntimeUtils.entryFor(this, gameId).accentColor
+        try { if (touchGuideDialog?.isShowing == true) touchGuideDialog?.dismiss() } catch (_: Throwable) {}
+        val dlg = try {
+            TouchControlsGuide.showDialog(
+                activity = this,
+                initialEngine = TouchControlsGuide.fromGameEngine(engineMode),
+                accentColor = accent,
+                immersiveFullscreen = true,
+                onDialogCreated = { created ->
+                    created.setOnDismissListener {
+                        if (touchGuideDialog === created) touchGuideDialog = null
+                        reapplyImmersiveFullscreen(scheduleFollowUps = true)
+                    }
+                }
+            )
+        } catch (_: WindowManager.BadTokenException) {
+            null
+        }
+        touchGuideDialog = dlg
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        developerDebugHud?.observeTouch(ev)
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

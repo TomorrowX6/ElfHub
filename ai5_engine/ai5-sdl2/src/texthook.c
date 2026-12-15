@@ -25,8 +25,9 @@
 
 #include "memory.h"
 #include "texthook.h"
+#include "ai5_ai_translate.h"
 
-#define TEXTHOOK_BUF_SIZE 512
+#define TEXTHOOK_BUF_SIZE 2048
 static char texthook_buf[TEXTHOOK_BUF_SIZE] = {0};
 static unsigned texthook_buf_ptr = 0;
 bool texthook_buffered = true;
@@ -36,17 +37,22 @@ uint16_t prev_y = 0;
 
 void texthook_commit(void)
 {
-	if (!config.texthook_clipboard && !config.texthook_stdout)
+	bool ai_capture = ai5_ai_capture_is_enabled();
+	if (!config.texthook_clipboard && !config.texthook_stdout && !ai_capture)
 		return;
 	if (!texthook_buf_ptr)
 		return;
 
 	string utf8 = sjis_cstring_to_utf8(texthook_buf, texthook_buf_ptr);
-	utf8 = string_concat_cstring(utf8, "\n");
-	if (config.texthook_clipboard)
-		SDL_SetClipboardText(utf8);
-	if (config.texthook_stdout)
-		NOTICE("%s", utf8);
+	if (ai_capture)
+		ai5_ai_capture_push('F', utf8);
+	if (config.texthook_clipboard || config.texthook_stdout) {
+		utf8 = string_concat_cstring(utf8, "\n");
+		if (config.texthook_clipboard)
+			SDL_SetClipboardText(utf8);
+		if (config.texthook_stdout)
+			NOTICE("%s", utf8);
+	}
 	string_free(utf8);
 	texthook_buf_ptr = 0;
 	texthook_buf[0] = '\0';
@@ -54,7 +60,7 @@ void texthook_commit(void)
 
 void texthook_push(const char *text)
 {
-	if (!config.texthook_clipboard && !config.texthook_stdout)
+	if (!config.texthook_clipboard && !config.texthook_stdout && !ai5_ai_capture_is_enabled())
 		return;
 
 	// commit if drawing text to a new location

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="row_webdav_games" type="id" />
+    <item name="btn_webdav_test" type="id" />
+    <item name="btn_webdav_sync_now" type="id" />
+</resources>

@@ -21,6 +21,8 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_ai_translate.h"
+#include "ai5_encoding.h"
 #include "game.h"
 #include "gfx_private.h"
 #include "gfx.h"
@@ -238,9 +240,21 @@ void gfx_text_init(const char *font_path, int face)
 	if (font_path && font_path[0] && file_exists(font_path)) {
 		// XXX: we override the default face for msgothic on yuno-eng
 		int face_eng = face;
-		if (!strcasecmp(path_basename(font_path), "msgothic.ttc")) {
+		const char *base = path_basename(font_path);
+		if (base && !strcasecmp(base, "msgothic.ttc")) {
 			if (face < 0)
 				face_eng = 1; // MS PGothic
+		} else if (base && (!strcasecmp(base, "NotoSansCJK-Regular.ttc") ||
+				!strcasecmp(base, "NotoSerifCJK-Regular.ttc"))) {
+			/* Prefer Simplified Chinese face (index 2) for Cai5*, CP936/UTF-8, or AI inject;
+			 * open_font() automatically falls back to face 0 if the TTC has fewer faces. */
+			if (face < 0 && ((game && game_is_cai5(game->id)) ||
+					ai5_encoding_effective() == AI5_ENC_CP936 ||
+					ai5_encoding_effective() == AI5_ENC_UTF8 ||
+					ai5_ai_inject_is_enabled())) {
+				face = 2;
+				face_eng = 2;
+			}
 		}
 		if (face < 0) face = 0;
 		if (face_eng < 0) face_eng = 0;

@@ -30,6 +30,7 @@
 
 #include "ai5.h"
 #include "ai5_android.h"
+#include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "ai5_secdic.h"
 #include "anim.h"
@@ -866,6 +867,17 @@ void vm_draw_text(const char *text, unsigned mult)
 	uint16_t y = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
 	bool last_char_is_close = false;
 	while (*text) {
+		if (*text == '\r') {
+			text++;
+			continue;
+		}
+		if (*text == '\n') {
+			text++;
+			x = start_x;
+			y += line_space;
+			last_char_is_close = false;
+			continue;
+		}
 		int ch;
 		bool zenkaku = SJIS_2BYTE(*text);
 		uint16_t this_char_space = zenkaku ? (char_space / mult): (char_space / (mult * 2));
@@ -1028,13 +1040,26 @@ static void vm_emit_zen_text(const char *str, enum ai5_encoding enc_override)
 
 	texthook_push(str);
 
+	const char *draw_str = str;
+	char ai_buf[VM_TXT_BUF_SIZE];
+	bool ai_pushed = false;
+	int ai_prev_enc = -1;
+	if (!vm_flag_is_on(FLAG_STRLEN) && ai5_ai_inject_is_enabled() &&
+			ai5_ai_translate_for_inject(str, AI5_ENC_AUTO, ai_buf, sizeof(ai_buf))) {
+		draw_str = ai_buf;
+		ai_prev_enc = ai5_encoding_push_override(AI5_ENC_UTF8);
+		ai_pushed = true;
+	}
+
 	if (mes_sysvar16_font_weight != MES_CODE_INVALID)
 		gfx_text_set_weight(mem_get_sysvar16(mes_sysvar16_font_weight));
 	if (game->draw_text_zen)
-		game->draw_text_zen(str);
+		game->draw_text_zen(draw_str);
 	else
-		vm_draw_text(str, 1);
+		vm_draw_text(draw_str, 1);
 
+	if (ai_pushed)
+		ai5_encoding_pop_override(ai_prev_enc);
 	if (enc_override != AI5_ENC_AUTO)
 		ai5_encoding_pop_override(prev_enc);
 }

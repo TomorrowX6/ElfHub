@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "ai6_runtime.h"
+#include "ai6_ai_translate.h"
 #include "ai6_lzss.h"
 #include "ai6_tables.h"
 #include "ai6_debris_tables.h"
@@ -3514,6 +3515,45 @@ static const char *rt_translate_text(const Ai6Runtime *rt, const char *raw,
     return raw;
 }
 
+static int ai6_translate_abort_cb(void *ud) {
+    const Ai6Runtime *rt = (const Ai6Runtime *)ud;
+    if (!rt) return 1;
+    if (rt->skip_mode || rt->key_ctrl || rt->mode == AI6_MODE_QUIT) return 1;
+    if (ai6_ai_is_quit_requested() || ai6_ai_is_app_paused()) return 1;
+    return 0;
+}
+
+static void ai6_translate_flush_stale_input(Ai6Runtime *rt) {
+    SDL_FlushEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP);
+    SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERUP);
+    if (rt) {
+        rt->mouse_clicked = 0;
+        rt->key_enter = 0;
+    }
+}
+
+static const char *ai6_translate_map_cb(void *ud, const char *raw, uint32_t text_off, Ai6Encoding *out_enc) {
+    Ai6Runtime *rt = (Ai6Runtime *)ud;
+    return rt_translate_text(rt, raw, text_off, 1, out_enc);
+}
+
+static void ai6_ai_prefetch_upcoming(Ai6Runtime *rt) {
+    if (!rt || !rt->vm || rt->skip_mode || rt->key_ctrl) return;
+    if (rt->vm->module < 0 || (unsigned)rt->vm->module >= rt->vm->module_count) return;
+    const Ai6Module *m = &rt->vm->modules[rt->vm->module];
+    if (!ai6_ai_prefetch_should_run(m, rt->vm->ip, SDL_GetTicks())) return;
+
+    char *items[AI6_AI_PREFETCH_MAX];
+    size_t count = ai6_ai_scan_upcoming_texts(
+        m, rt->vm->ip, rt->encoding, ai6_translate_map_cb, rt, items, AI6_AI_PREFETCH_MAX);
+    if (count > 0) {
+        ai6_ai_prefetch_batch((const char *const *)items, count, 0);
+        for (size_t i = 0; i < count; i++) {
+            free(items[i]);
+        }
+    }
+}
+
 static void collect_choices_from_list(Ai6Runtime *rt, int32_t list_id) {
     rt->choice_count = 0;
     rt->choice_hover = 0;
@@ -3560,6 +3600,45 @@ static void collect_choices_from_list(Ai6Runtime *rt, int32_t list_id) {
         if (!ci->label[0]) {
             snprintf(ci->label, sizeof(ci->label), "Option %d", rt->choice_count);
             ci->enc = AI6_ENC_UTF8;
+        }
+    }
+    if (ai6_ai_inject_is_enabled() && rt->choice_count > 0) {
+        char utf8_labels[AI6_MAX_CHOICES][512];
+        const char *batch_ptrs[AI6_MAX_CHOICES];
+        size_t batch_count = 0;
+        for (int i = 0; i < rt->choice_count; i++) {
+            Ai6ChoiceItem *ci = &rt->choices[i];
+            utf8_labels[i][0] = '\0';
+            if (!ci->label[0]) continue;
+            Ai6Encoding c_enc = (ci->enc == AI6_ENC_AUTO)
+                ? ai6_detect_text_encoding(ci->label, strlen(ci->label), rt->encoding)
+                : ci->enc;
+            size_t ulen = ai6_to_utf8(ci->label, strlen(ci->label), c_enc,
+                                      utf8_labels[i], sizeof(utf8_labels[i]));
+            if (ulen > 0) {
+                batch_ptrs[batch_count++] = utf8_labels[i];
+            }
+        }
+        if (batch_count > 0) {
+            ai6_ai_prefetch_batch(batch_ptrs, batch_count, 1);
+            int total_waited_ms = 0;
+            for (int i = 0; i < rt->choice_count; i++) {
+                if (!utf8_labels[i][0]) continue;
+                char translated[sizeof(rt->choices[0].label)];
+                int waited_ms = 0;
+                if (ai6_ai_translate_utf8(utf8_labels[i], 0, ai6_translate_abort_cb, rt,
+                                          translated, sizeof(translated), &waited_ms) &&
+                    translated[0]) {
+                    /* Replace display label only; NEVER modify ci->str_val */
+                    memcpy(rt->choices[i].label, translated, sizeof(rt->choices[i].label));
+                    rt->choices[i].label[sizeof(rt->choices[i].label) - 1] = '\0';
+                    rt->choices[i].enc = AI6_ENC_UTF8;
+                }
+                total_waited_ms += waited_ms;
+            }
+            if (total_waited_ms >= 20) {
+                ai6_translate_flush_stale_input(rt);
+            }
         }
     }
 }
@@ -6665,6 +6744,51 @@ static void handle_vm_text(Ai6Runtime *rt) {
         rt->msg_visible = 1;
         rt->frame_dirty = 1;
         return;
+    }
+
+    if ((ai6_ai_capture_is_enabled() || ai6_ai_inject_is_enabled()) && rt->cur_text_len > 0) {
+        Ai6Encoding eff_enc = (rt->cur_text_enc == AI6_ENC_AUTO)
+            ? ai6_detect_text_encoding(rt->cur_text, rt->cur_text_len, rt->encoding)
+            : rt->cur_text_enc;
+        char utf8_buf[2048];
+        size_t ulen = ai6_to_utf8(rt->cur_text, rt->cur_text_len, eff_enc, utf8_buf, sizeof(utf8_buf));
+        if (ulen > 0) {
+            if (ai6_ai_capture_is_enabled()) {
+                ai6_ai_capture_push('F', utf8_buf);
+            }
+            if (ai6_ai_inject_is_enabled()) {
+                int cache_only = (rt->skip_mode || rt->key_ctrl) ? 1 : 0;
+                if (!cache_only) {
+                    ai6_ai_prefetch_upcoming(rt);
+                }
+                char translated[sizeof(rt->cur_text)];
+                int waited_ms = 0;
+                if (ai6_ai_translate_utf8(utf8_buf, cache_only, ai6_translate_abort_cb, rt,
+                                          translated, sizeof(translated), &waited_ms) &&
+                    translated[0]) {
+                    size_t tr_len = strlen(translated);
+                    if (tr_len >= sizeof(rt->cur_text)) tr_len = sizeof(rt->cur_text) - 1u;
+                    memcpy(rt->cur_text, translated, tr_len);
+                    rt->cur_text[tr_len] = '\0';
+                    rt->cur_text_len = tr_len;
+                    rt->cur_text_enc = AI6_ENC_UTF8;
+                    rt->cur_text_cache_len = 0;
+
+                    char spk_u8[sizeof(rt->cur_speaker)];
+                    if (ai6_ai_parse_speaker_prefix(rt->cur_text, rt->cur_text_len, AI6_ENC_UTF8,
+                                                    spk_u8, sizeof(spk_u8), NULL)) {
+                        snprintf(rt->cur_speaker, sizeof(rt->cur_speaker), "%s", spk_u8);
+                    } else if (rt->cur_speaker[0] && eff_enc != AI6_ENC_UTF8) {
+                        ai6_to_utf8(rt->cur_speaker, strlen(rt->cur_speaker), eff_enc,
+                                    spk_u8, sizeof(spk_u8));
+                        snprintf(rt->cur_speaker, sizeof(rt->cur_speaker), "%s", spk_u8);
+                    }
+                }
+                if (waited_ms >= 20) {
+                    ai6_translate_flush_stale_input(rt);
+                }
+            }
+        }
     }
 
     push_backlog(rt, rt->cur_speaker, rt->cur_text, rt->cur_voice, rt->cur_text_enc);

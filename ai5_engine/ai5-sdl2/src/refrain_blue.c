@@ -30,6 +30,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "anim.h"
 #include "asset.h"
@@ -783,6 +784,144 @@ static void rb_exec_zenkaku(bool prefixed)
 	int hook_len = 0;
 	int wrapped = 0;
 
+	if (!strlen_mode && ai5_ai_inject_is_enabled()) {
+		/* Buffer complete NUL-terminated string first so we can translate before drawing. */
+		while (vm_peek_byte() != 0) {
+			uint8_t b0 = vm_read_byte();
+			if (enc == AI5_ENC_UTF8) {
+				char mb[5] = { (char)b0, 0, 0, 0, 0 };
+				int mlen = 1;
+				int extra = 0;
+				if ((b0 & 0xE0) == 0xC0) extra = 1;
+				else if ((b0 & 0xF0) == 0xE0) extra = 2;
+				else if ((b0 & 0xF8) == 0xF0) extra = 3;
+				for (int k = 0; k < extra && vm_peek_byte() != 0; k++)
+					mb[mlen++] = (char)vm_read_byte();
+				if (hook_len + mlen < VM_TXT_BUF_SIZE) {
+					memcpy(hook_buf + hook_len, mb, (size_t)mlen);
+					hook_len += mlen;
+				}
+			} else if (b0 < 0x80) {
+				if (hook_len + 1 < VM_TXT_BUF_SIZE)
+					hook_buf[hook_len++] = (char)b0;
+			} else {
+				if (vm_peek_byte() == 0)
+					break;
+				uint8_t b1 = vm_read_byte();
+				if (hook_len + 2 < VM_TXT_BUF_SIZE) {
+					hook_buf[hook_len++] = (char)b0;
+					hook_buf[hook_len++] = (char)b1;
+				}
+			}
+		}
+		(void)vm_read_byte(); /* Consume terminating 0x00 */
+
+		if (do_log)
+			vm_flag_off(FLAG_LOG);
+
+		hook_buf[hook_len] = '\0';
+		if (hook_len > 0)
+			texthook_push(hook_buf);
+
+		char ai_buf[VM_TXT_BUF_SIZE];
+		if (hook_len > 0 && ai5_ai_translate_for_inject(hook_buf, enc, ai_buf, sizeof(ai_buf))) {
+			int prev_enc = ai5_encoding_push_override(AI5_ENC_UTF8);
+			const char *p = ai_buf;
+			while (*p) {
+				if (*p == '\r') {
+					p++;
+					continue;
+				}
+				if (*p == '\n') {
+					p++;
+					cur_y += line_adv;
+					cur_x = start_x;
+					if (cur_y + line_adv > end_y) {
+						cur_y = start_y;
+						cur_x = start_x;
+					}
+					wrapped = 1;
+					continue;
+				}
+				if (wrapped == 1) {
+					if (!vm_flag_is_on(FLAG_LOG_ENABLE))
+						rb_backlog_line_count++;
+					wrapped = 0;
+				}
+				int uc = 0;
+				const char *next = ai5_char2unicode_enc(p, &uc, AI5_ENC_UTF8);
+				if (next <= p)
+					break;
+				p = next;
+				bool is_half = (uc >= 0 && uc < 0x80) || (uc >= 0xFF61 && uc <= 0xFF9F);
+				if (uc)
+					gfx_text_draw_glyph(cur_x, cur_y, dst_surf, (uint32_t)uc);
+				uint16_t step_x = is_half ? (uint16_t)max(char_adv / 2, 1) : char_adv;
+				cur_x += step_x;
+				if (cur_x + char_adv > end_x) {
+					cur_y += line_adv;
+					cur_x = start_x;
+					wrapped = 1;
+				}
+				if (cur_y + line_adv > end_y) {
+					cur_y = start_y;
+					cur_x = start_x;
+				}
+			}
+			ai5_encoding_pop_override(prev_enc);
+		} else {
+			/* Fallback: render original buffered bytes unchanged */
+			const uint8_t *p = (const uint8_t *)hook_buf;
+			const uint8_t *endp = p + hook_len;
+			while (p < endp && *p) {
+				if (wrapped == 1) {
+					if (!vm_flag_is_on(FLAG_LOG_ENABLE))
+						rb_backlog_line_count++;
+					wrapped = 0;
+				}
+				uint8_t b0 = *p++;
+				uint16_t step_x = char_adv;
+				if (enc == AI5_ENC_UTF8) {
+					const char *start = (const char *)(p - 1);
+					int uc = 0;
+					const char *next = ai5_char2unicode_enc(start, &uc, AI5_ENC_UTF8);
+					if (next > start)
+						p = (const uint8_t *)next;
+					bool is_half = (uc >= 0 && uc < 0x80) || (uc >= 0xFF61 && uc <= 0xFF9F);
+					if (uc)
+						gfx_text_draw_glyph(cur_x, cur_y, dst_surf, (uint32_t)uc);
+					step_x = is_half ? (uint16_t)max(char_adv / 2, 1) : char_adv;
+				} else if (b0 < 0x80) {
+					gfx_text_draw_glyph(cur_x, cur_y, dst_surf, (uint32_t)b0);
+					step_x = (uint16_t)max(char_adv / 2, 1);
+				} else {
+					if (p >= endp || *p == 0)
+						break;
+					uint8_t b1 = *p++;
+					uint16_t code = ((uint16_t)b0 << 8) | b1;
+					if (!rb_draw_main_glyph(dst_surf, cur_x, cur_y, code)) {
+						char pair[3] = { (char)b0, (char)b1, '\0' };
+						int uc = 0;
+						sjis_char2unicode(pair, &uc);
+						if (uc)
+							gfx_text_draw_glyph(cur_x, cur_y, dst_surf, (uint32_t)uc);
+					}
+				}
+				cur_x += step_x;
+				if (cur_x + char_adv > end_x) {
+					cur_y += line_adv;
+					cur_x = start_x;
+					wrapped = 1;
+				}
+				if (cur_y + line_adv > end_y) {
+					cur_y = start_y;
+					cur_x = start_x;
+				}
+			}
+		}
+		goto rb_zen_finish;
+	}
+
 	while (vm_peek_byte() != 0) {
 		if (!strlen_mode && wrapped == 1) {
 			if (!vm_flag_is_on(FLAG_LOG_ENABLE))
@@ -872,6 +1011,7 @@ static void rb_exec_zenkaku(bool prefixed)
 	if (hook_len > 0)
 		texthook_push(hook_buf);
 
+rb_zen_finish:
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, cur_x);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_y, cur_y);
 

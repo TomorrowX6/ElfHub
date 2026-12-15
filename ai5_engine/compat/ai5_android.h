@@ -12,6 +12,7 @@ extern "C" {
 
 extern atomic_bool g_ai5_quit_requested;
 extern atomic_bool g_ai5_skip_active;
+extern atomic_bool g_app_backgrounded;
 
 extern jmp_buf g_ai5_exit_jmp;
 extern bool g_ai5_exit_jmp_active;

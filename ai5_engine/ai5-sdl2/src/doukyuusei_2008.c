@@ -38,6 +38,7 @@
 
 #include "ai5.h"
 #include "ai5_android.h"
+#include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "asset.h"
 #include "audio.h"
@@ -604,6 +605,16 @@ static void d2008_draw_text_common(const char *text)
 
 	const char *p = text;
 	while (*p) {
+		if (*p == '\r') {
+			p++;
+			continue;
+		}
+		if (*p == '\n') {
+			p++;
+			x = start_x;
+			y += line_space;
+			continue;
+		}
 		int ch = 0;
 		bool zenkaku = SJIS_2BYTE(*p);
 		uint16_t step = zenkaku ? char_space : (uint16_t)max(1, char_space / 2);
@@ -681,10 +692,23 @@ static void d2008_unprefixed_text(void)
 {
 	char buf[VM_TXT_BUF_SIZE];
 	d2008_read_unprefixed_text(buf, sizeof(buf));
-	if (!d2008_capture_text && !(mem_get_sysvar16(mes_sysvar16_flags) & D2008_FLAG_STRLEN))
+	bool can_hook = !d2008_capture_text && !(mem_get_sysvar16(mes_sysvar16_flags) & D2008_FLAG_STRLEN);
+	if (can_hook)
 		texthook_push(buf);
+	const char *draw_str = buf;
+	char ai_buf[VM_TXT_BUF_SIZE];
+	bool ai_pushed = false;
+	int ai_prev_enc = -1;
+	if (can_hook && ai5_ai_inject_is_enabled() &&
+			ai5_ai_translate_for_inject(buf, AI5_ENC_AUTO, ai_buf, sizeof(ai_buf))) {
+		draw_str = ai_buf;
+		ai_prev_enc = ai5_encoding_push_override(AI5_ENC_UTF8);
+		ai_pushed = true;
+	}
 	gfx_text_set_weight(mem_get_sysvar16(mes_sysvar16_font_weight));
-	d2008_draw_text_common(buf);
+	d2008_draw_text_common(draw_str);
+	if (ai_pushed)
+		ai5_encoding_pop_override(ai_prev_enc);
 }
 
 static void d2008_stmt_txt(void)
@@ -818,6 +842,7 @@ static void d2008_stmt_menuexec(void)
 			mem_get_sysvar16(mes_sysvar16_flags) & ~D2008_FLAG_MENU_RETURN);
 
 	d2008_call_proc_if_defined(8);
+	texthook_commit();
 
 	bool prev_up = input_down(INPUT_UP);
 	bool prev_down = input_down(INPUT_DOWN);
@@ -2455,6 +2480,8 @@ static void d2008_sys_check_input(struct param_list *params)
 {
 	uint32_t idx = vm_expr_param(params, 0);
 	uint32_t expected = vm_expr_param(params, 1);
+	if (idx == 0)
+		texthook_commit();
 	uint32_t actual = d2008_input_state(idx) ? 1u : 0u;
 	mem_set_var32(18, actual == expected ? 1u : 0u);
 }
@@ -2567,6 +2594,7 @@ static void d2008_sys_backlog(struct param_list *params)
 		}
 		break;
 	case 2: // commit entry
+		texthook_commit();
 		if ((flags & D2008_FLAG_LOG_ENABLE) && (flags & D2008_FLAG_LOG_TEXT)) {
 			mem_set_sysvar16(mes_sysvar16_flags, flags & ~D2008_FLAG_LOG_TEXT);
 			if (d2008_backlog_count < D2008_BACKLOG_MAX) {
@@ -3848,6 +3876,7 @@ static void d2008_util_pattern_wipe(struct param_list *params)
 static void d2008_util_normal_select(struct param_list *params)
 {
 	(void)params;
+	texthook_commit();
 	struct d2008_menu_group *g = &d2008_menu_groups[100];
 	if (g->count == 0) {
 		mem_set_var16(13, 0);
