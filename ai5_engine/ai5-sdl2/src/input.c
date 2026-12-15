@@ -22,6 +22,7 @@
 #include "ai5_android.h"
 #include "cursor.h"
 #include "debug.h"
+#include "game.h"
 #include "input.h"
 #include "gfx_private.h"
 #include "vm.h"
@@ -59,11 +60,13 @@ static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
 // set on press, cleared once input_down() reports it: a tap whose down and up
 // arrive in one event batch must still be seen by a slow polling loop
 static bool key_press_pending[INPUT_NR_INPUTS] = {0};
+static uint32_t key_pulse_until[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
 // a touch moves the cursor and presses in one event; hold the press back for
 // one poll so hover-driven menus see the new cursor position first
 static bool touch_press_deferred = false;
 static bool touch_two_finger = false;
+static bool touch_hover_active = false;
 static int wheel_delta = 0;
 static vm_timer_t controller_poll_timer = 0;
 
@@ -76,9 +79,26 @@ static void input_clear_state(void)
 	memset(key_down, 0, sizeof(key_down));
 	memset(key_down_timestamp, 0, sizeof(key_down_timestamp));
 	memset(key_press_pending, 0, sizeof(key_press_pending));
+	memset(key_pulse_until, 0, sizeof(key_pulse_until));
 	touch_press_deferred = false;
 	touch_two_finger = false;
+	touch_hover_active = false;
 	wheel_delta = 0;
+}
+
+static void input_pulse_key(enum input_event_type type, uint32_t duration_ms)
+{
+	if (type == INPUT_NONE || type < 0 || type >= INPUT_NR_INPUTS)
+		return;
+	uint32_t until = SDL_GetTicks() + duration_ms;
+	if (!until)
+		until = 1;
+	key_pulse_until[type] = until;
+}
+
+static bool touch_uses_hover_click(void)
+{
+	return game && game->id == GAME_ISAKU && cursor_is_visible();
 }
 
 int input_wheel_consume(void)
@@ -518,10 +538,14 @@ void handle_events(void)
 			key_down[INPUT_ACTIVATE] = false;
 			key_down_timestamp[INPUT_ACTIVATE] = 0;
 			key_press_pending[INPUT_ACTIVATE] = false;
+			key_pulse_until[INPUT_ACTIVATE] = 0;
+			touch_press_deferred = false;
 			key_down[INPUT_CANCEL] = false;
 			key_down_timestamp[INPUT_CANCEL] = 0;
 			key_press_pending[INPUT_CANCEL] = false;
+			key_pulse_until[INPUT_CANCEL] = 0;
 			touch_two_finger = false;
+			touch_hover_active = false;
 			if (game && game->handle_event)
 				game->handle_event(&e);
 			continue;
@@ -551,11 +575,13 @@ void handle_events(void)
 			break;
 		case SDL_MOUSEMOTION:
 			ai5_touch_clear_active();
+			cursor_mark_dirty();
 			break;
 		case SDL_MOUSEBUTTONDOWN:
 			if (e.button.windowID != 0 && e.button.windowID != gfx.window_id)
 				break;
 			ai5_touch_clear_active();
+			cursor_mark_dirty();
 			mouse_event(&e.button, true);
 			break;
 		case SDL_MOUSEBUTTONUP:
@@ -568,14 +594,24 @@ void handle_events(void)
 			if (!touch_map_logical(e.tfinger.x, e.tfinger.y, &lx, &ly))
 				break;
 			ai5_touch_set_pos(lx, ly);
+			cursor_mark_dirty();
 			if (SDL_GetNumTouchFingers(e.tfinger.touchId) >= 2) {
 				touch_two_finger = true;
+				touch_hover_active = false;
 				input_key_event(INPUT_ACTIVATE, false);
 				key_down_timestamp[INPUT_ACTIVATE] = 0;
 				key_press_pending[INPUT_ACTIVATE] = false;
+				key_pulse_until[INPUT_ACTIVATE] = 0;
+				touch_press_deferred = false;
 				input_key_event(INPUT_CANCEL, true);
+			} else if (touch_uses_hover_click()) {
+				/* Point-and-click cursor scenes (Isaku): touch & drag previews hotspots
+				 * and cursor icons live; lifting the finger triggers the click. */
+				touch_two_finger = false;
+				touch_hover_active = true;
 			} else {
 				touch_two_finger = false;
+				touch_hover_active = false;
 				ai5_touch_mark_tap();
 				input_key_event(INPUT_ACTIVATE, true);
 				touch_press_deferred = true;
@@ -587,16 +623,24 @@ void handle_events(void)
 			if (!touch_map_logical(e.tfinger.x, e.tfinger.y, &lx, &ly))
 				break;
 			ai5_touch_set_pos(lx, ly);
+			cursor_mark_dirty();
 			break;
 		}
 		case SDL_FINGERUP: {
 			unsigned lx, ly;
-			if (touch_map_logical(e.tfinger.x, e.tfinger.y, &lx, &ly))
+			if (touch_map_logical(e.tfinger.x, e.tfinger.y, &lx, &ly)) {
 				ai5_touch_set_pos(lx, ly);
+				cursor_mark_dirty();
+			}
 			if (touch_two_finger) {
 				input_key_event(INPUT_CANCEL, false);
+				touch_hover_active = false;
 				if (SDL_GetNumTouchFingers(e.tfinger.touchId) == 0)
 					touch_two_finger = false;
+			} else if (touch_hover_active) {
+				touch_hover_active = false;
+				ai5_touch_mark_tap();
+				input_pulse_key(INPUT_ACTIVATE, 80);
 			} else {
 				input_key_event(INPUT_ACTIVATE, false);
 			}
@@ -721,6 +765,12 @@ bool input_down(enum input_event_type type)
 		key_press_pending[type] = false;
 		if (key_down_timestamp[type] != 0
 				&& SDL_GetTicks() - key_down_timestamp[type] < 500)
+			return true;
+	}
+	if (key_pulse_until[type] != 0) {
+		uint32_t until = key_pulse_until[type];
+		key_pulse_until[type] = 0;
+		if ((int32_t)(until - SDL_GetTicks()) > 0)
 			return true;
 	}
 	return input_analog_down(type);

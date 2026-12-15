@@ -1,5 +1,7 @@
 package io.github.elfhub
 
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import org.libsdl.app.SDLActivity
 
@@ -100,6 +102,8 @@ object ElfEngineBridge {
 
     // ---- Safe unified dispatchers ----
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     fun sendSdlKeySafe(sdlKey: Int, down: Boolean) {
         if (!engineReady || sdlKey == 0) return
         runCatching {
@@ -108,6 +112,12 @@ object ElfEngineBridge {
                 ElfEngine.AI5WIN -> nativeAi5SendKey(sdlKey, down)
             }
         }
+    }
+
+    fun pulseSdlKeySafe(sdlKey: Int, holdMs: Long = 80L) {
+        if (!engineReady || sdlKey == 0) return
+        sendSdlKeySafe(sdlKey, true)
+        mainHandler.postDelayed({ sendSdlKeySafe(sdlKey, false) }, holdMs.coerceAtLeast(32L))
     }
 
     fun sendVkSafe(win32Vk: Int, down: Boolean) {
@@ -314,6 +324,8 @@ object ElfEngineBridge {
     const val SDLK_RETURN = 13
     const val SDLK_ESCAPE = 27
     const val SDLK_SPACE = 32
+    const val SDLK_l = 'l'.code
+    const val SDLK_s = 's'.code
     const val SDLK_DELETE = 127
     const val SDLK_F1 = 0x4000003A
     const val SDLK_F2 = 0x4000003B

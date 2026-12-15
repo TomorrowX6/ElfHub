@@ -455,10 +455,10 @@ bool read_cursor_data(struct buffer *b, struct cursor_data *cur, uint8_t **xor_b
 	if (cur->bm_info.width == 0 || cur->bm_info.width > 256
 			|| cur->bm_info.height < 2 || cur->bm_info.height > 512)
 		return false;
-	// only simple monochrome / 8bpp bitmaps are supported
+	// support monochrome, 4bpp, and 8bpp cursor bitmaps
 	if (cur->bm_info.planes != 1)
 		return false;
-	if (cur->bm_info.bpp != 1 && cur->bm_info.bpp != 8)
+	if (cur->bm_info.bpp != 1 && cur->bm_info.bpp != 4 && cur->bm_info.bpp != 8)
 		return false;
 	if (cur->bm_info.compression != 0)
 		return false;
@@ -478,9 +478,13 @@ bool read_cursor_data(struct buffer *b, struct cursor_data *cur, uint8_t **xor_b
 	unsigned h = cur->bm_info.height / 2;
 	unsigned mask_stride = (((cur->bm_info.width + 7) / 8) + 3) & ~3u;
 	size_t mask_size = (size_t)h * mask_stride;
-	size_t xor_stride = (cur->bm_info.bpp == 8)
-		? (((size_t)cur->bm_info.width + 3) & ~3u)
-		: (size_t)mask_stride;
+	size_t xor_stride;
+	if (cur->bm_info.bpp == 8)
+		xor_stride = (((size_t)cur->bm_info.width + 3) & ~3u);
+	else if (cur->bm_info.bpp == 4)
+		xor_stride = ((((size_t)cur->bm_info.width + 1) / 2 + 3) & ~3u);
+	else
+		xor_stride = (size_t)mask_stride;
 	size_t xor_size = (size_t)h * xor_stride;
 	if (buffer_remaining(b) < xor_size + mask_size)
 		return false;
@@ -583,10 +587,44 @@ static struct cg *load_bmp_4bpp(struct bitmap_info *bm_info, struct color_map *c
 	return cg;
 }
 
-static SDL_Cursor *load_color_cursor(struct cursor_data *data, uint8_t *pixels,
-		uint8_t *bitmask)
+struct cursor_sprite {
+	SDL_Surface *surface;
+	SDL_Texture *texture;
+	SDL_Renderer *tex_renderer;
+	int hot_x;
+	int hot_y;
+};
+
+static SDL_Surface *clone_rgba32_surface(const uint8_t *pixels, int w, int h)
 {
-	struct cg *cg = load_bmp_8bpp(&data->bm_info, &data->colors, pixels, bitmask);
+	if (!pixels || w <= 0 || h <= 0)
+		return NULL;
+	SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_RGBA32);
+	if (!s)
+		return NULL;
+	for (int row = 0; row < h; row++) {
+		memcpy((uint8_t*)s->pixels + row * s->pitch, pixels + (size_t)row * (size_t)w * 4u,
+				(size_t)w * 4u);
+	}
+	SDL_SetSurfaceBlendMode(s, SDL_BLENDMODE_BLEND);
+	return s;
+}
+
+static SDL_Cursor *load_color_cursor(struct cursor_data *data, uint8_t *pixels,
+		uint8_t *bitmask, struct cursor_sprite *sprite_out)
+{
+	struct cg *cg = (data->bm_info.bpp == 4)
+		? load_bmp_4bpp(&data->bm_info, &data->colors, pixels, bitmask)
+		: load_bmp_8bpp(&data->bm_info, &data->colors, pixels, bitmask);
+	if (sprite_out) {
+		sprite_out->surface = clone_rgba32_surface(cg->pixels, cg->metrics.w, cg->metrics.h);
+		sprite_out->hot_x = data->hotspot_x;
+		sprite_out->hot_y = data->hotspot_y;
+	}
+#ifdef __ANDROID__
+	cg_free(cg);
+	return NULL;
+#else
 	SDL_Surface *s;
 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormatFrom, s, cg->pixels, cg->metrics.w,
 			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
@@ -597,26 +635,31 @@ static SDL_Cursor *load_color_cursor(struct cursor_data *data, uint8_t *pixels,
 	SDL_FreeSurface(s);
 	cg_free(cg);
 	return c;
+#endif
 }
 
 static SDL_Cursor *load_monochrome_cursor(struct cursor_data *cur, uint8_t *xor_bitmap,
-		uint8_t *and_bitmap)
+		uint8_t *and_bitmap, struct cursor_sprite *sprite_out)
 {
+	int w = (int)cur->bm_info.width;
 	int stride = cur->bm_info.width / 8 + (cur->bm_info.width % 8 ? 1 : 0);
 	stride = (stride + 3) & ~3;
 	int h = cur->bm_info.height / 2;
 	int row_bytes = (cur->bm_info.width + 7) / 8;
-	if (h <= 0 || stride <= 0 || row_bytes <= 0)
+	if (w <= 0 || h <= 0 || stride <= 0 || row_bytes <= 0)
 		return NULL;
 
 	// convert masks to format expected by SDL (SDL expects tightly packed ceil(w/8) bytes/row)
 	uint8_t *data = xcalloc(h, stride);
 	uint8_t *mask = xcalloc(h, stride);
+	uint8_t *rgba = sprite_out ? xcalloc((size_t)w * (size_t)h, 4u) : NULL;
 	for (int row = 0; row < h; row++) {
-		int dst_byte = (h - (row + 1)) * row_bytes;
+		int dst_row = h - (row + 1);
+		int dst_byte = dst_row * row_bytes;
 		int src_byte = row * stride;
+		int px = 0;
 		for (int col = 0; col < row_bytes; col++) {
-			for (int bit = 7; bit >= 0; bit--) {
+			for (int bit = 7; bit >= 0; bit--, px++) {
 				uint8_t xor = (xor_bitmap[src_byte] >> bit) & 1;
 				uint8_t and = (and_bitmap[src_byte] >> bit) & 1;
 
@@ -626,9 +669,17 @@ static SDL_Cursor *load_monochrome_cursor(struct cursor_data *cur, uint8_t *xor_
 					// black
 					data[dst_byte] |= 1 << bit;
 					mask[dst_byte] |= 1 << bit;
+					if (rgba && px < w) {
+						uint8_t *p = rgba + ((size_t)dst_row * (size_t)w + (size_t)px) * 4u;
+						p[0] = 0; p[1] = 0; p[2] = 0; p[3] = 255;
+					}
 				} else {
 					// white
 					mask[dst_byte] |= 1 << bit;
+					if (rgba && px < w) {
+						uint8_t *p = rgba + ((size_t)dst_row * (size_t)w + (size_t)px) * 4u;
+						p[0] = 255; p[1] = 255; p[2] = 255; p[3] = 255;
+					}
 				}
 			}
 			dst_byte++;
@@ -636,6 +687,17 @@ static SDL_Cursor *load_monochrome_cursor(struct cursor_data *cur, uint8_t *xor_
 		}
 	}
 
+	if (sprite_out && rgba) {
+		sprite_out->surface = clone_rgba32_surface(rgba, w, h);
+		sprite_out->hot_x = cur->hotspot_x;
+		sprite_out->hot_y = cur->hotspot_y;
+	}
+	free(rgba);
+#ifdef __ANDROID__
+	free(data);
+	free(mask);
+	return NULL;
+#else
 	SDL_Cursor *c = SDL_CreateCursor(data, mask,
 			cur->bm_info.width, h,
 			cur->hotspot_x, cur->hotspot_y);
@@ -644,9 +706,10 @@ static SDL_Cursor *load_monochrome_cursor(struct cursor_data *cur, uint8_t *xor_
 	if (!c)
 		WARNING("SDL_CreateCursor: %s", SDL_GetError());
 	return c;
+#endif
 }
 
-SDL_Cursor *read_cursor(struct buffer *b, struct resource *res)
+SDL_Cursor *read_cursor(struct buffer *b, struct resource *res, struct cursor_sprite *sprite_out)
 {
 	struct cursor_data cur = {0};
 	uint8_t *xor_bitmap = NULL;
@@ -657,9 +720,9 @@ SDL_Cursor *read_cursor(struct buffer *b, struct resource *res)
 	if (!read_cursor_data(b, &cur, &xor_bitmap, &and_bitmap))
 		return NULL;
 
-	if (cur.bm_info.bpp == 8)
-		return load_color_cursor(&cur, xor_bitmap, and_bitmap);
-	return load_monochrome_cursor(&cur, xor_bitmap, and_bitmap);
+	if (cur.bm_info.bpp == 8 || cur.bm_info.bpp == 4)
+		return load_color_cursor(&cur, xor_bitmap, and_bitmap, sprite_out);
+	return load_monochrome_cursor(&cur, xor_bitmap, and_bitmap, sprite_out);
 }
 
 int read_group_cursor(struct buffer *b, struct resource *res)
@@ -784,10 +847,13 @@ int read_group_icon(struct buffer *b, struct resource *res)
 #define CURSOR_MAX_FRAMES 4
 static SDL_Cursor *system_cursor = NULL;
 static SDL_Cursor **cursors = NULL;
+static struct cursor_sprite *cursor_sprites = NULL;
 static int nr_cursors = 0;
 static int current_cursor = 0;
 static bool cursor_animating = false;
 static bool cursor_loaded = false;
+static bool cursor_visible = false;
+static atomic_bool cursor_dirty = false;
 static atomic_uint cursor_nr_frames = 2;
 static atomic_uint cursor_frame = 0;
 static atomic_uint cursor_frame_time[CURSOR_MAX_FRAMES] = { 500, 500 };
@@ -796,6 +862,82 @@ static int nr_icons = 0;
 static SDL_Surface **icons = NULL;
 static struct cg **icon_cgs = NULL;
 static SDL_TimerID cursor_timer_id = 0;
+
+void cursor_mark_dirty(void)
+{
+#ifdef __ANDROID__
+	if (cursor_visible && cursor_loaded && cursor_sprites && nr_cursors > 0)
+		atomic_store(&cursor_dirty, true);
+#endif
+}
+
+bool cursor_is_dirty(void)
+{
+	return atomic_load(&cursor_dirty);
+}
+
+void cursor_clear_dirty(void)
+{
+	atomic_store(&cursor_dirty, false);
+}
+
+bool cursor_is_visible(void)
+{
+	return cursor_visible;
+}
+
+void cursor_invalidate_textures(void)
+{
+	if (!cursor_sprites)
+		return;
+	for (int i = 0; i < nr_cursors; i++) {
+		if (cursor_sprites[i].texture) {
+			SDL_DestroyTexture(cursor_sprites[i].texture);
+			cursor_sprites[i].texture = NULL;
+			cursor_sprites[i].tex_renderer = NULL;
+		}
+	}
+}
+
+void cursor_render_software(SDL_Renderer *renderer)
+{
+#ifdef __ANDROID__
+	if (!renderer || !cursor_visible || !cursor_loaded || !cursor_sprites || nr_cursors <= 0)
+		return;
+	unsigned frame = atomic_load(&cursor_frame);
+	int idx = current_cursor + (int)frame;
+	if (idx < 0 || idx >= nr_cursors)
+		idx = current_cursor;
+	if (idx < 0 || idx >= nr_cursors)
+		return;
+	struct cursor_sprite *sp = &cursor_sprites[idx];
+	if (!sp->surface)
+		return;
+	if (sp->texture && sp->tex_renderer != renderer) {
+		SDL_DestroyTexture(sp->texture);
+		sp->texture = NULL;
+		sp->tex_renderer = NULL;
+	}
+	if (!sp->texture) {
+		sp->texture = SDL_CreateTextureFromSurface(renderer, sp->surface);
+		if (!sp->texture)
+			return;
+		SDL_SetTextureBlendMode(sp->texture, SDL_BLENDMODE_BLEND);
+		sp->tex_renderer = renderer;
+	}
+	unsigned cx = 0, cy = 0;
+	cursor_get_pos(&cx, &cy);
+	SDL_Rect dst = {
+		(int)cx - sp->hot_x,
+		(int)cy - sp->hot_y,
+		sp->surface->w,
+		sp->surface->h
+	};
+	SDL_RenderCopy(renderer, sp->texture, NULL, &dst);
+#else
+	(void)renderer;
+#endif
+}
 
 void read_cursors(struct buffer *b, struct resource *root)
 {
@@ -821,6 +963,7 @@ void read_cursors(struct buffer *b, struct resource *root)
 
 	nr_cursors = group_cursor->nr_children;
 	cursors = xcalloc(nr_cursors, sizeof(struct SDL_Cursor*));
+	cursor_sprites = xcalloc(nr_cursors, sizeof(struct cursor_sprite));
 	for (unsigned i = 0; i < group_cursor->nr_children; i++) {
 		struct resource *child = &group_cursor->children[i];
 		if (child->nr_children != 1 || child->children[0].nr_children != 0) {
@@ -847,7 +990,7 @@ void read_cursors(struct buffer *b, struct resource *root)
 			WARNING("Couldn't find cursor for group_cursor %d", i);
 			continue;
 		}
-		cursors[i] = read_cursor(b, cur_res);
+		cursors[i] = read_cursor(b, cur_res, &cursor_sprites[i]);
 	}
 
 	if (!icon || !group_icon)
@@ -898,11 +1041,19 @@ void cursor_fini(void)
 		cursor_timer_id = 0;
 	}
 	for (int i = 0; i < nr_cursors; i++) {
-		if (cursors[i])
+		if (cursors && cursors[i])
 			SDL_FreeCursor(cursors[i]);
+		if (cursor_sprites) {
+			if (cursor_sprites[i].texture)
+				SDL_DestroyTexture(cursor_sprites[i].texture);
+			if (cursor_sprites[i].surface)
+				SDL_FreeSurface(cursor_sprites[i].surface);
+		}
 	}
 	free(cursors);
 	cursors = NULL;
+	free(cursor_sprites);
+	cursor_sprites = NULL;
 	nr_cursors = 0;
 	for (int i = 0; i < nr_icons; i++) {
 		if (icons[i])
@@ -921,6 +1072,8 @@ void cursor_fini(void)
 	}
 	cursor_animating = false;
 	cursor_loaded = false;
+	cursor_visible = false;
+	atomic_store(&cursor_dirty, false);
 }
 
 static uint32_t anim_cb(uint32_t interval, void *_)
@@ -937,14 +1090,9 @@ static uint32_t anim_cb(uint32_t interval, void *_)
 
 void cursor_init(const char *exe_path)
 {
+#ifndef __ANDROID__
 	system_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
-
-#ifdef __ANDROID__
-	/* Android SDL2 uses touch/virtual cursor overlay; skip Win32 PE resource extraction
-	 * to avoid parsing packed/localized Win95 executables needlessly. */
-	(void)exe_path;
-	return;
-#else
+#endif
 	if (!exe_path || !exe_path[0])
 		return;
 
@@ -1020,9 +1168,12 @@ void cursor_init(const char *exe_path)
 		goto error;
 
 	read_cursors(&buf, root);
+#ifndef __ANDROID__
 	atexit(cursor_fini);
+#endif
 
-	cursor_timer_id = SDL_AddTimer(cursor_frame_time[0], anim_cb, NULL);
+	if (nr_cursors > 0)
+		cursor_timer_id = SDL_AddTimer(cursor_frame_time[0], anim_cb, NULL);
 
 	free_resources(root);
 	free(buf.buf);
@@ -1034,7 +1185,6 @@ error:
 	free(buf.buf);
 	free(vma);
 	free(entry);
-#endif
 }
 
 #if 0
@@ -1055,7 +1205,9 @@ void cursor_load(unsigned no, unsigned nr_frames, unsigned *frame_time)
 		return;
 	}
 	for (unsigned i = 0; i < nr_frames; i++) {
-		if (!cursors[no+i]) {
+		bool frame_ok = (cursors && cursors[no + i])
+				|| (cursor_sprites && cursor_sprites[no + i].surface);
+		if (!frame_ok) {
 			WARNING("Frame %u not loaded for cursor %u", i, no);
 			return;
 		}
@@ -1075,6 +1227,7 @@ void cursor_load(unsigned no, unsigned nr_frames, unsigned *frame_time)
 	cursor_animating = true;
 	cursor_loaded = true;
 	cursor_swap();
+	cursor_mark_dirty();
 }
 
 void cursor_unload(void)
@@ -1082,7 +1235,11 @@ void cursor_unload(void)
 	CURSOR_LOG("cursor_unload()");
 	cursor_animating = false;
 	cursor_loaded = false;
-	SDL_SetCursor(system_cursor);
+#ifndef __ANDROID__
+	if (system_cursor)
+		SDL_SetCursor(system_cursor);
+#endif
+	atomic_store(&cursor_dirty, true);
 }
 
 void cursor_reload(void)
@@ -1098,16 +1255,26 @@ void cursor_reload(void)
 void cursor_show(void)
 {
 	CURSOR_LOG("cursor_show()");
+	cursor_visible = true;
 	if (cursor_loaded)
 		cursor_animating = true;
+#ifndef __ANDROID__
 	SDL_ShowCursor(SDL_ENABLE);
+#endif
+	cursor_mark_dirty();
 }
 
 void cursor_hide(void)
 {
 	CURSOR_LOG("cursor_hide()");
+	bool was_visible = cursor_visible;
+	cursor_visible = false;
 	cursor_animating = false;
+#ifndef __ANDROID__
 	SDL_ShowCursor(SDL_DISABLE);
+#endif
+	if (was_visible)
+		atomic_store(&cursor_dirty, true);
 }
 
 void cursor_set_pos(unsigned x, unsigned y)
@@ -1120,6 +1287,7 @@ void cursor_set_pos(unsigned x, unsigned y)
 	if (gfx_view.h > 0 && y >= gfx_view.h)
 		y = gfx_view.h - 1;
 	ai5_touch_set_pos(x, y);
+	cursor_mark_dirty();
 	if (gfx.renderer && gfx.window) {
 		int wx, wy;
 		SDL_RenderLogicalToWindow(gfx.renderer, x, y, &wx, &wy);
@@ -1147,11 +1315,16 @@ void cursor_get_pos(unsigned *x_out, unsigned *y_out)
 void cursor_swap(void)
 {
 	unsigned nf = atomic_load(&cursor_nr_frames);
-	if (!cursor_animating || !nf || !cursors)
+	if (!cursor_animating || !nf)
 		return;
 
-	cursor_frame = (cursor_frame + 1) % nf;
-	SDL_SetCursor(cursors[current_cursor + cursor_frame]);
+	unsigned next = (atomic_load(&cursor_frame) + 1) % nf;
+	atomic_store(&cursor_frame, next);
+#ifndef __ANDROID__
+	if (cursors && cursors[current_cursor + next])
+		SDL_SetCursor(cursors[current_cursor + next]);
+#endif
+	cursor_mark_dirty();
 }
 
 static enum cursor_direction cursor_dir = CURSOR_DIR_NONE;

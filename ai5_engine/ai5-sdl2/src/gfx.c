@@ -28,6 +28,7 @@
 
 #include "ai5.h"
 #include "ai5_android.h"
+#include "cursor.h"
 #include "game.h"
 #include "gfx_private.h"
 #include "vm.h"
@@ -534,6 +535,7 @@ static void gfx_recreate_texture_locked(void)
 		return;
 	}
 	gfx_flush_deferred_textures_locked();
+	cursor_invalidate_textures();
 	atomic_fetch_add(&g_gfx_context_epoch, 1);
 	if (gfx.texture) {
 		SDL_DestroyTexture(gfx.texture);
@@ -581,6 +583,7 @@ void gfx_fini(void)
 	memset(gfx.palette, 0, sizeof(gfx.palette));
 	memset(&gfx.text, 0, sizeof(gfx.text));
 	if (gfx.display || gfx.window || gfx.renderer) {
+		cursor_invalidate_textures();
 		for (int i = 0; i < GFX_NR_SURFACES; i++) {
 			if (gfx.surface[i].s) {
 				SDL_FreeSurface(gfx.surface[i].s);
@@ -680,7 +683,9 @@ void gfx_init(const char *name)
 void gfx_update(void)
 {
 	struct gfx_surface *screen = &gfx.surface[gfx.screen];
-	if (gfx_is_backgrounded() || gfx.hidden || !screen->dirty || !gfx.renderer || !gfx.display)
+	bool screen_dirty = screen->dirty;
+	bool cur_dirty = cursor_is_dirty();
+	if (gfx_is_backgrounded() || gfx.hidden || (!screen_dirty && !cur_dirty) || !gfx.renderer || !gfx.display)
 		return;
 
 	if (g_gfx_render_mutex)
@@ -702,63 +707,66 @@ void gfx_update(void)
 			return;
 		}
 		screen->damaged = screen->src;
+		screen_dirty = true;
 		rebuilt = true;
 	}
 
-	SDL_Rect dst_r = screen->damaged;
-	// XXX: only shuusaku uses this...
-	dst_r.y -= screen->src.y;
-	SDL_Rect blit_dst = dst_r;
-	if (SDL_BlitSurface(screen->s, &screen->damaged, gfx.display, &blit_dst) < 0)
-		WARNING("SDL_BlitSurface(screen): %s", SDL_GetError());
-	SDL_Rect upd_r;
-	SDL_Rect disp_bounds = { 0, 0, gfx.display->w, gfx.display->h };
-	bool has_upd = SDL_IntersectRect(&dst_r, &disp_bounds, &upd_r)
-		&& upd_r.w > 0 && upd_r.h > 0;
-	if (has_upd) {
-		for (int i = 0; i < GFX_NR_OVERLAYS; i++) {
-			if (gfx.overlay[i].s && gfx.overlay[i].enabled) {
-				SDL_Rect ov_src = upd_r;
-				SDL_Rect ov_dst = upd_r;
-				if (SDL_BlitSurface(gfx.overlay[i].s, &ov_src, gfx.display, &ov_dst) < 0)
-					WARNING("SDL_BlitSurface(overlay %d): %s", i, SDL_GetError());
-			}
-		}
-	}
-
 	bool ok = true;
-	if (screen->scaled) {
-		SDL_Rect src = screen->src;
-		SDL_Rect dst = screen->dst;
-		SDL_FillRect(gfx.scaled_display, NULL, 0);
-		SDL_BlitScaled(gfx.display, &src, gfx.scaled_display, &dst);
-		if (SDL_UpdateTexture(gfx.texture, NULL, gfx.scaled_display->pixels,
-				gfx.scaled_display->pitch) < 0) {
-			WARNING("SDL_UpdateTexture(scaled): %s; recreating texture", SDL_GetError());
-			gfx_recreate_texture_locked();
-			if (!gfx.texture || SDL_UpdateTexture(gfx.texture, NULL,
-					gfx.scaled_display->pixels, gfx.scaled_display->pitch) < 0) {
-				WARNING("SDL_UpdateTexture(scaled retry): %s", SDL_GetError());
-				ok = false;
+	if (screen_dirty) {
+		SDL_Rect dst_r = screen->damaged;
+		// XXX: only shuusaku uses this...
+		dst_r.y -= screen->src.y;
+		SDL_Rect blit_dst = dst_r;
+		if (SDL_BlitSurface(screen->s, &screen->damaged, gfx.display, &blit_dst) < 0)
+			WARNING("SDL_BlitSurface(screen): %s", SDL_GetError());
+		SDL_Rect upd_r;
+		SDL_Rect disp_bounds = { 0, 0, gfx.display->w, gfx.display->h };
+		bool has_upd = SDL_IntersectRect(&dst_r, &disp_bounds, &upd_r)
+			&& upd_r.w > 0 && upd_r.h > 0;
+		if (has_upd) {
+			for (int i = 0; i < GFX_NR_OVERLAYS; i++) {
+				if (gfx.overlay[i].s && gfx.overlay[i].enabled) {
+					SDL_Rect ov_src = upd_r;
+					SDL_Rect ov_dst = upd_r;
+					if (SDL_BlitSurface(gfx.overlay[i].s, &ov_src, gfx.display, &ov_dst) < 0)
+						WARNING("SDL_BlitSurface(overlay %d): %s", i, SDL_GetError());
+				}
 			}
 		}
-	} else if (rebuilt) {
-		if (SDL_UpdateTexture(gfx.texture, NULL, gfx.display->pixels,
-				gfx.display->pitch) < 0) {
-			WARNING("SDL_UpdateTexture(full): %s", SDL_GetError());
-			atomic_store(&g_gfx_needs_texture_rebuild, true);
-			ok = false;
-		}
-	} else if (has_upd) {
-		uint8_t *p = (uint8_t*)gfx.display->pixels + upd_r.y * gfx.display->pitch
-			+ upd_r.x * gfx.display->format->BytesPerPixel;
-		if (SDL_UpdateTexture(gfx.texture, &upd_r, p, gfx.display->pitch) < 0) {
-			WARNING("SDL_UpdateTexture: %s; recreating texture", SDL_GetError());
-			gfx_recreate_texture_locked();
-			if (!gfx.texture || SDL_UpdateTexture(gfx.texture, NULL,
-					gfx.display->pixels, gfx.display->pitch) < 0) {
-				WARNING("SDL_UpdateTexture(retry): %s", SDL_GetError());
+
+		if (screen->scaled) {
+			SDL_Rect src = screen->src;
+			SDL_Rect dst = screen->dst;
+			SDL_FillRect(gfx.scaled_display, NULL, 0);
+			SDL_BlitScaled(gfx.display, &src, gfx.scaled_display, &dst);
+			if (SDL_UpdateTexture(gfx.texture, NULL, gfx.scaled_display->pixels,
+					gfx.scaled_display->pitch) < 0) {
+				WARNING("SDL_UpdateTexture(scaled): %s; recreating texture", SDL_GetError());
+				gfx_recreate_texture_locked();
+				if (!gfx.texture || SDL_UpdateTexture(gfx.texture, NULL,
+						gfx.scaled_display->pixels, gfx.scaled_display->pitch) < 0) {
+					WARNING("SDL_UpdateTexture(scaled retry): %s", SDL_GetError());
+					ok = false;
+				}
+			}
+		} else if (rebuilt) {
+			if (SDL_UpdateTexture(gfx.texture, NULL, gfx.display->pixels,
+					gfx.display->pitch) < 0) {
+				WARNING("SDL_UpdateTexture(full): %s", SDL_GetError());
+				atomic_store(&g_gfx_needs_texture_rebuild, true);
 				ok = false;
+			}
+		} else if (has_upd) {
+			uint8_t *p = (uint8_t*)gfx.display->pixels + upd_r.y * gfx.display->pitch
+				+ upd_r.x * gfx.display->format->BytesPerPixel;
+			if (SDL_UpdateTexture(gfx.texture, &upd_r, p, gfx.display->pitch) < 0) {
+				WARNING("SDL_UpdateTexture: %s; recreating texture", SDL_GetError());
+				gfx_recreate_texture_locked();
+				if (!gfx.texture || SDL_UpdateTexture(gfx.texture, NULL,
+						gfx.display->pixels, gfx.display->pitch) < 0) {
+					WARNING("SDL_UpdateTexture(retry): %s", SDL_GetError());
+					ok = false;
+				}
 			}
 		}
 	}
@@ -775,6 +783,7 @@ void gfx_update(void)
 			atomic_store(&g_gfx_needs_texture_rebuild, true);
 			ok = false;
 		} else {
+			cursor_render_software(gfx.renderer);
 			SDL_RenderPresent(gfx.renderer);
 		}
 	}
@@ -782,8 +791,11 @@ void gfx_update(void)
 	if (g_gfx_render_mutex)
 		SDL_UnlockMutex(g_gfx_render_mutex);
 
-	if (ok)
-		gfx_clean(gfx.screen);
+	if (ok) {
+		if (screen_dirty)
+			gfx_clean(gfx.screen);
+		cursor_clear_dirty();
+	}
 }
 
 void gfx_display_freeze(void)

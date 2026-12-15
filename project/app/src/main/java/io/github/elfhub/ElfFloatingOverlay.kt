@@ -379,6 +379,16 @@ class ElfFloatingOverlay(
                 showSpeedPickerDialog()
             }
             entries += activity.getString(R.string.ingame_config) to { onOpenConfig() }
+        } else if (gameId == "isaku" || ElfRuntimeUtils.entryFor(activity, gameId).ai5GameId == "isaku") {
+            entries += GamepadBridge.tr(activity, "道具栏", "アイテムウィンドウ", "Item Window") to {
+                ElfEngineBridge.pulseSdlKeySafe(ElfEngineBridge.SDLK_SPACE)
+            }
+            entries += "${activity.getString(R.string.ingame_save_menu)} / ${activity.getString(R.string.ingame_load_menu)}" to {
+                showIsakuSaveLoadDialog()
+            }
+            entries += GamepadBridge.tr(activity, "隐藏对话框", "メッセージ非表示", "Hide Message") to {
+                ElfEngineBridge.pulseSdlKeySafe(ElfEngineBridge.SDLK_TAB)
+            }
         }
 
         entries += "${activity.getString(R.string.ingame_toggle_vpad)} · ${if (virtualPadVisible) "ON" else "OFF"}" to {
@@ -512,6 +522,23 @@ class ElfFloatingOverlay(
                 .setTitle("${activity.getString(R.string.ingame_save_menu)} / ${activity.getString(R.string.ingame_load_menu)}")
                 .setItems(options) { _, which ->
                     onOpenSaveMenu(which == 0)
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun showIsakuSaveLoadDialog() {
+        val options = arrayOf(
+            activity.getString(R.string.ingame_save_menu),
+            activity.getString(R.string.ingame_load_menu)
+        )
+        showDialogSafely(
+            AlertDialog.Builder(themedContext())
+                .setTitle("${activity.getString(R.string.ingame_save_menu)} / ${activity.getString(R.string.ingame_load_menu)}")
+                .setItems(options) { _, which ->
+                    ElfEngineBridge.pulseSdlKeySafe(
+                        if (which == 0) ElfEngineBridge.SDLK_s else ElfEngineBridge.SDLK_l
+                    )
                 }
                 .setNegativeButton(R.string.cancel, null)
         )

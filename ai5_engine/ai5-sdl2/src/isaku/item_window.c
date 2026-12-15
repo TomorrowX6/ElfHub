@@ -40,6 +40,8 @@ struct {
 	bool rmb_down;
 	uint32_t lmb_latch_until;
 	uint32_t rmb_latch_until;
+	bool touch_hover_active;
+	bool touch_started_outside;
 	bool use_overlay;
 	int selected;
 } item_window = {0};
@@ -52,6 +54,8 @@ static void item_window_clear_buttons(void)
 	item_window.rmb_down = false;
 	item_window.lmb_latch_until = 0;
 	item_window.rmb_latch_until = 0;
+	item_window.touch_hover_active = false;
+	item_window.touch_started_outside = false;
 }
 
 static void item_window_destroy_handles(void)
@@ -313,7 +317,7 @@ static bool item_window_event(SDL_Event *e)
 	return false;
 }
 
-static void item_overlay_touch_pos(float nx, float ny)
+static bool item_overlay_touch_pos(float nx, float ny, unsigned *lx_out, unsigned *ly_out)
 {
 	int rlw = 0, rlh = 0;
 	if (gfx.renderer)
@@ -336,6 +340,13 @@ static void item_overlay_touch_pos(float nx, float ny)
 	unsigned lx = fx < 0.0f ? 0u : (fx >= (float)gfx_view.w ? gfx_view.w - 1 : (unsigned)fx);
 	unsigned ly = fy < 0.0f ? 0u : (fy >= (float)gfx_view.h ? gfx_view.h - 1 : (unsigned)fy);
 	ai5_touch_set_pos(lx, ly);
+	cursor_mark_dirty();
+	if (lx_out)
+		*lx_out = lx;
+	if (ly_out)
+		*ly_out = ly;
+	return lx >= OVERLAY_X && lx < OVERLAY_X + ITEM_WINDOW_W
+		&& ly >= OVERLAY_Y && ly < OVERLAY_Y + ITEM_WINDOW_H;
 }
 
 static bool item_overlay_event(SDL_Event *e)
@@ -358,43 +369,62 @@ static bool item_overlay_event(SDL_Event *e)
 		if (e->button.windowID != gfx.window_id)
 			return false;
 		ai5_touch_clear_active();
+		cursor_mark_dirty();
 		handle_button_event(&e->button);
 		return true;
 	case SDL_FINGERDOWN: {
-		item_overlay_touch_pos(e->tfinger.x, e->tfinger.y);
-		uint32_t until = SDL_GetTicks() + 30;
-		if (!until)
-			until = 1;
+		bool in_bar = item_overlay_touch_pos(e->tfinger.x, e->tfinger.y, NULL, NULL);
 		if (SDL_GetNumTouchFingers(e->tfinger.touchId) >= 2) {
+			uint32_t until = SDL_GetTicks() + 50;
+			if (!until)
+				until = 1;
+			item_window.touch_hover_active = false;
+			item_window.touch_started_outside = false;
 			item_window.lmb_down = false;
 			item_window.lmb_latch_until = 0;
 			item_window.rmb_down = true;
 			item_window.rmb_latch_until = until;
 		} else {
-			item_window.lmb_down = true;
-			item_window.lmb_latch_until = until;
+			/* Hover-preview item name on drag; pick up on release inside bar,
+			 * or close overlay when tapping the dimmed backdrop outside the bar. */
+			item_window.touch_hover_active = true;
+			item_window.touch_started_outside = !in_bar;
 		}
 		return true;
 	}
 	case SDL_FINGERMOTION:
-		item_overlay_touch_pos(e->tfinger.x, e->tfinger.y);
+		item_overlay_touch_pos(e->tfinger.x, e->tfinger.y, NULL, NULL);
 		return true;
-	case SDL_FINGERUP:
+	case SDL_FINGERUP: {
 		if (e->tfinger.pressure < 0.0f) {
 			/* Android ACTION_CANCEL: clear stuck buttons without updating cursor */
 			item_window_clear_buttons();
 			return false;
 		}
-		item_overlay_touch_pos(e->tfinger.x, e->tfinger.y);
-		if (SDL_GetNumTouchFingers(e->tfinger.touchId) == 0) {
+		bool in_bar = item_overlay_touch_pos(e->tfinger.x, e->tfinger.y, NULL, NULL);
+		if (item_window.rmb_down) {
+			item_window.rmb_down = false;
+			item_window.touch_hover_active = false;
+			item_window.touch_started_outside = false;
+		} else if (item_window.touch_hover_active) {
+			bool started_outside = item_window.touch_started_outside;
+			item_window.touch_hover_active = false;
+			item_window.touch_started_outside = false;
+			if (in_bar) {
+				uint32_t until = SDL_GetTicks() + 50;
+				if (!until)
+					until = 1;
+				item_window.lmb_down = false;
+				item_window.lmb_latch_until = until;
+			} else if (started_outside) {
+				isaku_item_window_toggle();
+			}
+		} else if (SDL_GetNumTouchFingers(e->tfinger.touchId) == 0) {
 			item_window.lmb_down = false;
 			item_window.rmb_down = false;
-		} else if (item_window.rmb_down) {
-			item_window.rmb_down = false;
-		} else {
-			item_window.lmb_down = false;
 		}
 		return true;
+	}
 	}
 	return false;
 }

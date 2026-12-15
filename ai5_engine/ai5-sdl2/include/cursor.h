@@ -17,6 +17,10 @@
 #ifndef AI5_CURSOR_H
 #define AI5_CURSOR_H
 
+#include <stdbool.h>
+
+struct SDL_Renderer;
+
 void cursor_init(const char *exe_path);
 void cursor_fini(void);
 void cursor_load(unsigned no, unsigned nr_frames, unsigned *frame_time);
@@ -24,6 +28,12 @@ void cursor_unload(void);
 void cursor_reload(void);
 void cursor_show(void);
 void cursor_hide(void);
+bool cursor_is_visible(void);
+bool cursor_is_dirty(void);
+void cursor_mark_dirty(void);
+void cursor_clear_dirty(void);
+void cursor_invalidate_textures(void);
+void cursor_render_software(struct SDL_Renderer *renderer);
 void cursor_set_pos(unsigned x, unsigned y);
 void cursor_get_pos(unsigned *x, unsigned *y);
 void cursor_swap(void);
