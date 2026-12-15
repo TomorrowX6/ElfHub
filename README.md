@@ -19,11 +19,11 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub Android APK](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.24](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.24) 安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub Android APK](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.25](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.25) 安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.24-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.24/ElfHub-v1.1.24-arm64-v8a.apk) |
+| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.25-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.25/ElfHub-v1.1.25-arm64-v8a.apk) |
 
 ## 核心特性
 
