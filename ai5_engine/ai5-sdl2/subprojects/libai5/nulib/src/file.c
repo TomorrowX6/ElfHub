@@ -29,7 +29,9 @@
 #include <Windows.h>
 #include <direct.h>
 #else
+#if !defined(_WIN32) && !defined(__SWITCH__) && !defined(ELFHUB_SWITCH)
 #include <libgen.h>
+#endif
 #endif
 
 #include "nulib.h"
@@ -201,17 +203,53 @@ FILE *file_open_utf8(const char *path, const char *mode)
 char *path_dirname(const char *path)
 {
 	static char buf[PATH_MAX];
+	if (!path || !*path) {
+		strcpy(buf, ".");
+		return buf;
+	}
 	strncpy(buf, path, PATH_MAX-1);
 	buf[PATH_MAX-1] = '\0';
+#if defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+	size_t len = strlen(buf);
+	while (len > 1 && buf[len - 1] == '/')
+		buf[--len] = '\0';
+	char *slash = strrchr(buf, '/');
+	if (!slash) {
+		strcpy(buf, ".");
+		return buf;
+	}
+	if (slash == buf) {
+		buf[1] = '\0';
+		return buf;
+	}
+	while (slash > buf && *slash == '/')
+		*slash-- = '\0';
+	return buf;
+#else
 	return dirname(buf);
+#endif
 }
 
 char *path_basename(const char *path)
 {
 	static char buf[PATH_MAX];
+	if (!path || !*path) {
+		strcpy(buf, ".");
+		return buf;
+	}
 	strncpy(buf, path, PATH_MAX-1);
 	buf[PATH_MAX-1] = '\0';
+#if defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+	size_t len = strlen(buf);
+	while (len > 1 && buf[len - 1] == '/')
+		buf[--len] = '\0';
+	if (len == 1 && buf[0] == '/')
+		return buf;
+	char *slash = strrchr(buf, '/');
+	return slash ? slash + 1 : buf;
+#else
 	return basename(buf);
+#endif
 }
 #endif
 
