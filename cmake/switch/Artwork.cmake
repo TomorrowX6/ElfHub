@@ -1,13 +1,14 @@
 function(elfhub_switch_artwork target romfs)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  set(android "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../project/app/src/main")
+  get_filename_component(repo "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../.." ABSOLUTE)
+  set(android "${repo}/project/app/src/main")
   set(kotlin "${android}/java/io/github/elfhub")
-  set(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generate_artwork.py")
+  get_filename_component(script "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/generate_artwork.py" ABSOLUTE)
   file(GLOB artwork CONFIGURE_DEPENDS
     "${android}/res/drawable-nodpi/cover_*.webp"
     "${android}/res/drawable-nodpi/cover_*.png"
     "${android}/res/drawable-nodpi/cover_*.jpg")
-  set(app_icon "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../docs/elfhub_icon_512.png")
+  set(app_icon "${repo}/docs/elfhub_icon_512.png")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${script}" "${kotlin}/GameCatalog.kt" ${artwork})
   if(EXISTS "${app_icon}")
