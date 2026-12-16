@@ -77,7 +77,6 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       IOS_BUILD_NUMBER: ${{ github.run_number }}
-      IOS_MARKETING_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
     steps:
       - uses: actions/checkout@v5
       - name: Check marketing version & SDL2 patches
@@ -102,6 +101,8 @@ jobs:
             ios/build/iphonesimulator/stage
           key: elfhub-ios-native-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/*.sh', 'ios/*.cmake', 'engine/**', 'ai5_engine/**') }}
       - name: Build and verify unsigned iOS IPA
+        env:
+          IOS_MARKETING_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
         run: |
           bash ios/build-app.sh ipa
           python3 ios/Tests/test_engine_isolation.py
@@ -114,6 +115,8 @@ jobs:
           path: ios/build/ElfHub-*-ios-unsigned.ipa
           if-no-files-found: error
       - name: Run AI5WIN & AI6WIN self-tests on iOS Simulator
+        env:
+          IOS_MARKETING_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
         run: |
           bash ios/Tests/run-simulator-smoke.sh
           python3 ios/Tests/test_engine_isolation.py
