@@ -407,7 +407,7 @@ static bool catalog_art_path(const char *name, char path[HUB_PATH_SIZE])
 #ifdef ELFHUB_BUNDLED_ARTWORK
     if (!name || !*name)
         return false;
-    char key[128];
+    char key[256];
     size_t n = 0;
     for (const unsigned char *p = (const unsigned char *)name; *p; ++p) {
         if (n + 1 >= sizeof(key))

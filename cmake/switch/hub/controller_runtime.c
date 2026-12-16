@@ -48,14 +48,25 @@ static struct {
     bool cursor_visible;
     uint32_t last_tick_ms;
     uint32_t prev_mapped;
+    uint32_t injected_keys;
+    unsigned prev_menu_stick;
     bool prev_chord;
     bool a_down;
     bool b_down;
     bool zl_ctrl_down;
     int wheel_accum;
     bool two_finger_active;
+    bool two_finger_rmb_down;
     bool one_finger_active;
     SDL_FingerID one_finger_id;
+    SDL_Renderer *cursor_ren;
+    SDL_Texture *cursor_tex;
+    int last_cursor_x;
+    int last_cursor_y;
+    bool last_cursor_visible;
+    bool last_touch_enabled;
+    uint32_t last_touch_held;
+    bool overlay_dirty;
 #ifdef __SWITCH__
     AppletHookCookie hook_cookie;
     bool hook_registered;
@@ -227,7 +238,8 @@ bool switch_controls_touch(const SDL_Event *event)
     }
     if (event->type != SDL_FINGERDOWN || free_slot == SDL_arraysize(g_touch_fingers))
         return false;
-    int slot = (t->x > 0.0f && t->y > 0.0f) ? controller_profile_hit(&g_profile, t->x, t->y) : -1;
+    int slot = (t->x >= 0.0f && t->y >= 0.0f && t->x <= 1.0f && t->y <= 1.0f)
+        ? controller_profile_hit(&g_profile, t->x, t->y) : -1;
     g_touch_fingers[free_slot].active = true;
     g_touch_fingers[free_slot].device = t->touchId;
     g_touch_fingers[free_slot].finger = t->fingerId;
@@ -257,6 +269,17 @@ void switch_controls_draw_sdl(SDL_Renderer *renderer)
     int cw = w / CP_COLUMNS, ch = h / CP_ROWS;
     int cell = cw < ch ? cw : ch;
     int inset = cell / 12;
+
+    SDL_Rect outer_act[CP_TOUCH_BUTTONS], outer_idle[CP_TOUCH_BUTTONS];
+    SDL_Rect inner_act[CP_TOUCH_BUTTONS], inner_idle[CP_TOUCH_BUTTONS];
+    SDL_Rect glyph_rects[CP_TOUCH_BUTTONS * 25];
+    int n_outer_act = 0, n_outer_idle = 0;
+    int n_inner_act = 0, n_inner_idle = 0;
+    int n_glyph = 0;
+
+    int scale = cell / 10;
+    if (scale < 1) scale = 1;
+
     for (size_t i = 0; i < CP_TOUCH_BUTTONS; ++i) {
         ControllerTouchButton b = g_profile.touch[i];
         if (b.button >= CP_BUTTONS)
@@ -264,24 +287,41 @@ void switch_controls_draw_sdl(SDL_Renderer *renderer)
         bool active = (held & (1u << b.button)) != 0;
         SDL_Rect rect = {w * b.column / CP_COLUMNS + inset, h * b.row / CP_ROWS + inset,
                          cw - 2 * inset, ch - 2 * inset};
-        SDL_SetRenderDrawColor(renderer, active ? 127 : 164, active ? 206 : 185, active ? 255 : 228, active ? 240 : 200);
-        SDL_RenderFillRect(renderer, &rect);
+        if (active) outer_act[n_outer_act++] = rect;
+        else        outer_idle[n_outer_idle++] = rect;
         rect.x += 2; rect.y += 2; rect.w -= 4; rect.h -= 4;
-        SDL_SetRenderDrawColor(renderer, active ? 32 : 21, active ? 80 : 28, active ? 120 : 49, active ? 230 : 172);
-        SDL_RenderFillRect(renderer, &rect);
-        int scale = cell / 10;
-        if (scale < 1) scale = 1;
+        if (active) inner_act[n_inner_act++] = rect;
+        else        inner_idle[n_inner_idle++] = rect;
+
         int gx = rect.x + (rect.w - 5 * scale) / 2;
         int gy = rect.y + (rect.h - 5 * scale) / 2;
-        SDL_SetRenderDrawColor(renderer, 244, 248, 255, 255);
         for (int row = 0; row < 5; ++row) {
             for (int col = 0; col < 5; ++col) {
                 if (glyph[b.button][row] & (16 >> col)) {
-                    SDL_Rect px = {gx + col * scale, gy + row * scale, scale, scale};
-                    SDL_RenderFillRect(renderer, &px);
+                    glyph_rects[n_glyph++] = (SDL_Rect){gx + col * scale, gy + row * scale, scale, scale};
                 }
             }
         }
+    }
+    if (n_outer_idle > 0) {
+        SDL_SetRenderDrawColor(renderer, 164, 185, 228, 200);
+        SDL_RenderFillRects(renderer, outer_idle, n_outer_idle);
+    }
+    if (n_outer_act > 0) {
+        SDL_SetRenderDrawColor(renderer, 127, 206, 255, 240);
+        SDL_RenderFillRects(renderer, outer_act, n_outer_act);
+    }
+    if (n_inner_idle > 0) {
+        SDL_SetRenderDrawColor(renderer, 21, 28, 49, 172);
+        SDL_RenderFillRects(renderer, inner_idle, n_inner_idle);
+    }
+    if (n_inner_act > 0) {
+        SDL_SetRenderDrawColor(renderer, 32, 80, 120, 230);
+        SDL_RenderFillRects(renderer, inner_act, n_inner_act);
+    }
+    if (n_glyph > 0) {
+        SDL_SetRenderDrawColor(renderer, 244, 248, 255, 255);
+        SDL_RenderFillRects(renderer, glyph_rects, n_glyph);
     }
 }
 
@@ -331,6 +371,48 @@ static void bridge_send_key(int sdl_key, int pressed)
 #else
     (void)sdl_key; (void)pressed;
 #endif
+}
+
+static void release_all_injected_inputs(void)
+{
+    int cx = (int)g_rt.cursor_x, cy = (int)g_rt.cursor_y;
+    if (g_rt.a_down) {
+        g_rt.a_down = false;
+        bridge_mouse_button(SDL_BUTTON_LEFT, 0, cx, cy);
+    }
+    if (g_rt.b_down) {
+        g_rt.b_down = false;
+        bridge_mouse_button(SDL_BUTTON_RIGHT, 0, cx, cy);
+    }
+    if (g_rt.zl_ctrl_down) {
+        g_rt.zl_ctrl_down = false;
+        bridge_send_key(SDLK_LCTRL, 0);
+    }
+    if (g_rt.two_finger_active || g_rt.two_finger_rmb_down) {
+        if (g_rt.two_finger_rmb_down) {
+            g_rt.two_finger_rmb_down = false;
+            bridge_mouse_button(SDL_BUTTON_RIGHT, 0, cx, cy);
+        }
+        g_rt.two_finger_active = false;
+    }
+    if (g_rt.one_finger_active) {
+        g_rt.one_finger_active = false;
+        bridge_mouse_button(SDL_BUTTON_LEFT, 0, cx, cy);
+    }
+    uint32_t held_keys = g_rt.injected_keys;
+    if (held_keys) {
+        if (held_keys & (1u << CP_UP))    bridge_send_key(SDLK_UP, 0);
+        if (held_keys & (1u << CP_DOWN))  bridge_send_key(SDLK_DOWN, 0);
+        if (held_keys & (1u << CP_LEFT))  bridge_send_key(SDLK_LEFT, 0);
+        if (held_keys & (1u << CP_RIGHT)) bridge_send_key(SDLK_RIGHT, 0);
+        if (!g_rt.is_ai6) {
+            if (held_keys & (1u << CP_X)) bridge_send_key(SDLK_SPACE, 0);
+            if (held_keys & (1u << CP_Y)) bridge_send_key(SDLK_ESCAPE, 0);
+        }
+        g_rt.injected_keys = 0;
+    }
+    switch_controls_release_touch();
+    g_rt.wheel_accum = 0;
 }
 
 static bool bridge_capture_cb(void *ctx, const char *path)
@@ -562,6 +644,7 @@ void elfhub_switch_runtime_init(const char *engine_id, const char *game_name,
     g_rt.cursor_x = (float)g_rt.logical_w * 0.5f;
     g_rt.cursor_y = (float)g_rt.logical_h * 0.5f;
     g_rt.last_tick_ms = SDL_GetTicks();
+    g_rt.overlay_dirty = true;
 
     if (SDL_WasInit(SDL_INIT_GAMECONTROLLER) == 0)
         SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
@@ -570,8 +653,8 @@ void elfhub_switch_runtime_init(const char *engine_id, const char *game_name,
         open_controller(i);
 
 #ifdef __SWITCH__
-    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-    padInitializeDefault(&g_rt.pad);
+    /* Do NOT call padConfigureInput(1, ...) after SDL2 initializes 8-player input. */
+    padInitializeAny(&g_rt.pad);
     g_rt.pad_inited = true;
     appletHook(&g_rt.hook_cookie, on_runtime_applet_hook, NULL);
     g_rt.hook_registered = true;
@@ -585,6 +668,12 @@ void elfhub_switch_runtime_fini(void)
 {
     if (!g_rt.active)
         return;
+    release_all_injected_inputs();
+    if (g_rt.cursor_tex) {
+        SDL_DestroyTexture(g_rt.cursor_tex);
+        g_rt.cursor_tex = NULL;
+    }
+    g_rt.cursor_ren = NULL;
     runtime_menu_fini();
 #ifdef __SWITCH__
     if (g_rt.hook_registered) {
@@ -605,26 +694,35 @@ void elfhub_switch_runtime_fini(void)
 static bool map_touch_logical(float nx, float ny, int *lx, int *ly)
 {
     refresh_canvas_size();
-    int rw = 0, rh = 0;
+    int rlw = 0, rlh = 0;
     if (g_rt.renderer)
-        SDL_GetRendererOutputSize(g_rt.renderer, &rw, &rh);
-    if ((rw <= 0 || rh <= 0) && g_rt.window)
-        SDL_GetWindowSize(g_rt.window, &rw, &rh);
-    if (rw <= 0 || rh <= 0) {
+        SDL_RenderGetLogicalSize(g_rt.renderer, &rlw, &rlh);
+    if (rlw > 0 && rlh > 0) {
+        /* SDL2 already transforms touch coordinates into the logical viewport. */
         *lx = (int)(nx * (float)g_rt.logical_w);
         *ly = (int)(ny * (float)g_rt.logical_h);
     } else {
-        float scale_x = (float)rw / (float)g_rt.logical_w;
-        float scale_y = (float)rh / (float)g_rt.logical_h;
-        float scale = scale_x < scale_y ? scale_x : scale_y;
-        float vp_w = (float)g_rt.logical_w * scale;
-        float vp_h = (float)g_rt.logical_h * scale;
-        float vp_x = ((float)rw - vp_w) * 0.5f;
-        float vp_y = ((float)rh - vp_h) * 0.5f;
-        float px = nx * (float)rw;
-        float py = ny * (float)rh;
-        *lx = (int)((px - vp_x) / scale);
-        *ly = (int)((py - vp_y) / scale);
+        int rw = 0, rh = 0;
+        if (g_rt.renderer)
+            SDL_GetRendererOutputSize(g_rt.renderer, &rw, &rh);
+        if ((rw <= 0 || rh <= 0) && g_rt.window)
+            SDL_GetWindowSize(g_rt.window, &rw, &rh);
+        if (rw <= 0 || rh <= 0) {
+            *lx = (int)(nx * (float)g_rt.logical_w);
+            *ly = (int)(ny * (float)g_rt.logical_h);
+        } else {
+            float scale_x = (float)rw / (float)g_rt.logical_w;
+            float scale_y = (float)rh / (float)g_rt.logical_h;
+            float scale = scale_x < scale_y ? scale_x : scale_y;
+            float vp_w = (float)g_rt.logical_w * scale;
+            float vp_h = (float)g_rt.logical_h * scale;
+            float vp_x = ((float)rw - vp_w) * 0.5f;
+            float vp_y = ((float)rh - vp_h) * 0.5f;
+            float px = nx * (float)rw;
+            float py = ny * (float)rh;
+            *lx = (int)((px - vp_x) / scale);
+            *ly = (int)((py - vp_y) / scale);
+        }
     }
     if (*lx < 0) *lx = 0;
     if (*ly < 0) *ly = 0;
@@ -637,6 +735,11 @@ int elfhub_switch_runtime_handle_event(const union SDL_Event *ev)
 {
     if (!g_rt.active || !ev)
         return 0;
+
+    if (ev->type == SDL_APP_WILLENTERBACKGROUND || ev->type == SDL_APP_DIDENTERBACKGROUND) {
+        release_all_injected_inputs();
+        return 0;
+    }
 
     if (ev->type == SDL_CONTROLLERDEVICEADDED) {
         open_controller(ev->cdevice.which);
@@ -656,15 +759,17 @@ int elfhub_switch_runtime_handle_event(const union SDL_Event *ev)
     }
 
     /* Consume virtual touch overlay buttons before passing touch to game. */
-    if (switch_controls_touch(ev))
+    if (switch_controls_touch(ev)) {
+        g_rt.overlay_dirty = true;
         return 1;
+    }
 
     /* Consume raw controller events because elfhub_switch_runtime_tick drives mapped controls. */
     if ((ev->type >= SDL_JOYAXISMOTION && ev->type <= SDL_JOYBUTTONUP) ||
         (ev->type >= SDL_CONTROLLERAXISMOTION && ev->type <= SDL_CONTROLLERBUTTONUP))
         return 1;
 
-    /* Handle Switch touchscreen direct taps (1-finger left click, 2-finger right click). */
+    /* Handle Switch touchscreen direct taps & drags (1-finger LMB down/drag/up, 2-finger RMB). */
     if (ev->type == SDL_FINGERDOWN || ev->type == SDL_FINGERMOTION || ev->type == SDL_FINGERUP) {
         if (ev->tfinger.touchId == SDL_MOUSE_TOUCHID)
             return 0;
@@ -672,31 +777,40 @@ int elfhub_switch_runtime_handle_event(const union SDL_Event *ev)
         map_touch_logical(ev->tfinger.x, ev->tfinger.y, &lx, &ly);
         g_rt.cursor_x = (float)lx;
         g_rt.cursor_y = (float)ly;
-        g_rt.cursor_visible = false;
+        if (g_rt.cursor_visible) {
+            g_rt.cursor_visible = false;
+            g_rt.overlay_dirty = true;
+        }
         if (ev->type == SDL_FINGERDOWN) {
             bridge_pointer_move(lx, ly);
             if (SDL_GetNumTouchFingers(ev->tfinger.touchId) >= 2) {
-                g_rt.two_finger_active = true;
-                g_rt.one_finger_active = false;
-                bridge_mouse_button(SDL_BUTTON_RIGHT, 1, lx, ly);
-            } else {
-                g_rt.two_finger_active = false;
+                if (g_rt.one_finger_active) {
+                    g_rt.one_finger_active = false;
+                    bridge_mouse_button(SDL_BUTTON_LEFT, 0, lx, ly);
+                }
+                if (!g_rt.two_finger_active) {
+                    g_rt.two_finger_active = true;
+                    g_rt.two_finger_rmb_down = true;
+                    bridge_mouse_button(SDL_BUTTON_RIGHT, 1, lx, ly);
+                }
+            } else if (!g_rt.two_finger_active) {
                 g_rt.one_finger_active = true;
                 g_rt.one_finger_id = ev->tfinger.fingerId;
+                bridge_mouse_button(SDL_BUTTON_LEFT, 1, lx, ly);
             }
         } else if (ev->type == SDL_FINGERMOTION) {
             bridge_pointer_move(lx, ly);
         } else if (ev->type == SDL_FINGERUP) {
             if (g_rt.two_finger_active) {
-                bridge_mouse_button(SDL_BUTTON_RIGHT, 0, lx, ly);
+                if (g_rt.two_finger_rmb_down) {
+                    g_rt.two_finger_rmb_down = false;
+                    bridge_mouse_button(SDL_BUTTON_RIGHT, 0, lx, ly);
+                }
                 if (SDL_GetNumTouchFingers(ev->tfinger.touchId) == 0)
                     g_rt.two_finger_active = false;
             } else if (g_rt.one_finger_active && ev->tfinger.fingerId == g_rt.one_finger_id) {
                 g_rt.one_finger_active = false;
-                if (ev->tfinger.pressure >= 0.0f) {
-                    bridge_mouse_button(SDL_BUTTON_LEFT, 1, lx, ly);
-                    bridge_mouse_button(SDL_BUTTON_LEFT, 0, lx, ly);
-                }
+                bridge_mouse_button(SDL_BUTTON_LEFT, 0, lx, ly);
             }
         }
         return 1;
@@ -805,6 +919,7 @@ int elfhub_switch_runtime_tick(int *out_paused)
 
     int bg = atomic_load_explicit(&g_bg_paused, memory_order_acquire);
     if (bg) {
+        release_all_injected_inputs();
         if (out_paused) *out_paused = 1;
         return 0;
     }
@@ -822,27 +937,39 @@ int elfhub_switch_runtime_tick(int *out_paused)
     g_rt.prev_chord = chord;
 
     if (chord_edge || (edge & (1u << CP_PLUS))) {
-        if (runtime_menu_is_open())
+        g_rt.prev_menu_stick = 0;
+        g_rt.overlay_dirty = true;
+        if (runtime_menu_is_open()) {
             runtime_menu_close();
-        else
+        } else {
+            release_all_injected_inputs();
             runtime_menu_open();
+        }
     }
 
     if (runtime_menu_is_open()) {
-        unsigned held_m = 0, edge_m = 0;
-        if ((mapped & (1u << CP_UP)) || ly < -0.5f)    held_m |= RT_INPUT_UP;
-        if ((mapped & (1u << CP_DOWN)) || ly > 0.5f)   held_m |= RT_INPUT_DOWN;
-        if ((mapped & (1u << CP_LEFT)) || lx < -0.5f)  held_m |= RT_INPUT_LEFT;
-        if ((mapped & (1u << CP_RIGHT)) || lx > 0.5f)  held_m |= RT_INPUT_RIGHT;
-        if (mapped & (1u << CP_A))                     held_m |= RT_INPUT_ACCEPT;
-        if (mapped & (1u << CP_B))                     held_m |= RT_INPUT_BACK;
+        unsigned stick_m = 0;
+        if (ly < -0.5f) stick_m |= RT_INPUT_UP;
+        if (ly > 0.5f)  stick_m |= RT_INPUT_DOWN;
+        if (lx < -0.5f) stick_m |= RT_INPUT_LEFT;
+        if (lx > 0.5f)  stick_m |= RT_INPUT_RIGHT;
+        unsigned stick_edge = stick_m & ~g_rt.prev_menu_stick;
+        g_rt.prev_menu_stick = stick_m;
 
-        if (edge & (1u << CP_UP))    edge_m |= RT_INPUT_UP;
-        if (edge & (1u << CP_DOWN))  edge_m |= RT_INPUT_DOWN;
-        if (edge & (1u << CP_LEFT))  edge_m |= RT_INPUT_LEFT;
-        if (edge & (1u << CP_RIGHT)) edge_m |= RT_INPUT_RIGHT;
-        if (edge & (1u << CP_A))     edge_m |= RT_INPUT_ACCEPT;
-        if (edge & (1u << CP_B))     edge_m |= RT_INPUT_BACK;
+        unsigned held_m = stick_m, edge_m = stick_edge;
+        if (mapped & (1u << CP_UP))     held_m |= RT_INPUT_UP;
+        if (mapped & (1u << CP_DOWN))   held_m |= RT_INPUT_DOWN;
+        if (mapped & (1u << CP_LEFT))   held_m |= RT_INPUT_LEFT;
+        if (mapped & (1u << CP_RIGHT))  held_m |= RT_INPUT_RIGHT;
+        if (mapped & (1u << CP_A))      held_m |= RT_INPUT_ACCEPT;
+        if (mapped & (1u << CP_B))      held_m |= RT_INPUT_BACK;
+
+        if (edge & (1u << CP_UP))       edge_m |= RT_INPUT_UP;
+        if (edge & (1u << CP_DOWN))     edge_m |= RT_INPUT_DOWN;
+        if (edge & (1u << CP_LEFT))     edge_m |= RT_INPUT_LEFT;
+        if (edge & (1u << CP_RIGHT))    edge_m |= RT_INPUT_RIGHT;
+        if (edge & (1u << CP_A))        edge_m |= RT_INPUT_ACCEPT;
+        if (edge & (1u << CP_B))        edge_m |= RT_INPUT_BACK;
 
         RuntimeMenuHost host = build_menu_host();
         bool want_exit = runtime_menu_step(held_m, edge_m, &host);
@@ -895,14 +1022,18 @@ int elfhub_switch_runtime_tick(int *out_paused)
     }
 
     /* D-pad -> arrow keys (map/menu/choice navigation) */
-    if (edge & (1u << CP_UP))        bridge_send_key(SDLK_UP, 1);
-    if (released & (1u << CP_UP))    bridge_send_key(SDLK_UP, 0);
-    if (edge & (1u << CP_DOWN))      bridge_send_key(SDLK_DOWN, 1);
-    if (released & (1u << CP_DOWN))  bridge_send_key(SDLK_DOWN, 0);
-    if (edge & (1u << CP_LEFT))      bridge_send_key(SDLK_LEFT, 1);
-    if (released & (1u << CP_LEFT))  bridge_send_key(SDLK_LEFT, 0);
-    if (edge & (1u << CP_RIGHT))     bridge_send_key(SDLK_RIGHT, 1);
-    if (released & (1u << CP_RIGHT)) bridge_send_key(SDLK_RIGHT, 0);
+    if (edge & (1u << CP_UP))        { g_rt.injected_keys |= 1u << CP_UP;    bridge_send_key(SDLK_UP, 1); }
+    if ((released & (1u << CP_UP)) && (g_rt.injected_keys & (1u << CP_UP)))
+                                     { g_rt.injected_keys &= ~(1u << CP_UP); bridge_send_key(SDLK_UP, 0); }
+    if (edge & (1u << CP_DOWN))      { g_rt.injected_keys |= 1u << CP_DOWN;  bridge_send_key(SDLK_DOWN, 1); }
+    if ((released & (1u << CP_DOWN)) && (g_rt.injected_keys & (1u << CP_DOWN)))
+                                     { g_rt.injected_keys &= ~(1u << CP_DOWN); bridge_send_key(SDLK_DOWN, 0); }
+    if (edge & (1u << CP_LEFT))      { g_rt.injected_keys |= 1u << CP_LEFT;  bridge_send_key(SDLK_LEFT, 1); }
+    if ((released & (1u << CP_LEFT)) && (g_rt.injected_keys & (1u << CP_LEFT)))
+                                     { g_rt.injected_keys &= ~(1u << CP_LEFT); bridge_send_key(SDLK_LEFT, 0); }
+    if (edge & (1u << CP_RIGHT))     { g_rt.injected_keys |= 1u << CP_RIGHT; bridge_send_key(SDLK_RIGHT, 1); }
+    if ((released & (1u << CP_RIGHT)) && (g_rt.injected_keys & (1u << CP_RIGHT)))
+                                     { g_rt.injected_keys &= ~(1u << CP_RIGHT); bridge_send_key(SDLK_RIGHT, 0); }
 
     /* A = Left Click / Confirm, B = Right Click / Cancel */
     int cx = (int)g_rt.cursor_x, cy = (int)g_rt.cursor_y;
@@ -952,11 +1083,15 @@ int elfhub_switch_runtime_tick(int *out_paused)
     if (edge & (1u << CP_X)) {
         if (g_rt.is_ai6)
             on_menu_action(NULL, RT_ACT_BACKLOG, 1, NULL, NULL);
-        else
+        else {
+            g_rt.injected_keys |= 1u << CP_X;
             bridge_send_key(SDLK_SPACE, 1);
+        }
     }
-    if (!g_rt.is_ai6 && (released & (1u << CP_X)))
+    if (!g_rt.is_ai6 && (released & (1u << CP_X)) && (g_rt.injected_keys & (1u << CP_X))) {
+        g_rt.injected_keys &= ~(1u << CP_X);
         bridge_send_key(SDLK_SPACE, 0);
+    }
 
     /* Y = Quick Save (AI6) / Escape Menu (AI5) */
     if (edge & (1u << CP_Y)) {
@@ -965,11 +1100,14 @@ int elfhub_switch_runtime_tick(int *out_paused)
             on_menu_action(NULL, RT_ACT_QUICKSAVE, 1, st, NULL);
             if (st[0]) runtime_menu_show_toast(st);
         } else {
+            g_rt.injected_keys |= 1u << CP_Y;
             bridge_send_key(SDLK_ESCAPE, 1);
         }
     }
-    if (!g_rt.is_ai6 && (released & (1u << CP_Y)))
+    if (!g_rt.is_ai6 && (released & (1u << CP_Y)) && (g_rt.injected_keys & (1u << CP_Y))) {
+        g_rt.injected_keys &= ~(1u << CP_Y);
         bridge_send_key(SDLK_ESCAPE, 0);
+    }
 
     /* Minus = Quick Screenshot */
     if (edge & (1u << CP_MINUS)) {
@@ -984,31 +1122,75 @@ int elfhub_switch_runtime_tick(int *out_paused)
 
 static void draw_software_cursor(SDL_Renderer *renderer, int x, int y)
 {
-    /* Crisp high-contrast arrow cursor (dark outline + bright white interior) */
-    static const uint8_t outline[12] = {
-        0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFC, 0xD8, 0x9C, 0x0C, 0x06
-    };
-    static const uint8_t fill[12] = {
-        0x00, 0x40, 0x60, 0x70, 0x78, 0x7C, 0x78, 0x60, 0x48, 0x0C, 0x04, 0x00
-    };
-    SDL_SetRenderDrawColor(renderer, 16, 20, 32, 235);
-    for (int row = 0; row < 12; ++row) {
-        for (int col = 0; col < 8; ++col) {
-            if (outline[row] & (0x80u >> col)) {
-                SDL_Rect r = {x + col * 2, y + row * 2, 2, 2};
-                SDL_RenderFillRect(renderer, &r);
+    if (g_rt.cursor_ren != renderer) {
+        if (g_rt.cursor_tex) {
+            SDL_DestroyTexture(g_rt.cursor_tex);
+            g_rt.cursor_tex = NULL;
+        }
+        g_rt.cursor_ren = renderer;
+    }
+    if (!g_rt.cursor_tex) {
+        /* Bake crisp 16x24 high-contrast arrow cursor once into a static RGBA32 texture. */
+        static const uint8_t outline[12] = {
+            0x80, 0xC0, 0xE0, 0xF0, 0xF8, 0xFC, 0xFE, 0xFC, 0xD8, 0x9C, 0x0C, 0x06
+        };
+        static const uint8_t fill[12] = {
+            0x00, 0x40, 0x60, 0x70, 0x78, 0x7C, 0x78, 0x60, 0x48, 0x0C, 0x04, 0x00
+        };
+        uint8_t px[24][16][4];
+        memset(px, 0, sizeof(px));
+        for (int row = 0; row < 12; ++row) {
+            for (int col = 0; col < 8; ++col) {
+                uint8_t r = 0, g = 0, b = 0, a = 0;
+                if (fill[row] & (0x80u >> col)) {
+                    r = 250; g = 252; b = 255; a = 255;
+                } else if (outline[row] & (0x80u >> col)) {
+                    r = 16; g = 20; b = 32; a = 235;
+                }
+                if (a) {
+                    for (int dy = 0; dy < 2; ++dy) {
+                        for (int dx = 0; dx < 2; ++dx) {
+                            px[row * 2 + dy][col * 2 + dx][0] = r;
+                            px[row * 2 + dy][col * 2 + dx][1] = g;
+                            px[row * 2 + dy][col * 2 + dx][2] = b;
+                            px[row * 2 + dy][col * 2 + dx][3] = a;
+                        }
+                    }
+                }
             }
         }
-    }
-    SDL_SetRenderDrawColor(renderer, 250, 252, 255, 255);
-    for (int row = 0; row < 12; ++row) {
-        for (int col = 0; col < 8; ++col) {
-            if (fill[row] & (0x80u >> col)) {
-                SDL_Rect r = {x + col * 2, y + row * 2, 2, 2};
-                SDL_RenderFillRect(renderer, &r);
-            }
+        g_rt.cursor_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
+                                            SDL_TEXTUREACCESS_STATIC, 16, 24);
+        if (g_rt.cursor_tex) {
+            SDL_SetTextureBlendMode(g_rt.cursor_tex, SDL_BLENDMODE_BLEND);
+            SDL_UpdateTexture(g_rt.cursor_tex, NULL, px, 16 * 4);
         }
     }
+    if (g_rt.cursor_tex) {
+        SDL_Rect dst = {x, y, 16, 24};
+        SDL_RenderCopy(renderer, g_rt.cursor_tex, NULL, &dst);
+    }
+}
+
+bool elfhub_switch_runtime_overlay_dirty(void)
+{
+    if (!g_rt.active)
+        return false;
+    if (g_rt.overlay_dirty)
+        return true;
+    if (runtime_menu_overlay_dirty())
+        return true;
+    bool menu_open = runtime_menu_is_open();
+    bool cur_vis = !menu_open && g_rt.cursor_visible;
+    if (cur_vis != g_rt.last_cursor_visible)
+        return true;
+    if (cur_vis && ((int)g_rt.cursor_x != g_rt.last_cursor_x || (int)g_rt.cursor_y != g_rt.last_cursor_y))
+        return true;
+    bool touch_en = !menu_open && g_profile.touch_enabled;
+    uint32_t touch_held = touch_en ? held_touch_buttons() : 0;
+    if (touch_en != g_rt.last_touch_enabled || (touch_en && touch_held != g_rt.last_touch_held))
+        return true;
+    return false;
 }
 
 void elfhub_switch_runtime_present_overlay(struct SDL_Renderer *renderer)
@@ -1022,7 +1204,8 @@ void elfhub_switch_runtime_present_overlay(struct SDL_Renderer *renderer)
     SDL_GetRenderDrawBlendMode(renderer, &prev_blend);
     SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
 
-    if (!runtime_menu_is_open()) {
+    bool menu_open = runtime_menu_is_open();
+    if (!menu_open) {
         if (g_profile.touch_enabled)
             switch_controls_draw_sdl(renderer);
         if (g_rt.cursor_visible)
@@ -1034,4 +1217,11 @@ void elfhub_switch_runtime_present_overlay(struct SDL_Renderer *renderer)
 
     SDL_SetRenderDrawBlendMode(renderer, prev_blend);
     SDL_SetRenderDrawColor(renderer, prev_col.r, prev_col.g, prev_col.b, prev_col.a);
+
+    g_rt.last_cursor_visible = !menu_open && g_rt.cursor_visible;
+    g_rt.last_cursor_x = (int)g_rt.cursor_x;
+    g_rt.last_cursor_y = (int)g_rt.cursor_y;
+    g_rt.last_touch_enabled = !menu_open && g_profile.touch_enabled;
+    g_rt.last_touch_held = g_rt.last_touch_enabled ? held_touch_buttons() : 0;
+    g_rt.overlay_dirty = false;
 }

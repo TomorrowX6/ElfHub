@@ -62,11 +62,31 @@ static HubItem wd_item(const void *data, size_t index)
 static void draw(HubApp *app, size_t *focus, const HubGame *game)
 {
     ensure_loaded();
+    HubWebDavResult res;
+    if (hub_webdav_consume_result(&res)) {
+        if (res.op == WEBDAV_OP_TEST) {
+            hub_dialog(app, res.ok ? hub_tr("连接成功", "接続成功", "Connection OK")
+                                   : hub_tr("连接失败", "接続失敗", "Connection Failed"),
+                       res.message);
+        } else if (res.op == WEBDAV_OP_SYNC) {
+            hub_dialog(app, res.ok ? hub_tr("同步完成", "同期完了", "Sync Complete")
+                                   : hub_tr("同步失败", "同期失敗", "Sync Failed"),
+                       res.message);
+        }
+    }
+
     size_t count = game ? WD_ROW_COUNT : WD_SYNC_NOW;
     if (*focus >= count)
         *focus = 0;
     hub_heading(app, hub_tr("WebDAV 云存档同步", "WebDAV セーブ同期", "WebDAV Save Sync"),
                 game ? game->name : hub_tr("全局配置", "全体設定", "Global Settings"));
+    if (hub_webdav_worker_busy()) {
+        hub_progress_bar(app, 280, 500,
+                         hub_tr("正在与 WebDAV 服务器通信...", "WebDAV サーバーと通信中...", "Communicating with WebDAV server..."),
+                         g_cfg.url[0] ? g_cfg.url : "");
+        hub_hints_extra(app, NULL, hub_tr("取消", "キャンセル", "Cancel"), NULL, NULL, false);
+        return;
+    }
     hub_list(app, count, *focus, wd_item, game);
     hub_hints_extra(app, hub_tr("编辑 / 执行", "編集 / 実行", "Edit / Run"),
                     hub_tr("返回", "戻る", "Back"), NULL, NULL, count > 5);
@@ -75,6 +95,13 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
 static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
     ensure_loaded();
+    if (hub_webdav_worker_busy()) {
+        if (event == HUB_BACK) {
+            hub_webdav_cancel();
+            hub_toast(app, hub_tr("正在取消 WebDAV 操作...", "キャンセル中...", "Cancelling WebDAV task..."));
+        }
+        return true;
+    }
     size_t count = game ? WD_ROW_COUNT : WD_SYNC_NOW;
     if (event != HUB_CONFIRM)
         return hub_move_focus(focus, count, 1, 5, event);
@@ -90,7 +117,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
         hub_webdav_config_save(hub_root(), &g_cfg);
         break;
     case WD_URL:
-        if (hub_text_prompt(app, "WebDAV URL", "https://dav.example.com/dav", g_cfg.url, false, buf, sizeof(buf))) {
+        if (hub_text_prompt(app, "WebDAV URL", "https://dav.example.com/dav", g_cfg.url, false, buf, sizeof(g_cfg.url))) {
             snprintf(g_cfg.url, sizeof(g_cfg.url), "%s", buf);
             hub_webdav_config_save(hub_root(), &g_cfg);
         }
@@ -113,21 +140,16 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
             hub_webdav_config_save(hub_root(), &g_cfg);
         }
         break;
-    case WD_TEST: {
-        char err[160] = {0};
-        bool ok = hub_webdav_test_connection(&g_cfg, err);
-        hub_dialog(app, ok ? hub_tr("连接成功", "接続成功", "Connection OK")
-                           : hub_tr("连接失败", "接続失敗", "Connection Failed"), err);
+    case WD_TEST:
+        if (!hub_webdav_start_test(&g_cfg)) {
+            hub_toast(app, hub_tr("WebDAV 任务已在运行", "WebDAV 処理が実行中です", "WebDAV task already running"));
+        }
         break;
-    }
     case WD_SYNC_NOW:
         if (game) {
-            char st[160] = {0};
-            hub_exit_lock();
-            bool ok = hub_webdav_sync_game(hub_root(), game, false, st);
-            hub_exit_unlock();
-            hub_dialog(app, ok ? hub_tr("同步完成", "同期完了", "Sync Complete")
-                               : hub_tr("同步失败", "同期失敗", "Sync Failed"), st);
+            if (!hub_webdav_start_sync(hub_root(), game, false)) {
+                hub_toast(app, hub_tr("WebDAV 任务已在运行", "WebDAV 処理が実行中です", "WebDAV task already running"));
+            }
         }
         break;
     default:

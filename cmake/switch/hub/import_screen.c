@@ -22,13 +22,61 @@ static BrowseEntry *g_entries;
 static size_t g_entry_count;
 static bool g_dir_loaded;
 
+static pthread_mutex_t g_worker_mtx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_worker;
+static bool g_worker_joinable;
 static atomic_bool g_worker_busy;
 static atomic_bool g_worker_cancel;
 static atomic_bool g_worker_done;
 static bool g_worker_ok;
 static ImportResult g_worker_result;
 static char g_worker_src[HUB_PATH_SIZE];
+static HubLifecycleNode g_import_life;
+static uint64_t g_last_pub_ns;
+static unsigned g_last_pub_pm;
+
+static void on_import_lifecycle(bool exiting, void *unused)
+{
+    (void)unused;
+    if (exiting)
+        atomic_store(&g_worker_cancel, true);
+}
+
+static void reap_finished_worker(void)
+{
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_worker_mtx);
+    if (!atomic_load(&g_worker_busy) && g_worker_joinable) {
+        th = g_worker;
+        g_worker_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_worker_mtx);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
+
+bool hub_import_worker_busy(void)
+{
+    return atomic_load(&g_worker_busy);
+}
+
+void hub_import_cancel_and_join(void)
+{
+    atomic_store(&g_worker_cancel, true);
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_worker_mtx);
+    if (g_worker_joinable) {
+        th = g_worker;
+        g_worker_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_worker_mtx);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
 
 static int cmp_entries(const void *a, const void *b)
 {
@@ -85,12 +133,20 @@ static void load_dir(const char *path)
 static bool import_progress_cb(void *ctx, const char *detail, uint64_t done, uint64_t total)
 {
     (void)ctx;
-    HubProgress p = {.state = HUB_PROGRESS_ACTIVE};
-    snprintf(p.id, sizeof(p.id), "local_import");
-    snprintf(p.title, sizeof(p.title), "%s", hub_tr("正在导入本地游戏...", "ローカルゲームをインポート中...", "Importing local game..."));
-    snprintf(p.detail, sizeof(p.detail), "%s", detail ? detail : "");
-    p.permille = total > 0 ? (unsigned)((done * 1000u) / total) : 0u;
-    hub_progress_publish(&p);
+    if (atomic_load(&g_worker_cancel))
+        return false;
+    unsigned pm = total > 0 ? (unsigned)((done * 1000u) / total) : 0u;
+    uint64_t now = hub_monotonic_ns();
+    if (pm != g_last_pub_pm || now - g_last_pub_ns >= UINT64_C(66000000)) {
+        g_last_pub_pm = pm;
+        g_last_pub_ns = now;
+        HubProgress p = {.state = HUB_PROGRESS_ACTIVE};
+        snprintf(p.id, sizeof(p.id), "local_import");
+        snprintf(p.title, sizeof(p.title), "%s", hub_tr("正在导入本地游戏...", "ローカルゲームをインポート中...", "Importing local game..."));
+        snprintf(p.detail, sizeof(p.detail), "%s", detail ? detail : "");
+        p.permille = pm;
+        hub_progress_publish(&p);
+    }
     return !atomic_load(&g_worker_cancel);
 }
 
@@ -103,10 +159,12 @@ static bool import_cancel_cb(void *ctx)
 static void *import_worker_fn(void *arg)
 {
     (void)arg;
+    hub_lifecycle_register(&g_import_life, on_import_lifecycle, NULL);
     hub_exit_lock();
     ImportCallbacks cb = {import_progress_cb, import_cancel_cb, NULL};
     g_worker_ok = local_import_install(hub_root(), g_worker_src, &cb, &g_worker_result);
     hub_exit_unlock();
+    hub_lifecycle_unregister(&g_import_life);
     hub_progress_remove("local_import");
     atomic_store(&g_worker_done, true);
     atomic_store(&g_worker_busy, false);
@@ -114,21 +172,44 @@ static void *import_worker_fn(void *arg)
     return NULL;
 }
 
+static void consume_finished_import(HubApp *app)
+{
+    reap_finished_worker();
+    if (atomic_exchange(&g_worker_done, false)) {
+        if (g_worker_ok) {
+            hub_refresh_library(app);
+            char msg[192];
+            snprintf(msg, sizeof(msg), hub_tr("已导入：%s (%s)", "インポート完了: %s (%s)", "Imported: %s (%s)"),
+                     g_worker_result.game.name, hub_engines[g_worker_result.game.engine].label);
+            hub_toast(app, msg);
+        } else if (app) {
+            hub_dialog(app, hub_tr("导入失败", "インポート失敗", "Import Failed"),
+                       g_worker_result.error[0] ? g_worker_result.error : "Unknown error");
+        }
+    }
+}
+
 static void start_import(HubApp *app, const char *full_path)
 {
-    if (atomic_load(&g_worker_busy))
+    consume_finished_import(app);
+    if (atomic_exchange(&g_worker_busy, true))
         return;
     snprintf(g_worker_src, sizeof(g_worker_src), "%s", full_path);
+    g_last_pub_ns = 0;
+    g_last_pub_pm = (unsigned)-1;
     atomic_store(&g_worker_cancel, false);
     atomic_store(&g_worker_done, false);
-    atomic_store(&g_worker_busy, true);
-    if (pthread_create(&g_worker, NULL, import_worker_fn, NULL) != 0) {
+
+    pthread_mutex_lock(&g_worker_mtx);
+    if (!hub_thread_create(&g_worker, import_worker_fn, NULL)) {
+        pthread_mutex_unlock(&g_worker_mtx);
         atomic_store(&g_worker_busy, false);
         hub_dialog(app, hub_tr("导入失败", "インポート失敗", "Import failed"),
                    hub_tr("无法启动后台线程。", "ワーカースレッドを開始できません。", "Could not start worker thread."));
         return;
     }
-    pthread_detach(g_worker);
+    g_worker_joinable = true;
+    pthread_mutex_unlock(&g_worker_mtx);
 }
 
 static HubItem browse_item(const void *unused, size_t index)
@@ -144,18 +225,7 @@ static HubItem browse_item(const void *unused, size_t index)
 static void draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
     (void)unused;
-    if (atomic_exchange(&g_worker_done, false)) {
-        if (g_worker_ok) {
-            hub_refresh_library(app);
-            char msg[192];
-            snprintf(msg, sizeof(msg), hub_tr("已导入：%s (%s)", "インポート完了: %s (%s)", "Imported: %s (%s)"),
-                     g_worker_result.game.name, hub_engines[g_worker_result.game.engine].label);
-            hub_toast(app, msg);
-        } else {
-            hub_dialog(app, hub_tr("导入失败", "インポート失敗", "Import Failed"),
-                       g_worker_result.error[0] ? g_worker_result.error : "Unknown error");
-        }
-    }
+    consume_finished_import(app);
 
     if (!g_dir_loaded)
         load_dir(hub_browse_root());

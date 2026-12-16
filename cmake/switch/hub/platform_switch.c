@@ -102,7 +102,8 @@ bool hub_sync_shared_switch_assets(void)
         return false;
 
     if (stamp_matches(stamp_path, ELFHUB_GIT_COMMIT) &&
-        file_nonempty(dst_kosugi) && file_nonempty(dst_dotgothic))
+        file_nonempty(dst_kosugi) && file_nonempty(dst_dotgothic) &&
+        file_nonempty(dst_cn) && file_nonempty(dst_std))
         return true;
 
     if (!hub_mkdir_p(dest_dir))
@@ -162,8 +163,15 @@ bool hub_engine_path(char out[HUB_PATH_SIZE], HubEngine engine)
 {
     if (!out || (unsigned)engine >= HUB_ENGINE_COUNT)
         return false;
-    int n = snprintf(out, HUB_PATH_SIZE, "%s", hub_engines[engine].nro);
-    return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+    char fname[64];
+    snprintf(fname, sizeof(fname), "%s.nro", hub_engines[engine].id);
+    if (hub_nro_path(out, fname) && access(out, R_OK) == 0)
+        return true;
+    if (access(hub_engines[engine].nro, R_OK) == 0) {
+        int n = snprintf(out, HUB_PATH_SIZE, "%s", hub_engines[engine].nro);
+        return n >= 0 && (size_t)n < HUB_PATH_SIZE;
+    }
+    return hub_nro_path(out, fname);
 }
 
 const char *hub_platform_badge(void) { return "SWITCH HUB"; }
@@ -248,21 +256,103 @@ void hub_exit_unlock(void)
     pthread_mutex_unlock(&g_exit_lock_mutex);
 }
 
+bool hub_thread_create(pthread_t *tid, void *(*fn)(void *), void *arg)
+{
+    if (!tid || !fn)
+        return false;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return false;
+    (void)pthread_attr_setstacksize(&attr, 512u * 1024u);
+    int rc = pthread_create(tid, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return rc == 0;
+}
+
+static bool g_romfs_mounted;
+
+bool hub_romfs_mount(void)
+{
+    if (g_romfs_mounted)
+        return true;
+    if (R_SUCCEEDED(romfsInit())) {
+        g_romfs_mounted = true;
+        return true;
+    }
+    return false;
+}
+
+void hub_romfs_unmount(void)
+{
+    if (g_romfs_mounted) {
+        g_romfs_mounted = false;
+        romfsExit();
+    }
+}
+
+bool hub_romfs_is_mounted(void)
+{
+    return g_romfs_mounted;
+}
+
 static pthread_mutex_t g_lifecycle_mutex = PTHREAD_MUTEX_INITIALIZER;
 static HubLifecycleNode *g_lifecycle_head = NULL;
+static AppletHookCookie g_lifecycle_cookie;
+static bool g_lifecycle_hooked = false;
 
-static void switch_applet_bridge(AppletHookType type, void *userdata)
+static void switch_applet_dispatch(AppletHookType type, void *userdata)
 {
-    HubLifecycleNode *node = userdata;
-    if (!node || !node->callback)
-        return;
+    (void)userdata;
+    bool exiting = false;
     if (type == AppletHookType_OnExitRequest) {
-        node->callback(true, node->userdata);
+        exiting = true;
     } else if (type == AppletHookType_OnFocusState || type == AppletHookType_OnResume) {
         /* Pause/abort only when truly backgrounded (never on Tesla/Quick Menu/swkbd). */
-        if (appletGetFocusState() == AppletFocusState_Background)
-            node->callback(false, node->userdata);
+        if (appletGetFocusState() != AppletFocusState_Background)
+            return;
+        exiting = false;
+    } else {
+        return;
     }
+
+    struct {
+        HubLifecycleCallback cb;
+        void *ud;
+    } snap[32];
+    size_t count = 0;
+
+    pthread_mutex_lock(&g_lifecycle_mutex);
+    for (HubLifecycleNode *n = g_lifecycle_head; n && count < 32; n = n->next) {
+        if (n->callback) {
+            snap[count].cb = n->callback;
+            snap[count].ud = n->userdata;
+            ++count;
+        }
+    }
+    pthread_mutex_unlock(&g_lifecycle_mutex);
+
+    for (size_t i = 0; i < count; ++i)
+        snap[i].cb(exiting, snap[i].ud);
+}
+
+void hub_lifecycle_init(void)
+{
+    pthread_mutex_lock(&g_lifecycle_mutex);
+    if (!g_lifecycle_hooked) {
+        appletHook(&g_lifecycle_cookie, switch_applet_dispatch, NULL);
+        g_lifecycle_hooked = true;
+    }
+    pthread_mutex_unlock(&g_lifecycle_mutex);
+}
+
+void hub_lifecycle_fini(void)
+{
+    pthread_mutex_lock(&g_lifecycle_mutex);
+    if (g_lifecycle_hooked) {
+        appletUnhook(&g_lifecycle_cookie);
+        g_lifecycle_hooked = false;
+    }
+    pthread_mutex_unlock(&g_lifecycle_mutex);
 }
 
 void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, void *userdata)
@@ -278,7 +368,6 @@ void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, voi
     node->userdata = userdata;
     node->next = g_lifecycle_head;
     g_lifecycle_head = node;
-    appletHook(&node->cookie, switch_applet_bridge, node);
     node->registered = true;
     pthread_mutex_unlock(&g_lifecycle_mutex);
 }
@@ -292,7 +381,6 @@ void hub_lifecycle_unregister(HubLifecycleNode *node)
         pthread_mutex_unlock(&g_lifecycle_mutex);
         return;
     }
-    appletUnhook(&node->cookie);
     for (HubLifecycleNode **cur = &g_lifecycle_head; *cur; cur = &(*cur)->next) {
         if (*cur == node) {
             *cur = node->next;
@@ -313,7 +401,6 @@ void hub_lifecycle_notify_exit(void)
         HubLifecycleNode *node = g_lifecycle_head;
         if (node) {
             g_lifecycle_head = node->next;
-            appletUnhook(&node->cookie);
             node->next = NULL;
             node->registered = false;
             cb = node->callback;
@@ -348,7 +435,8 @@ bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
             swkbdConfigSetGuideText(&keyboard, guide);
         if (initial && *initial)
             swkbdConfigSetInitialText(&keyboard, initial);
-        swkbdConfigSetStringLenMax(&keyboard, (u32)(cap - 1));
+        u32 max_len = (cap - 1 > 500u) ? 500u : (u32)(cap - 1);
+        swkbdConfigSetStringLenMax(&keyboard, max_len);
         rc = swkbdShow(&keyboard, out, cap);
         swkbdClose(&keyboard);
     }
@@ -359,6 +447,10 @@ bool hub_text_prompt(HubApp *app, const char *header, const char *guide,
 
 bool hub_launch_game(HubApp *app, const HubGame *game, char error[160])
 {
+    if (!game || (unsigned)game->engine >= HUB_ENGINE_COUNT) {
+        snprintf(error, 160, "Invalid game or engine selection.");
+        return false;
+    }
     if (!envHasNextLoad()) {
         snprintf(error, 160, "This loader does not support launching another NRO.");
         return false;

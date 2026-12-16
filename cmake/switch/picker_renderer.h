@@ -29,6 +29,7 @@ typedef uint64_t u64;
 #include <ctype.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(ELFHUB_PICKER_COMPRESSED_FONT_SIZE) || defined(ELFHUB_LINUX)
@@ -42,7 +43,9 @@ enum {
     CARD_WIDTH = 274,
     ART_WIDTH = 250,
     ART_HEIGHT = 194,
-    PICKER_GLYPH_CACHE_SIZE = 512,
+    PICKER_GLYPH_CACHE_SETS = 512,
+    PICKER_GLYPH_CACHE_WAYS = 4,
+    PICKER_GLYPH_CACHE_SIZE = PICKER_GLYPH_CACHE_SETS * PICKER_GLYPH_CACHE_WAYS,
 };
 
 typedef struct {
@@ -55,6 +58,7 @@ typedef struct {
     uint16_t rows;
     u8 *bitmap;
     uint32_t cap;
+    uint32_t stamp;
     bool valid;
 } PickerCachedGlyph;
 
@@ -86,6 +90,7 @@ typedef struct {
     unsigned char *fallback_data;
     int text_size;
     PickerCachedGlyph *glyph_cache;
+    uint32_t glyph_clock;
     HubThemeColors theme;
     u16 *pixels;
     u32 stride;
@@ -150,6 +155,7 @@ typedef struct {
     bool shared_open;
     int text_size;
     PickerCachedGlyph *glyph_cache;
+    uint32_t glyph_clock;
     HubThemeColors theme;
     u16 *pixels;
     u32 stride;
@@ -275,13 +281,13 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         FT_Face face = picker->faces[i];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->face_sizes[i], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
                 return face->glyph;
         }
     }
     if (picker->face_count && picker->faces[0]) {
         picker_ensure_face_size(picker->faces[0], &picker->face_sizes[0], picker->text_size);
-        if (!FT_Load_Char(picker->faces[0], '?', FT_LOAD_RENDER))
+        if (!FT_Load_Char(picker->faces[0], '?', FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
             return picker->faces[0]->glyph;
     }
     return NULL;
@@ -299,7 +305,7 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         FT_Face face = picker->shared[idx];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->shared_sizes[idx], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
                 return face->glyph;
         }
     }
@@ -307,7 +313,7 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         FT_Face face = picker->bundled[i];
         if (face && FT_Get_Char_Index(face, codepoint)) {
             picker_ensure_face_size(face, &picker->bundled_sizes[i], picker->text_size);
-            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER))
+            if (!FT_Load_Char(face, codepoint, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP))
                 return face->glyph;
         }
     }
@@ -315,12 +321,12 @@ static inline FT_GlyphSlot picker_glyph(Picker *picker, u32 codepoint)
         int idx = shared_pref[k];
         if (picker->shared[idx]) {
             picker_ensure_face_size(picker->shared[idx], &picker->shared_sizes[idx], picker->text_size);
-            return !FT_Load_Char(picker->shared[idx], '?', FT_LOAD_RENDER) ? picker->shared[idx]->glyph : NULL;
+            return !FT_Load_Char(picker->shared[idx], '?', FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) ? picker->shared[idx]->glyph : NULL;
         }
     }
     if (picker->bundled[0]) {
         picker_ensure_face_size(picker->bundled[0], &picker->bundled_sizes[0], picker->text_size);
-        return !FT_Load_Char(picker->bundled[0], '?', FT_LOAD_RENDER) ? picker->bundled[0]->glyph : NULL;
+        return !FT_Load_Char(picker->bundled[0], '?', FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) ? picker->bundled[0]->glyph : NULL;
     }
     return NULL;
 #endif
@@ -330,16 +336,34 @@ static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 c
 {
     if (!picker->glyph_cache || picker->text_size <= 0 || picker->text_size > 0xffff)
         return NULL;
-    size_t idx = ((codepoint * 2654435761u) ^ ((u32)picker->text_size * 40503u)) & (PICKER_GLYPH_CACHE_SIZE - 1);
-    PickerCachedGlyph *e = &picker->glyph_cache[idx];
-    if (e->valid && e->codepoint == codepoint && e->size == (uint16_t)picker->text_size)
-        return e;
+    size_t set = (((size_t)codepoint * 2654435761u) ^ ((size_t)picker->text_size * 40503u)) &
+                 (PICKER_GLYPH_CACHE_SETS - 1);
+    size_t base = set * PICKER_GLYPH_CACHE_WAYS;
+    PickerCachedGlyph *victim = &picker->glyph_cache[base];
+    uint32_t oldest = UINT32_MAX;
+    for (size_t w_idx = 0; w_idx < PICKER_GLYPH_CACHE_WAYS; ++w_idx) {
+        PickerCachedGlyph *cand = &picker->glyph_cache[base + w_idx];
+        if (cand->valid && cand->codepoint == codepoint && cand->size == (uint16_t)picker->text_size) {
+            cand->stamp = ++picker->glyph_clock;
+            return cand;
+        }
+        if (!cand->valid) {
+            victim = cand;
+            oldest = 0;
+        } else if (oldest != 0 && cand->stamp < oldest) {
+            oldest = cand->stamp;
+            victim = cand;
+        }
+    }
+    PickerCachedGlyph *e = victim;
     FT_GlyphSlot slot = picker_glyph(picker, codepoint);
     if (!slot)
         return NULL;
     const FT_Bitmap *bmp = &slot->bitmap;
     unsigned w = 0, h = 0;
-    if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->pitch >= 0 && bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
+    if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->buffer &&
+        bmp->pitch >= 0 && (unsigned)bmp->pitch >= bmp->width &&
+        bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
         w = bmp->width;
         h = bmp->rows;
     }
@@ -362,6 +386,7 @@ static inline const PickerCachedGlyph *picker_glyph_cached(Picker *picker, u32 c
     e->bitmap_top = (int16_t)slot->bitmap_top;
     e->width = (uint16_t)w;
     e->rows = (uint16_t)h;
+    e->stamp = ++picker->glyph_clock;
     e->valid = true;
     return e;
 }
@@ -480,6 +505,8 @@ static inline int picker_rounded_inset(int w, int h, int radius, int y)
 static inline void picker_panel(Picker *picker, int x, int y, int w, int h, int radius, unsigned color)
 {
     u16 fill = picker_rgb(color);
+    uint64_t fill64 = (uint64_t)fill | ((uint64_t)fill << 16) |
+                      ((uint64_t)fill << 32) | ((uint64_t)fill << 48);
     for (int row = 0; row < h; ++row) {
         int py = y + row;
         if (py < 0 || py >= PICKER_HEIGHT)
@@ -489,9 +516,22 @@ static inline void picker_panel(Picker *picker, int x, int y, int w, int h, int 
         int c1 = x + w - inset;
         if (c0 < 0) c0 = 0;
         if (c1 > PICKER_WIDTH) c1 = PICKER_WIDTH;
-        u16 *pixels = picker->pixels + py * picker->stride;
-        for (int col = c0; col < c1; ++col)
-            pixels[col] = fill;
+        if (c0 >= c1)
+            continue;
+        u16 *p = picker->pixels + py * picker->stride + c0;
+        int count = c1 - c0;
+        while (count > 0 && ((uintptr_t)p & 7u)) {
+            *p++ = fill;
+            --count;
+        }
+        uint64_t *p64 = (uint64_t *)(void *)p;
+        while (count >= 4) {
+            *p64++ = fill64;
+            count -= 4;
+        }
+        p = (u16 *)(void *)p64;
+        while (count-- > 0)
+            *p++ = fill;
     }
 }
 
@@ -520,16 +560,27 @@ static inline void picker_placeholder(Picker *picker, int x, int y, const char *
         hash = hash * 31u + *p;
     const unsigned *tone = tones[hash % 4u];
     for (int row = 0; row < ART_HEIGHT; ++row) {
+        int py = y + row;
+        if (py < 0 || py >= PICKER_HEIGHT)
+            continue;
         int inset = picker_rounded_inset(ART_WIDTH, ART_HEIGHT, 16, row);
+        int col_start = inset;
+        int col_end = ART_WIDTH - inset;
+        if (x + col_start < 0)
+            col_start = -x;
+        if (x + col_end > PICKER_WIDTH)
+            col_end = PICKER_WIDTH - x;
+        if (col_start >= col_end)
+            continue;
         unsigned gradient = picker_mix(tone[0], tone[1], (unsigned)(row * 255 / ART_HEIGHT));
         u16 normal = picker_rgb(gradient);
         u16 ring = picker_rgb(picker_mix(gradient, picker->theme.primary, 32));
-        u16 *pixels = picker->pixels + (y + row) * picker->stride + x;
-        for (int col = inset; col < ART_WIDTH - inset; ++col) {
+        u16 *row_pixels = picker->pixels + py * picker->stride;
+        for (int col = col_start; col < col_end; ++col) {
             int dx = col - 187, dy = row - 65;
             int d2 = dx * dx + dy * dy;
-            pixels[col] = (d2 >= 70 * 70 && d2 <= 72 * 72) ||
-                          (d2 >= 100 * 100 && d2 <= 102 * 102) ? ring : normal;
+            row_pixels[x + col] = (d2 >= 70 * 70 && d2 <= 72 * 72) ||
+                                  (d2 >= 100 * 100 && d2 <= 102 * 102) ? ring : normal;
         }
     }
     const u8 *initial = (const u8 *)(name && *name ? name : "?");

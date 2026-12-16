@@ -300,7 +300,12 @@ static bool read_pe_header(struct buffer *buf, uint32_t *addr_out, uint32_t *siz
 	uint16_t opt_size = read_member16(buf, struct coff_header, size_of_optional_header);
 
 	buffer_skip(buf, sizeof(struct coff_header));
+#ifdef AI5_EMBEDDED
+	if (buf->index != pe_loc + offsetof(struct pe_header, opt))
+		return false;
+#else
 	assert(buf->index == pe_loc + offsetof(struct pe_header, opt));
+#endif
 	size_t opt_pos = buf->index;
 	buffer_skip(buf, offsetof(struct optional_header, data_directory));
 	buffer_skip(buf, sizeof(struct data_directory) * DIRECTORY_ENTRY_RESOURCE);
@@ -858,6 +863,7 @@ static atomic_bool cursor_dirty = false;
 static atomic_uint cursor_nr_frames = 2;
 static atomic_uint cursor_frame = 0;
 static atomic_uint cursor_frame_time[CURSOR_MAX_FRAMES] = { 500, 500 };
+static enum cursor_direction cursor_dir = CURSOR_DIR_NONE;
 
 static int nr_icons = 0;
 static SDL_Surface **icons = NULL;
@@ -1071,10 +1077,18 @@ void cursor_fini(void)
 		SDL_FreeCursor(system_cursor);
 		system_cursor = NULL;
 	}
+	current_cursor = 0;
 	cursor_animating = false;
 	cursor_loaded = false;
 	cursor_visible = false;
 	atomic_store(&cursor_dirty, false);
+	atomic_store(&cursor_nr_frames, 2);
+	atomic_store(&cursor_frame, 0);
+	atomic_store(&cursor_frame_time[0], 500);
+	atomic_store(&cursor_frame_time[1], 500);
+	for (int i = 2; i < CURSOR_MAX_FRAMES; i++)
+		atomic_store(&cursor_frame_time[i], 0);
+	cursor_dir = CURSOR_DIR_NONE;
 }
 
 static uint32_t anim_cb(uint32_t interval, void *_)
@@ -1329,8 +1343,6 @@ void cursor_swap(void)
 #endif
 	cursor_mark_dirty();
 }
-
-static enum cursor_direction cursor_dir = CURSOR_DIR_NONE;
 
 void cursor_set_direction(enum cursor_direction dir)
 {

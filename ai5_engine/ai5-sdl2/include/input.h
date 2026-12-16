@@ -44,6 +44,7 @@ enum input_event_type {
 #define INPUT_RTRIGGER_BUTTON -101
 
 void input_init(void);
+void input_reset(void);
 void handle_events(void);
 void input_key_event(enum input_event_type type, bool down);
 bool input_down(enum input_event_type type);

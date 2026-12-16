@@ -50,11 +50,31 @@ enum HubLanguage: String, CaseIterable, Identifiable {
         Locale(identifier: resolved().rawValue)
     }
 
-    func text(_ key: String, arguments: [CVarArg] = [], bundle: Bundle = .main) -> String {
-        let lang = resolved().rawValue
+    private static let bundleCacheLock = NSLock()
+    private static var bundleCache: [String: Bundle] = [:]
+
+    private static func localizedBundle(for lang: String, in bundle: Bundle) -> Bundle {
+        let key = "\(bundle.bundlePath)|\(lang)"
+        bundleCacheLock.lock()
+        if let cached = bundleCache[key] {
+            bundleCacheLock.unlock()
+            return cached
+        }
+        bundleCacheLock.unlock()
+
         let lprojURL = bundle.url(forResource: lang, withExtension: "lproj")
             ?? bundle.url(forResource: "en", withExtension: "lproj")
-        let localizedBundle = lprojURL.flatMap(Bundle.init(url:)) ?? bundle
+        let resolvedBundle = lprojURL.flatMap(Bundle.init(url:)) ?? bundle
+
+        bundleCacheLock.lock()
+        bundleCache[key] = resolvedBundle
+        bundleCacheLock.unlock()
+        return resolvedBundle
+    }
+
+    func text(_ key: String, arguments: [CVarArg] = [], bundle: Bundle = .main) -> String {
+        let lang = resolved().rawValue
+        let localizedBundle = Self.localizedBundle(for: lang, in: bundle)
         let format = localizedBundle.localizedString(forKey: key, value: key, table: nil)
         return arguments.isEmpty ? format : String(format: format, locale: locale, arguments: arguments)
     }
@@ -134,6 +154,7 @@ enum CjkTextCodec {
         }
         let bytes = Array(data)
         let sjisStrict = String(data: data, encoding: String.Encoding(rawValue: sjis))
+            ?? String(data: data, encoding: String.Encoding(rawValue: cp932))
         let gbkStrict = String(data: data, encoding: String.Encoding(rawValue: gbk))
             ?? String(data: data, encoding: String.Encoding(rawValue: gb18030))
 
@@ -143,7 +164,6 @@ enum CjkTextCodec {
         }
 
         let japanese = sjisStrict
-            ?? String(data: data, encoding: String.Encoding(rawValue: cp932))
             ?? lossyIconvDecode(data, encoding: "SHIFT_JIS")
             ?? "\u{FFFD}"
         let chinese = gbkStrict

@@ -206,6 +206,9 @@
 "pad.remove_control" = "删除选中控件";
 "pad.control_label" = "显示名称";
 "pad.control_shape" = "外观形状";
+"pad.shape_round" = "圆形";
+"pad.shape_square" = "方形";
+"pad.shape_pill" = "胶囊形";
 "pad.axis_mode" = "摇杆功能";
 "pad.section_controller" = "外接实体手柄";
 "pad.enable_controller" = "启用外接手柄";

@@ -22,13 +22,17 @@ typedef enum {
     UPD_UP_TO_DATE,
     UPD_AVAILABLE,
     UPD_DOWNLOADING,
+    UPD_READY_TO_SWAP,
     UPD_INSTALLED,
     UPD_ERROR
 } UpdateState;
 
+static const char *const k_update_nros[3] = {"ai5win.nro", "ai6win.nro", "ElfHub.nro"};
+
 static pthread_mutex_t g_upd_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_upd_thread;
 static bool g_upd_thread_active;
+static bool g_upd_thread_joinable;
 static bool g_upd_stop;
 static bool g_upd_toast_pending;
 static bool g_upd_install_mode;
@@ -37,6 +41,10 @@ static HubUpdateRelease g_upd_release;
 static char g_upd_error[160];
 static unsigned g_upd_permille;
 static char g_upd_detail[160];
+static char g_upd_staged_nros[3][HUB_PATH_SIZE];
+static char g_upd_stage_dir[HUB_PATH_SIZE];
+static char g_upd_zip_path[HUB_PATH_SIZE];
+static HubLifecycleNode g_upd_life;
 
 static bool upd_is_stopping(void *unused)
 {
@@ -47,8 +55,35 @@ static bool upd_is_stopping(void *unused)
     return s;
 }
 
+static void on_upd_lifecycle(bool exiting, void *unused)
+{
+    (void)unused;
+    if (exiting) {
+        pthread_mutex_lock(&g_upd_mu);
+        g_upd_stop = true;
+        pthread_mutex_unlock(&g_upd_mu);
+    }
+}
+
+static void reap_finished_thread(void)
+{
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_upd_mu);
+    if (!g_upd_thread_active && g_upd_thread_joinable) {
+        th = g_upd_thread;
+        g_upd_thread_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_upd_mu);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
+
 static size_t upd_write_cb(const char *ptr, size_t size, size_t nmemb, void *userdata)
 {
+    if (upd_is_stopping(NULL))
+        return 0;
     FILE *f = (FILE *)userdata;
     return fwrite(ptr, size, nmemb, f);
 }
@@ -66,10 +101,15 @@ static int upd_xfer_cb(void *userdata, curl_off_t dltotal, curl_off_t dlnow,
         pm = (unsigned)((dlnow * 600) / dltotal);
         if (pm > 600) pm = 600;
     }
+    bool changed = false;
     pthread_mutex_lock(&g_upd_mu);
-    g_upd_permille = pm;
+    if (g_upd_permille != pm) {
+        g_upd_permille = pm;
+        changed = true;
+    }
     pthread_mutex_unlock(&g_upd_mu);
-    hub_notify_redraw();
+    if (changed)
+        hub_notify_redraw();
     return 0;
 }
 
@@ -94,6 +134,7 @@ static bool upd_download_zip(const char *url, const char *dest, char err[160])
     }
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "ElfHub-Switch/" ELFHUB_APP_VERSION);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
@@ -109,10 +150,15 @@ static bool upd_download_zip(const char *url, const char *dest, char err[160])
     long code = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &code);
     curl_easy_cleanup(curl);
-    fclose(f);
+    bool close_ok = (fclose(f) == 0);
     hub_socket_release();
 
-    if (res != CURLE_OK || code < 200 || code >= 300) {
+    if (upd_is_stopping(NULL)) {
+        (void)unlink(dest);
+        snprintf(err, 160, "Update cancelled");
+        return false;
+    }
+    if (res != CURLE_OK || !close_ok || code < 200 || code >= 300) {
         (void)unlink(dest);
         snprintf(err, 160, "Download failed (HTTP %ld, curl %d)", code, (int)res);
         return false;
@@ -149,13 +195,168 @@ static bool upd_extract_progress(void *unused, const char *detail, uint64_t done
     if (total > 0)
         pm = 650 + (unsigned)((done * 250) / total);
     if (pm > 900) pm = 900;
+    bool notify = false;
     pthread_mutex_lock(&g_upd_mu);
-    g_upd_permille = pm;
+    if (g_upd_permille != pm) {
+        g_upd_permille = pm;
+        notify = true;
+    }
     if (detail)
         snprintf(g_upd_detail, sizeof(g_upd_detail), "%s", detail);
     pthread_mutex_unlock(&g_upd_mu);
-    hub_notify_redraw();
+    if (notify)
+        hub_notify_redraw();
     return !upd_is_stopping(NULL);
+}
+
+static bool copy_nro_file(const char *src, const char *dst)
+{
+    FILE *in = fopen(src, "rb");
+    if (!in)
+        return false;
+    FILE *out = fopen(dst, "wb");
+    unsigned char *buf = out ? malloc(65536) : NULL;
+    bool ok = out && buf;
+    while (ok) {
+        size_t n = fread(buf, 1, 65536, in);
+        if (n > 0 && fwrite(buf, 1, n, out) != n)
+            ok = false;
+        if (n < 65536) {
+            if (ferror(in))
+                ok = false;
+            break;
+        }
+    }
+    free(buf);
+    fclose(in);
+    if (out && fclose(out) != 0)
+        ok = false;
+    if (!ok)
+        (void)unlink(dst);
+    return ok;
+}
+
+static bool install_one_nro(const char *src, const char *dst)
+{
+    if (rename(src, dst) == 0)
+        return true;
+    if (copy_nro_file(src, dst)) {
+        (void)unlink(src);
+        return true;
+    }
+    return false;
+}
+
+/* Executed on the main thread so ROMFS can be safely unmounted before replacing ElfHub.nro. */
+static void perform_main_thread_nro_swap(void)
+{
+    char src_nros[3][HUB_PATH_SIZE];
+    char stage_dir[HUB_PATH_SIZE];
+    char zip_path[HUB_PATH_SIZE];
+    pthread_mutex_lock(&g_upd_mu);
+    if (g_upd_state != UPD_READY_TO_SWAP) {
+        pthread_mutex_unlock(&g_upd_mu);
+        return;
+    }
+    for (int i = 0; i < 3; ++i) {
+        memcpy(src_nros[i], g_upd_staged_nros[i], sizeof(src_nros[i]));
+        src_nros[i][sizeof(src_nros[i]) - 1] = '\0';
+    }
+    snprintf(stage_dir, sizeof(stage_dir), "%s", g_upd_stage_dir);
+    snprintf(zip_path, sizeof(zip_path), "%s", g_upd_zip_path);
+    pthread_mutex_unlock(&g_upd_mu);
+
+    char dst[3][HUB_PATH_SIZE];
+    char bak[3][HUB_PATH_SIZE];
+    bool backed_up[3] = {false, false, false};
+    bool installed[3] = {false, false, false};
+    char err[160] = {0};
+
+    for (int i = 0; i < 3; ++i) {
+#ifdef __SWITCH__
+        bool ok_dst = hub_nro_path(dst[i], k_update_nros[i]);
+#else
+        bool ok_dst = hub_join(dst[i], sizeof(dst[i]), hub_root(), k_update_nros[i]);
+#endif
+        int bn = ok_dst ? snprintf(bak[i], sizeof(bak[i]), "%s.bak", dst[i]) : -1;
+        if (!ok_dst || bn <= 0 || (size_t)bn >= sizeof(bak[i])) {
+            snprintf(err, sizeof(err), "Update destination path too long");
+            goto fail_cleanup;
+        }
+    }
+
+    hub_exit_lock();
+    /* Unmount ROMFS cleanly on the main thread so Horizon releases ElfHub.nro before rename(). */
+    bool was_mounted = hub_romfs_is_mounted();
+    hub_romfs_unmount();
+
+    /* Phase 1: Back up all 3 existing NROs to .nro.bak */
+    bool ok = true;
+    for (int i = 0; i < 3; ++i) {
+        (void)unlink(bak[i]);
+        struct stat st;
+        if (stat(dst[i], &st) == 0 && S_ISREG(st.st_mode)) {
+            if (rename(dst[i], bak[i]) != 0) {
+                snprintf(err, sizeof(err), "Failed to back up %s", k_update_nros[i]);
+                ok = false;
+                break;
+            }
+            backed_up[i] = true;
+        }
+    }
+
+    /* Phase 2: Move all 3 verified staged NROs into place */
+    if (ok) {
+        for (int i = 0; i < 3; ++i) {
+            if (!install_one_nro(src_nros[i], dst[i])) {
+                snprintf(err, sizeof(err), "Failed to install %s", k_update_nros[i]);
+                ok = false;
+                break;
+            }
+            installed[i] = true;
+        }
+    }
+
+    if (!ok) {
+        /* Roll ALL 3 NROs back so we never leave mixed-version binaries on the SD card. */
+        for (int i = 0; i < 3; ++i) {
+            if (installed[i])
+                (void)unlink(dst[i]);
+            if (backed_up[i])
+                (void)rename(bak[i], dst[i]);
+        }
+        if (was_mounted)
+            (void)hub_romfs_mount();
+        hub_exit_unlock();
+        goto fail_cleanup;
+    }
+
+    /* Success: delete backups and staging artifacts. Keep ROMFS unmounted until restart. */
+    for (int i = 0; i < 3; ++i) {
+        if (backed_up[i])
+            (void)unlink(bak[i]);
+    }
+    hub_exit_unlock();
+
+    (void)unlink(zip_path);
+    (void)hub_remove_tree(stage_dir);
+
+    pthread_mutex_lock(&g_upd_mu);
+    g_upd_permille = 1000;
+    g_upd_state = UPD_INSTALLED;
+    g_upd_error[0] = '\0';
+    pthread_mutex_unlock(&g_upd_mu);
+    hub_notify_redraw();
+    return;
+
+fail_cleanup:
+    (void)unlink(zip_path);
+    (void)hub_remove_tree(stage_dir);
+    pthread_mutex_lock(&g_upd_mu);
+    g_upd_state = UPD_ERROR;
+    snprintf(g_upd_error, sizeof(g_upd_error), "%s", err[0] ? err : "Failed to install update");
+    pthread_mutex_unlock(&g_upd_mu);
+    hub_notify_redraw();
 }
 
 static void run_install_worker(void)
@@ -202,58 +403,36 @@ static void run_install_worker(void)
         .cancelled = upd_is_stopping,
     };
     if (!import_archive_extract(zip_path, stage_dir, &cb)) {
-        snprintf(err, sizeof(err), "Failed to extract update ZIP");
+        snprintf(err, sizeof(err), upd_is_stopping(NULL) ? "Update cancelled" : "Failed to extract update ZIP");
         goto fail;
     }
 
-    /* Validate all 3 NROs have valid NRO0 headers BEFORE touching sdmc:/switch/ */
-    static const char *const k_nros[3] = {"ai5win.nro", "ai6win.nro", "ElfHub.nro"};
+    /* Validate all 3 NROs have valid NRO0 headers BEFORE handing off to main thread swap */
     char src_nros[3][HUB_PATH_SIZE];
     for (int i = 0; i < 3; ++i) {
-        if (!find_staged_nro(stage_dir, k_nros[i], src_nros[i]) ||
+        if (!find_staged_nro(stage_dir, k_update_nros[i], src_nros[i]) ||
             !hub_update_verify_nro_file(src_nros[i])) {
-            snprintf(err, sizeof(err), "Invalid or missing %s (bad NRO0 header)", k_nros[i]);
+            snprintf(err, sizeof(err), "Invalid or missing %s (bad NRO0 header)", k_update_nros[i]);
             goto fail;
         }
     }
 
+    if (upd_is_stopping(NULL)) {
+        snprintf(err, sizeof(err), "Update cancelled");
+        goto fail;
+    }
+
     pthread_mutex_lock(&g_upd_mu);
+    for (int i = 0; i < 3; ++i) {
+        memcpy(g_upd_staged_nros[i], src_nros[i], sizeof(g_upd_staged_nros[i]));
+        g_upd_staged_nros[i][sizeof(g_upd_staged_nros[i]) - 1] = '\0';
+    }
+    snprintf(g_upd_stage_dir, sizeof(g_upd_stage_dir), "%s", stage_dir);
+    snprintf(g_upd_zip_path, sizeof(g_upd_zip_path), "%s", zip_path);
     g_upd_permille = 950;
     snprintf(g_upd_detail, sizeof(g_upd_detail), "%s",
              hub_tr("正在原子替换 NRO 文件...", "NRO を置換中...", "Atomically installing NROs..."));
-    pthread_mutex_unlock(&g_upd_mu);
-    hub_notify_redraw();
-
-    hub_exit_lock();
-    bool replaced_ok = true;
-    for (int i = 0; i < 3; ++i) {
-        char dst[HUB_PATH_SIZE];
-#ifdef __SWITCH__
-        snprintf(dst, sizeof(dst), "sdmc:/switch/%s", k_nros[i]);
-#else
-        if (!hub_join(dst, sizeof(dst), hub_root(), k_nros[i])) {
-            replaced_ok = false;
-            break;
-        }
-#endif
-        if (!hub_atomic_replace_file(src_nros[i], dst)) {
-            snprintf(err, sizeof(err), "Failed to replace %s", k_nros[i]);
-            replaced_ok = false;
-            break;
-        }
-    }
-    hub_exit_unlock();
-
-    (void)unlink(zip_path);
-    (void)hub_remove_tree(stage_dir);
-
-    if (!replaced_ok)
-        goto fail;
-
-    pthread_mutex_lock(&g_upd_mu);
-    g_upd_permille = 1000;
-    g_upd_state = UPD_INSTALLED;
-    g_upd_error[0] = '\0';
+    g_upd_state = UPD_READY_TO_SWAP;
     pthread_mutex_unlock(&g_upd_mu);
     hub_notify_redraw();
     return;
@@ -262,7 +441,7 @@ fail:
     (void)unlink(zip_path);
     (void)hub_remove_tree(stage_dir);
     pthread_mutex_lock(&g_upd_mu);
-    g_upd_state = UPD_ERROR;
+    g_upd_state = g_upd_stop ? UPD_IDLE : UPD_ERROR;
     snprintf(g_upd_error, sizeof(g_upd_error), "%s", err[0] ? err : "Update failed");
     pthread_mutex_unlock(&g_upd_mu);
     hub_notify_redraw();
@@ -312,10 +491,12 @@ static void run_check_worker(void)
 static void *upd_thread_main(void *unused)
 {
     (void)unused;
+    hub_lifecycle_register(&g_upd_life, on_upd_lifecycle, NULL);
     if (g_upd_install_mode)
         run_install_worker();
     else
         run_check_worker();
+    hub_lifecycle_unregister(&g_upd_life);
     pthread_mutex_lock(&g_upd_mu);
     g_upd_thread_active = false;
     pthread_mutex_unlock(&g_upd_mu);
@@ -324,6 +505,7 @@ static void *upd_thread_main(void *unused)
 
 static bool launch_worker(bool install_mode)
 {
+    reap_finished_thread();
     pthread_mutex_lock(&g_upd_mu);
     if (g_upd_thread_active) {
         pthread_mutex_unlock(&g_upd_mu);
@@ -335,15 +517,14 @@ static bool launch_worker(bool install_mode)
     if (!install_mode)
         g_upd_state = UPD_CHECKING;
     g_upd_thread_active = true;
-    int rc = pthread_create(&g_upd_thread, NULL, upd_thread_main, NULL);
-    if (rc != 0) {
+    if (!hub_thread_create(&g_upd_thread, upd_thread_main, NULL)) {
         g_upd_thread_active = false;
         g_upd_state = UPD_ERROR;
         snprintf(g_upd_error, sizeof(g_upd_error), "Failed to start update worker");
         pthread_mutex_unlock(&g_upd_mu);
         return false;
     }
-    pthread_detach(g_upd_thread);
+    g_upd_thread_joinable = true;
     pthread_mutex_unlock(&g_upd_mu);
     hub_notify_redraw();
     return true;
@@ -356,17 +537,43 @@ void hub_start_update_check(void)
     (void)launch_worker(false);
 }
 
+bool hub_update_worker_busy(void)
+{
+    pthread_mutex_lock(&g_upd_mu);
+    bool busy = g_upd_thread_active || g_upd_state == UPD_READY_TO_SWAP;
+    pthread_mutex_unlock(&g_upd_mu);
+    return busy;
+}
+
+bool hub_update_install_busy(void)
+{
+    pthread_mutex_lock(&g_upd_mu);
+    bool busy = (g_upd_thread_active && g_upd_install_mode) || g_upd_state == UPD_READY_TO_SWAP;
+    pthread_mutex_unlock(&g_upd_mu);
+    return busy;
+}
+
 void hub_poll_update_check(HubApp *app)
 {
+    reap_finished_thread();
+
+    bool need_swap = false;
     bool notify = false;
     char ver[32] = {0};
     pthread_mutex_lock(&g_upd_mu);
-    if (g_upd_toast_pending && g_upd_state == UPD_AVAILABLE) {
+    if (g_upd_state == UPD_READY_TO_SWAP && !g_upd_thread_active) {
+        need_swap = true;
+    } else if (g_upd_toast_pending && g_upd_state == UPD_AVAILABLE) {
         g_upd_toast_pending = false;
         notify = true;
         snprintf(ver, sizeof(ver), "%s", g_upd_release.version);
     }
     pthread_mutex_unlock(&g_upd_mu);
+
+    if (need_swap) {
+        perform_main_thread_nro_swap();
+        return;
+    }
     if (notify && app) {
         char msg[128];
         snprintf(msg, sizeof(msg), "%s v%s",
@@ -383,6 +590,22 @@ void hub_stop_update_check(void)
     pthread_mutex_unlock(&g_upd_mu);
 }
 
+void hub_update_cancel_and_join(void)
+{
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_upd_mu);
+    g_upd_stop = true;
+    if (g_upd_thread_joinable) {
+        th = g_upd_thread;
+        g_upd_thread_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_upd_mu);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
+
 /* ---------- UI Screen ---------- */
 
 enum {
@@ -396,6 +619,7 @@ static HubItem upd_item(const void *unused, size_t index)
 {
     (void)unused;
     static char sub[160];
+    static char asset_sub[128];
     pthread_mutex_lock(&g_upd_mu);
     UpdateState st = g_upd_state;
     HubUpdateRelease rel = g_upd_release;
@@ -423,11 +647,16 @@ static HubItem upd_item(const void *unused, size_t index)
             return (HubItem){hub_tr("立即重启 ElfHub", "ElfHub を再起動", "Restart ElfHub Now"),
                              hub_tr("加载新版本 ElfHub.nro", "新しい ElfHub.nro を起動", "Reload updated ElfHub.nro")};
         }
+        if (st == UPD_AVAILABLE && rel.has_asset) {
+            snprintf(asset_sub, sizeof(asset_sub), "%s", rel.asset_name);
+            return (HubItem){
+                hub_tr("下载并自动更新 (3 个 NRO)", "ダウンロードして更新 (3 NRO)", "Download & Install Update (3 NROs)"),
+                asset_sub
+            };
+        }
         return (HubItem){
             hub_tr("下载并自动更新 (3 个 NRO)", "ダウンロードして更新 (3 NRO)", "Download & Install Update (3 NROs)"),
-            (st == UPD_AVAILABLE && rel.has_asset)
-                ? rel.asset_name
-                : hub_tr("检测到新版本后可用", "新バージョン検出後に利用可能", "Available when a newer release is found")
+            hub_tr("检测到新版本后可用", "新バージョン検出後に利用可能", "Available when a newer release is found")
         };
     }
     bool auto_en = hub_update_enabled(hub_root());
@@ -451,7 +680,7 @@ static void draw_update(HubApp *app, size_t *focus, const HubGame *unused)
     pthread_mutex_unlock(&g_upd_mu);
 
     hub_heading(app, hub_tr("检查更新", "アップデート確認", "Software Update"), "v" ELFHUB_APP_VERSION);
-    if (st == UPD_DOWNLOADING) {
+    if (st == UPD_DOWNLOADING || st == UPD_READY_TO_SWAP) {
         hub_progress_bar(app, 250, pm,
                          hub_tr("正在更新 ElfHub...", "ElfHub を更新中...", "Updating ElfHub..."),
                          detail);
@@ -472,7 +701,7 @@ static bool input_update(HubApp *app, size_t *focus, const HubGame *unused, HubI
     bool has_asset = g_upd_release.has_asset;
     pthread_mutex_unlock(&g_upd_mu);
 
-    if (st == UPD_DOWNLOADING) {
+    if (st == UPD_DOWNLOADING || st == UPD_READY_TO_SWAP) {
         if (event == HUB_BACK) {
             hub_stop_update_check();
             hub_toast(app, hub_tr("正在取消更新...", "キャンセル中...", "Cancelling update..."));
@@ -497,7 +726,23 @@ static bool input_update(HubApp *app, size_t *focus, const HubGame *unused, HubI
     if (*focus == UPD_ROW_INSTALL) {
         if (st == UPD_INSTALLED) {
 #ifdef __SWITCH__
-            envSetNextLoad("sdmc:/switch/ElfHub.nro", "sdmc:/switch/ElfHub.nro");
+            char elfhub_nro[HUB_PATH_SIZE];
+            if (!hub_nro_path(elfhub_nro, "ElfHub.nro"))
+                snprintf(elfhub_nro, sizeof(elfhub_nro), "%s", HUB_NRO);
+            if (!envHasNextLoad()) {
+                hub_dialog(app, hub_tr("无法自动重启", "自動再起動できません", "Cannot Restart Automatically"),
+                           hub_tr("当前加载器不支持 envSetNextLoad，请手动退出并重新打开 ElfHub。",
+                                  "このローダーは自動再起動に非対応です。手動で再起動してください。",
+                                  "This loader does not support next-load. Please restart ElfHub manually."));
+                return true;
+            }
+            if (R_FAILED(envSetNextLoad(elfhub_nro, elfhub_nro))) {
+                hub_dialog(app, hub_tr("无法自动重启", "自動再起動できません", "Cannot Restart Automatically"),
+                           hub_tr("加载器拒绝加载新 NRO，请手动重启 ElfHub。",
+                                  "新しい NRO の起動に失敗しました。手動で再起動してください。",
+                                  "Loader rejected next-load request. Please restart ElfHub manually."));
+                return true;
+            }
             hub_request_quit(app);
 #else
             hub_toast(app, "Restart ElfHub to load the updated build.");

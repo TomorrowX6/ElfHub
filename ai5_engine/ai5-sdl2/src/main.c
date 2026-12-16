@@ -72,8 +72,8 @@
 #include "vm_private.h"
 
 #ifdef EMBED_TAHOMA
-extern unsigned char font_tahoma[];
-extern unsigned int  font_tahoma_len;
+extern const unsigned char font_tahoma[];
+extern const unsigned int  font_tahoma_len;
 #endif
 
 extern void anim_reset(void);
@@ -2305,6 +2305,8 @@ static void ai5_reset_subsystems(void)
 	asset_effect_is_bgm = true;
 	text_antialias = false;
 	text_shadow = TEXT_SHADOW_NONE;
+	debug_on_error = false;
+	debug_on_F12 = false;
 }
 
 static void ai5_reset_config(void)
@@ -2350,6 +2352,7 @@ static void ai5_embedded_cleanup(void)
 {
 	SDL_StopTextInput();
 	gfx_unregister_event_watch();
+	gfx_unregister_ios_hooks();
 	if (game && game->fini)
 		game->fini();
 	ai5_secdic_fini();
@@ -2357,6 +2360,7 @@ static void ai5_embedded_cleanup(void)
 	asset_fini();
 	gfx_text_fini();
 	cursor_fini();
+	input_reset();
 	gfx_fini();
 	ai5_reset_subsystems();
 	ai5_reset_config();
@@ -2401,6 +2405,21 @@ static TTF_Font *selftest_open_font(const char *font_path, int font_face, int pt
 	return f;
 }
 
+#ifdef ELFHUB_IOS
+static atomic_bool g_selftest_ios_paused = false;
+static SDL_mutex *g_selftest_render_mutex = NULL;
+
+static void ai5_selftest_ios_bg_hook(int background)
+{
+	bool bg = (background != 0);
+	atomic_store(&g_selftest_ios_paused, bg);
+	if (bg && g_selftest_render_mutex) {
+		SDL_LockMutex(g_selftest_render_mutex);
+		SDL_UnlockMutex(g_selftest_render_mutex);
+	}
+}
+#endif
+
 static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames,
 		const char *font_path, int font_face)
 {
@@ -2438,6 +2457,8 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 
 	if (!headless) {
 #ifdef ELFHUB_IOS
+		atomic_store(&g_selftest_ios_paused, false);
+		g_selftest_render_mutex = SDL_CreateMutex();
 		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #ifdef SDL_HINT_IOS_HIDE_HOME_INDICATOR
 		SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
@@ -2450,23 +2471,35 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 #endif
 		win = SDL_CreateWindow("ElfHub AI5WIN Self-Test",
 				SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, win_flags);
+#ifdef ELFHUB_IOS
+		if (win) {
+			elfhub_ios_set_background_hook(ai5_selftest_ios_bg_hook);
+			elfhub_ios_begin_window(win);
+		}
+#endif
 		if (win) {
 			win_ren = SDL_CreateRenderer(win, -1, 0);
 			if (!win_ren)
 				win_ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
 		}
 		if (win_ren) {
-			SDL_SetRenderDrawColor(win_ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
-			SDL_RenderSetLogicalSize(win_ren, W, H);
-			win_tex = SDL_CreateTexture(win_ren, SDL_PIXELFORMAT_ARGB8888,
-					SDL_TEXTUREACCESS_STREAMING, W, H);
+#ifdef ELFHUB_IOS
+			if (g_selftest_render_mutex)
+				SDL_LockMutex(g_selftest_render_mutex);
+			if (!atomic_load(&g_selftest_ios_paused)) {
+#endif
+				SDL_SetRenderDrawColor(win_ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
+				SDL_RenderSetLogicalSize(win_ren, W, H);
+				win_tex = SDL_CreateTexture(win_ren, SDL_PIXELFORMAT_ARGB8888,
+						SDL_TEXTUREACCESS_STREAMING, W, H);
+#ifdef ELFHUB_IOS
+			}
+			if (g_selftest_render_mutex)
+				SDL_UnlockMutex(g_selftest_render_mutex);
+#endif
 		}
 		gfx.window = win;
 		gfx.renderer = win_ren ? win_ren : sw_ren;
-#ifdef ELFHUB_IOS
-		if (win)
-			elfhub_ios_begin_window(win);
-#endif
 #ifdef ELFHUB_SWITCH
 		if (win && win_ren)
 			elfhub_switch_runtime_init("ai5win", "AI5WIN Self-Test", win, win_ren, W, H);
@@ -2541,14 +2574,24 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 		SDL_RenderPresent(sw_ren);
 
 		if (win_ren && win_tex) {
-			SDL_UpdateTexture(win_tex, NULL, canvas->pixels, canvas->pitch);
-			SDL_SetRenderDrawColor(win_ren, 0, 0, 0, 255);
-			SDL_RenderClear(win_ren);
-			SDL_RenderCopy(win_ren, win_tex, NULL, NULL);
-#ifdef ELFHUB_SWITCH
-			elfhub_switch_runtime_present_overlay(win_ren);
+#ifdef ELFHUB_IOS
+			if (g_selftest_render_mutex)
+				SDL_LockMutex(g_selftest_render_mutex);
+			if (!atomic_load(&g_selftest_ios_paused)) {
 #endif
-			SDL_RenderPresent(win_ren);
+				SDL_UpdateTexture(win_tex, NULL, canvas->pixels, canvas->pitch);
+				SDL_SetRenderDrawColor(win_ren, 0, 0, 0, 255);
+				SDL_RenderClear(win_ren);
+				SDL_RenderCopy(win_ren, win_tex, NULL, NULL);
+#ifdef ELFHUB_SWITCH
+				elfhub_switch_runtime_present_overlay(win_ren);
+#endif
+				SDL_RenderPresent(win_ren);
+#ifdef ELFHUB_IOS
+			}
+			if (g_selftest_render_mutex)
+				SDL_UnlockMutex(g_selftest_render_mutex);
+#endif
 		}
 
 		SDL_Event ev;
@@ -2602,8 +2645,8 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 				WARNING("selftest: SDL_SaveBMP failed: %s", SDL_GetError());
 				remove(tmp_path);
 				rc = 1;
-			} else if (rename(tmp_path, shot_path) != 0) {
-				WARNING("selftest: rename(\"%s\", \"%s\") failed: %s",
+			} else if (!file_replace(tmp_path, shot_path)) {
+				WARNING("selftest: file_replace(\"%s\", \"%s\") failed: %s",
 						tmp_path, shot_path, strerror(errno));
 				remove(tmp_path);
 				rc = 1;
@@ -2622,18 +2665,32 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 	if (ttf_ok)
 		TTF_Quit();
 
-	if (win_tex)
-		SDL_DestroyTexture(win_tex);
+#ifdef ELFHUB_IOS
+	if (win)
+		elfhub_ios_set_background_hook(NULL);
+#endif
 #ifdef ELFHUB_SWITCH
 	if (win && win_ren)
 		elfhub_switch_runtime_fini();
 #endif
 #ifdef ELFHUB_IOS
-	if (win)
-		elfhub_ios_end_window(win);
+	if (g_selftest_render_mutex)
+		SDL_LockMutex(g_selftest_render_mutex);
 #endif
+	if (win_tex)
+		SDL_DestroyTexture(win_tex);
 	if (win_ren)
 		SDL_DestroyRenderer(win_ren);
+#ifdef ELFHUB_IOS
+	if (g_selftest_render_mutex) {
+		SDL_UnlockMutex(g_selftest_render_mutex);
+		SDL_DestroyMutex(g_selftest_render_mutex);
+		g_selftest_render_mutex = NULL;
+	}
+	if (win)
+		elfhub_ios_end_window(win);
+	atomic_store(&g_selftest_ios_paused, false);
+#endif
 	if (win)
 		SDL_DestroyWindow(win);
 	SDL_DestroyRenderer(sw_ren);
@@ -2647,6 +2704,7 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 int ai5_engine_main(int argc, char *argv[])
 {
 	ai5_android_reset_state();
+	ai5_encoding_set(AI5_ENC_AUTO);
 	ai5_encoding_reset_auto();
 	ai5_secdic_fini();
 	ai5_reset_config();

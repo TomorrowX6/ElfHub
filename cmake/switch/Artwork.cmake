@@ -7,8 +7,12 @@ function(elfhub_switch_artwork target romfs)
     "${android}/res/drawable-nodpi/cover_*.webp"
     "${android}/res/drawable-nodpi/cover_*.png"
     "${android}/res/drawable-nodpi/cover_*.jpg")
+  set(app_icon "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../../docs/elfhub_icon_512.png")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
     "${script}" "${kotlin}/GameCatalog.kt" ${artwork})
+  if(EXISTS "${app_icon}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${app_icon}")
+  endif()
   file(REMOVE_RECURSE "${romfs}/artwork")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${script}" "${android}"
     "${CMAKE_CURRENT_BINARY_DIR}" "${romfs}" RESULT_VARIABLE result)

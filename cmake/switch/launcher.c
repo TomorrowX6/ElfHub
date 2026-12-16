@@ -116,6 +116,30 @@ static bool prepare_save(const char *game_dir, char *save_dir, size_t size)
     return hub_mkdir_p(save_dir) && hub_save_recover(save_dir) && hub_mkdir_p(save_dir);
 }
 
+#if defined(ELFHUB_SWITCH_AI6)
+static const ElfCatalogItem *resolve_ai6_catalog(const char *game_dir, const char *game_name)
+{
+    static const char *const markers[] = {HUB_ONLINE_SLUG_MARKER, HUB_ONLINE_MARKER};
+    for (size_t i = 0; i < sizeof(markers) / sizeof(*markers); ++i) {
+        char path[HUB_PATH_SIZE];
+        if ((size_t)snprintf(path, sizeof(path), "%s/%s", game_dir, markers[i]) < sizeof(path)) {
+            FILE *fp = fopen(path, "rb");
+            if (fp) {
+                char slug[64] = {0};
+                size_t n = fread(slug, 1, sizeof(slug) - 1, fp);
+                fclose(fp);
+                slug[n] = '\0';
+                slug[strcspn(slug, "\r\n \t")] = '\0';
+                const ElfCatalogItem *item = slug[0] ? hub_catalog_find(slug) : NULL;
+                if (item)
+                    return item;
+            }
+        }
+    }
+    return hub_catalog_match_name(game_name);
+}
+#endif
+
 static int launch_game(const char *game_dir, char *save_dir)
 {
     SDL_SetMainReady();
@@ -139,10 +163,11 @@ static int launch_game(const char *game_dir, char *save_dir)
 #if defined(ELFHUB_SWITCH_AI6)
     int speed = hub_game_speed_get(game_dir);
     switch_controls_set_initial_speed(speed);
-    char speed_arg[16];
+    char speed_arg[16], width_arg[16], height_arg[16];
     snprintf(speed_arg, sizeof(speed_arg), "%d", speed);
+    const ElfCatalogItem *cat = resolve_ai6_catalog(game_dir, game_name);
 
-    char *args[20];
+    char *args[28];
     int argc = 0;
     args[argc++] = ELFHUB_ENGINE;
     args[argc++] = "--game-dir";
@@ -155,6 +180,20 @@ static int launch_game(const char *game_dir, char *save_dir)
     args[argc++] = (char *)game_name;
     args[argc++] = "--speed";
     args[argc++] = speed_arg;
+    if (cat) {
+        if (cat->id && cat->id[0]) {
+            args[argc++] = "--game-id";
+            args[argc++] = (char *)cat->id;
+        }
+        if (cat->width > 0 && cat->height > 0) {
+            snprintf(width_arg, sizeof(width_arg), "%d", cat->width);
+            snprintf(height_arg, sizeof(height_arg), "%d", cat->height);
+            args[argc++] = "--width";
+            args[argc++] = width_arg;
+            args[argc++] = "--height";
+            args[argc++] = height_arg;
+        }
+    }
     if (font_path) {
         args[argc++] = "--font";
         args[argc++] = (char *)font_path;
@@ -165,7 +204,7 @@ static int launch_game(const char *game_dir, char *save_dir)
     char ai5_id[64] = {0};
     bool has_ai5_id = hub_detect_ai5_game_id(game_dir, game_name, ai5_id);
 
-    char *args[20];
+    char *args[28];
     int argc = 0;
     args[argc++] = ELFHUB_ENGINE;
     args[argc++] = "--controller-disable"; /* controller_runtime.c handles Switch Joy-Con/Pro */
@@ -196,7 +235,7 @@ static void picker_draw(Picker *picker, char **names, size_t count, size_t selec
                         const u16 *logo, u16 *const covers[CARD_COUNT],
                         const char *error_game, const char *error)
 {
-    for (int y = 0; y < PICKER_HEIGHT; ++y) {
+    for (int y = 107; y < 628; ++y) {
         picker_panel(picker, 0, y, PICKER_WIDTH, 1, 0,
                      picker_mix(picker->theme.bg_top, picker->theme.bg_bottom,
                                 (unsigned)(y * 255 / PICKER_HEIGHT)));
@@ -304,7 +343,9 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], const char *ini
     if (count > 1)
         qsort(names, count, sizeof(*names), compare_names);
 
-    const u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
+    const u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right |
+                           HidNpadButton_StickLUp | HidNpadButton_StickLDown |
+                           HidNpadButton_StickLLeft | HidNpadButton_StickLRight;
     PadState pad;
     PadRepeater repeater;
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -345,7 +386,8 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], const char *ini
             redraw = true;
         }
         if (count && (keys & directions)) {
-            size_t next = (keys & (HidNpadButton_Up | HidNpadButton_Left))
+            size_t next = (keys & (HidNpadButton_Up | HidNpadButton_Left |
+                                   HidNpadButton_StickLUp | HidNpadButton_StickLLeft))
                 ? (selected + count - 1) % count : (selected + 1) % count;
             redraw |= selected != next || error != NULL;
             selected = next;
@@ -365,13 +407,14 @@ static int choose_game(Picker *picker, char game[HUB_PATH_SIZE], const char *ini
             }
             ++loaded;
         }
-        picker_begin(picker, false);
         if (redraw) {
+            picker_begin(picker, false);
             picker_draw(picker, names, count, selected, logo, covers, error_game, error);
             redraw = false;
+            framebufferEnd(&picker->fb);
+        } else {
+            svcSleepThread(16000000);
         }
-        framebufferEnd(&picker->fb);
-        svcSleepThread(16000000);
     }
     free(logo);
     for (size_t i = 0; i < loaded; ++i) free(covers[i]);
@@ -447,18 +490,26 @@ static void return_to_hub(void)
         SDL_Quit();
     exit_romfs();
 #ifdef __SWITCH__
-    if (!envHasNextLoad() || access(HUB_NRO, R_OK) != 0)
+    if (!envHasNextLoad())
+        return;
+    char hub_nro[HUB_PATH_SIZE];
+    if (!hub_nro_path(hub_nro, "ElfHub.nro") || access(hub_nro, R_OK) != 0)
+        snprintf(hub_nro, sizeof(hub_nro), "%s", HUB_NRO);
+    if (access(hub_nro, R_OK) != 0)
         return;
     snprintf(g_request.error, sizeof(g_request.error), "%s", g_launch_error);
     if (!hub_handoff_write(HUB_ROOT, true, &g_request))
         hub_handoff_clear(HUB_ROOT, true);
-    if (R_FAILED(envSetNextLoad(HUB_NRO, HUB_NRO " " HUB_RETURN_ARG)))
+    char next_args[HUB_PATH_SIZE + 32];
+    snprintf(next_args, sizeof(next_args), "%s %s", hub_nro, HUB_RETURN_ARG);
+    if (R_FAILED(envSetNextLoad(hub_nro, next_args)))
         hub_handoff_clear(HUB_ROOT, true);
 #endif
 }
 
 int main(int argc, char **argv)
 {
+    hub_set_nro_dir_from_argv0(argc > 0 ? argv[0] : NULL);
     elfhub_switch_crash_set_tag(ELFHUB_ENGINE);
     setenv("ELFHUB_CRASH_LOG_PATH", HUB_ROOT "/crash.log", 1);
 

@@ -206,6 +206,9 @@
 "pad.remove_control" = "選択したボタンを削除";
 "pad.control_label" = "ラベル";
 "pad.control_shape" = "形状";
+"pad.shape_round" = "丸形";
+"pad.shape_square" = "四角形";
+"pad.shape_pill" = "ピル形";
 "pad.axis_mode" = "軸の動作";
 "pad.section_controller" = "物理コントローラ";
 "pad.enable_controller" = "外部コントローラを有効化";

@@ -35,6 +35,7 @@ const char *hub_root(void);
 #define HUB_SPEED_SETTING ".elfhub-speed"
 #define HUB_AI5_EDITION_SETTING ".elfhub-ai5-edition"
 #define HUB_ONLINE_MARKER ".elfhub-online-v1"
+#define HUB_ONLINE_SLUG_MARKER ".elfhub-online-slug"
 #define HUB_BACKUP_DIR ".elfhub_backup"
 
 typedef enum {
@@ -173,9 +174,15 @@ bool hub_game_ai5_edition_set(const char *dir, const char *edition);
 
 /* AI5WIN / AI6WIN binary & structural detection */
 bool hub_detect_elf_engine(const char *dir, HubEngine *engine_out);
+bool hub_has_explicit_engine_files(const char *dir, HubEngine engine);
 bool hub_validate_engine_dir(const char *dir, HubEngine engine, char *reason, size_t reason_size);
 bool hub_detect_ai5_game_id(const char *dir, const char *folder_name, char out[64]);
 bool hub_dir_has_cn_backup(const char *dir);
+
+/* Dynamic NRO base directory resolved from argv[0] (default: sdmc:/switch) */
+void hub_set_nro_dir_from_argv0(const char *argv0);
+const char *hub_nro_dir(void);
+bool hub_nro_path(char out[HUB_PATH_SIZE], const char *filename);
 
 /* Global settings */
 void hub_settings_defaults(HubSettings *settings);

@@ -66,6 +66,7 @@ class SdlPatchAndLifecycleChecks(unittest.TestCase):
             patched = target.read_text(encoding="utf-8")
             self.assertIn(new_wait, patched)
             self.assertIn(new_present, patched)
+            self.assertIn("alertwindow.windowScene = nil;", patched)
 
             r2 = self._run_cmake_patch(patch, src_dir)
             self.assertEqual(r2.returncode, 0, r2.stderr)
@@ -164,9 +165,17 @@ int main(void) {
         for sig in required_symbols:
             self.assertIn(sig, platform_m, f"Missing locked C contract implementation: {sig}")
         self.assertIn("UISceneWillDeactivateNotification", platform_m)
+        self.assertIn("UISceneDidEnterBackgroundNotification", platform_m)
+        self.assertIn("UISceneWillEnterForegroundNotification", platform_m)
         self.assertIn("UISceneDidActivateNotification", platform_m)
+        self.assertIn("SDL_OnApplicationWillResignActive();", platform_m)
+        self.assertIn("SDL_OnApplicationDidEnterBackground();", platform_m)
+        self.assertIn("SDL_OnApplicationWillEnterForeground();", platform_m)
+        self.assertIn("SDL_OnApplicationDidBecomeActive();", platform_m)
         self.assertIn("AVAudioSessionInterruptionNotification", platform_m)
         self.assertIn("AVAudioSessionRouteChangeNotification", platform_m)
+        self.assertIn("AVAudioSessionMediaServicesWereResetNotification", platform_m)
+        self.assertIn("closing.windowScene = nil;", platform_m)
         self.assertIn("glFinish();", platform_m)
 
 

@@ -11,8 +11,22 @@ struct LauncherView: View {
     @AppStorage("hub.gameFilter") private var filterRaw = HubGameFilter.all.rawValue
     @AppStorage("hub.onboardingDone") private var onboardingDone = false
 
+    private enum ActiveSheet: Identifiable {
+        case settings
+        case onboarding
+        case password(URL)
+
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .onboarding: return "onboarding"
+            case .password(let url): return "password:\(url.path)"
+            }
+        }
+    }
+
     @State private var query = ""
-    @State private var showSettings = false
+    @State private var activeSheet: ActiveSheet?
     @State private var showImportMenu = false
     @State private var showFileImporter = false
     @State private var importTypes: [UTType] = [.folder]
@@ -21,10 +35,7 @@ struct LauncherView: View {
     @State private var importCancellation: LocalImportCancellation?
     @State private var importAlertTitle = ""
     @State private var importAlertMessage: String?
-    @State private var pendingPasswordURL: URL?
     @State private var archivePassword = ""
-    @State private var showPasswordSheet = false
-    @State private var showOnboarding = false
 
     private var activeFilter: HubGameFilter {
         HubGameFilter(rawValue: filterRaw) ?? .all
@@ -72,6 +83,7 @@ struct LauncherView: View {
 
     var body: some View {
         let _ = themeRevision
+        let records = visibleRecords
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -82,11 +94,11 @@ struct LauncherView: View {
                         importProgressBanner(prog)
                     }
 
-                    if visibleRecords.isEmpty {
+                    if records.isEmpty {
                         emptyStateView
                     } else {
                         LazyVGrid(columns: gridColumns, spacing: 16) {
-                            ForEach(visibleRecords) { rec in
+                            ForEach(records) { rec in
                                 NavigationLink {
                                     GameDetailView(gameID: rec.id, library: library, onlineCatalog: onlineCatalog)
                                 } label: {
@@ -127,7 +139,7 @@ struct LauncherView: View {
                     .accessibilityLabel(hubText("import.add_game"))
 
                     Button {
-                        showSettings = true
+                        activeSheet = .settings
                     } label: {
                         Image(systemName: "gearshape")
                     }
@@ -135,8 +147,8 @@ struct LauncherView: View {
                 }
             }
             .onAppear {
-                if !onboardingDone {
-                    showOnboarding = true
+                if !onboardingDone && activeSheet == nil {
+                    activeSheet = .onboarding
                 }
                 if onlineCatalog.isEnabled {
                     onlineCatalog.refreshCatalog()
@@ -162,44 +174,46 @@ struct LauncherView: View {
                     startImport(url, password: nil)
                 }
             }
-            .sheet(isPresented: $showSettings) {
-                SettingsView(onlineCatalog: onlineCatalog)
-            }
-            .sheet(isPresented: $showOnboarding, onDismiss: { onboardingDone = true }) {
-                OnboardingSheet(onlineCatalog: onlineCatalog) {
-                    onboardingDone = true
-                    showOnboarding = false
-                }
-            }
-            .sheet(isPresented: $showPasswordSheet) {
-                NavigationView {
-                    Form {
-                        Section(hubText("import.password_prompt")) {
-                            SecureField(hubText("import.password_placeholder"), text: $archivePassword)
-                        }
+            .sheet(item: $activeSheet, onDismiss: {
+                consumeExternalURLIfNeeded()
+            }) { sheet in
+                switch sheet {
+                case .settings:
+                    SettingsView(onlineCatalog: onlineCatalog)
+                case .onboarding:
+                    OnboardingSheet(onlineCatalog: onlineCatalog) {
+                        onboardingDone = true
+                        activeSheet = nil
                     }
-                    .navigationTitle(hubText("import.password_title"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(hubText("common.cancel")) {
-                                pendingPasswordURL = nil
-                                archivePassword = ""
-                                showPasswordSheet = false
+                    .onDisappear { onboardingDone = true }
+                case .password(let url):
+                    NavigationView {
+                        Form {
+                            Section(hubText("import.password_prompt")) {
+                                SecureField(hubText("import.password_placeholder"), text: $archivePassword)
                             }
                         }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button(hubText("common.ok")) {
-                                let url = pendingPasswordURL
-                                let pw = archivePassword
-                                archivePassword = ""
-                                showPasswordSheet = false
-                                if let url { startImport(url, password: pw) }
+                        .navigationTitle(hubText("import.password_title"))
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button(hubText("common.cancel")) {
+                                    archivePassword = ""
+                                    activeSheet = nil
+                                }
+                            }
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button(hubText("common.ok")) {
+                                    let pw = archivePassword
+                                    archivePassword = ""
+                                    activeSheet = nil
+                                    startImport(url, password: pw)
+                                }
                             }
                         }
                     }
+                    .navigationViewStyle(.stack)
                 }
-                .navigationViewStyle(.stack)
             }
             .alert(importAlertTitle, isPresented: Binding(get: { importAlertMessage != nil }, set: { if !$0 { importAlertMessage = nil } })) {
                 Button(hubText("common.ok"), role: .cancel) {}
@@ -298,7 +312,7 @@ struct LauncherView: View {
     }
 
     private func consumeExternalURLIfNeeded() {
-        guard let url = pendingExternalImportURL, !isImporting else { return }
+        guard let url = pendingExternalImportURL, !isImporting, activeSheet == nil else { return }
         pendingExternalImportURL = nil
         startImport(url, password: nil)
     }
@@ -319,18 +333,18 @@ struct LauncherView: View {
                     isImporting = false
                     importProgress = nil
                     importCancellation = nil
-                    pendingPasswordURL = nil
                     library.reload()
                     importAlertTitle = hubText("import.success_title")
                     importAlertMessage = hubText("import.success_msg", entry.localizedTitle())
+                    consumeExternalURLIfNeeded()
                 }
             } catch LocalImportError.passwordRequired {
                 DispatchQueue.main.async {
                     isImporting = false
                     importProgress = nil
                     importCancellation = nil
-                    pendingPasswordURL = url
-                    showPasswordSheet = true
+                    archivePassword = ""
+                    activeSheet = .password(url)
                 }
             } catch {
                 DispatchQueue.main.async {
@@ -339,6 +353,7 @@ struct LauncherView: View {
                     importCancellation = nil
                     importAlertTitle = hubText("common.error")
                     importAlertMessage = error.localizedDescription
+                    consumeExternalURLIfNeeded()
                 }
             }
         }
@@ -356,24 +371,11 @@ private struct GameGridCard: View {
 
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .topTrailing) {
-                Group {
-                    if let cover = ElfCatalog.coverImage(for: entry) {
-                        Image(uiImage: cover)
-                            .resizable()
-                            .aspectRatio(contentMode: .fill)
-                    } else {
-                        ZStack {
-                            accent.opacity(0.18)
-                            Image(systemName: "gamecontroller.fill")
-                                .font(.title)
-                                .foregroundColor(accent)
-                        }
-                    }
-                }
-                .frame(height: 196)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .opacity(record.isInstalled ? 1.0 : 0.72)
+                CoverImageView(gameID: entry.id, accent: accent)
+                    .frame(height: 196)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .opacity(record.isInstalled ? 1.0 : 0.72)
 
                 VStack(alignment: .trailing, spacing: 4) {
                     if record.isInstalled {

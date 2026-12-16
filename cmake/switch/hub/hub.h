@@ -104,8 +104,14 @@ void hub_register_support(HubApp *);
 void hub_register_webdav(HubApp *);
 void hub_register_update_check(HubApp *);
 void hub_register_local_import(HubApp *);
+bool hub_import_worker_busy(void);
+void hub_import_cancel_and_join(void);
 void hub_register_controller_profiles(HubApp *);
 void hub_register_online(HubApp *);
+size_t hub_online_catalog_count(void);
+void hub_online_catalog_cancel_and_join(void);
 void hub_register_mods(HubApp *);
+bool hub_mods_worker_busy(void);
+void hub_mods_cancel_and_join(void);
 
 #endif /* ELFHUB_HUB_H */

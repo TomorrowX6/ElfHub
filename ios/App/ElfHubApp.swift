@@ -6,31 +6,27 @@ final class LandscapeHostingController<Content: View>: UIHostingController<Conte
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
-    private var sceneObservers: [NSObjectProtocol] = []
+    private var memoryWarningObserver: NSObjectProtocol?
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         HubPaths.ensureBaseDirectories()
+        HubPaths.cleanupOrphanStagingDirs()
         HubTheme.applyNavigationBarAppearance()
-
-        let lifecycleEvents: [(Notification.Name, () -> Void)] = [
-            (UIScene.willDeactivateNotification, { SDL_OnApplicationWillResignActive() }),
-            (UIScene.didEnterBackgroundNotification, { SDL_OnApplicationDidEnterBackground() }),
-            (UIScene.willEnterForegroundNotification, { SDL_OnApplicationWillEnterForeground() }),
-            (UIScene.didActivateNotification, { SDL_OnApplicationDidBecomeActive() })
-        ]
-        sceneObservers = lifecycleEvents.map { name, callback in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
-                callback()
-            }
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            ElfCatalog.clearCoverCache()
         }
         return true
     }
 
     deinit {
-        for obs in sceneObservers {
+        if let obs = memoryWarningObserver {
             NotificationCenter.default.removeObserver(obs)
         }
     }

@@ -31,6 +31,7 @@ void ai5_touch_mark_tap(void);
 uint32_t ai5_touch_get_tap_seq(void);
 
 void mixer_pause(bool pause);
+void mixer_process_pending_retry(void);
 void mixer_fini(void);
 
 #ifdef __cplusplus

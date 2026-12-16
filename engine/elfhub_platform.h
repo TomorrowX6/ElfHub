@@ -1,6 +1,8 @@
 #ifndef ELFHUB_PLATFORM_H
 #define ELFHUB_PLATFORM_H
 
+#include <stdbool.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +28,7 @@ void elfhub_switch_runtime_fini(void);
 int  elfhub_switch_runtime_handle_event(const union SDL_Event *ev);
 int  elfhub_switch_runtime_tick(int *out_paused);
 void elfhub_switch_runtime_present_overlay(struct SDL_Renderer *renderer);
+bool elfhub_switch_runtime_overlay_dirty(void);
 void elfhub_switch_set_launch_error(const char *message);
 #endif
 

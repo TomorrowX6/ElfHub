@@ -117,35 +117,94 @@ enum ModManager {
             throw ModManagerError.emptyPatchArchive
         }
 
-        let bdir = backupDir(in: gameRoot)
-        try fm.createDirectory(at: bdir, withIntermediateDirectories: true)
-        var addedSet = Set(readAddedManifest(in: bdir))
-        var applied = 0
-
-        for item in filesToApply {
-            let rel = item.rel
-            if rel.hasPrefix(".") || rel.hasPrefix("__MACOSX/") { continue }
-            let dest = gameRoot.appendingPathComponent(rel)
-            let backupTarget = bdir.appendingPathComponent(rel)
-
-            if fm.fileExists(atPath: dest.path) {
-                // Backup original once (never overwrite an existing pristine backup)
-                if !fm.fileExists(atPath: backupTarget.path) && !addedSet.contains(rel) {
-                    try fm.createDirectory(at: backupTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
-                    try fm.copyItem(at: dest, to: backupTarget)
-                }
-                try fm.removeItem(at: dest)
-            } else {
-                addedSet.insert(rel)
-            }
-
-            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try fm.copyItem(at: item.url, to: dest)
-            applied += 1
+        // Check available free space before modifying the game directory.
+        let requiredBytes = filesToApply.reduce(Int64(0)) { acc, item in
+            let newSize = (try? fm.attributesOfItem(atPath: item.url.path)[.size] as? NSNumber)?.int64Value ?? 0
+            let dest = gameRoot.appendingPathComponent(item.rel)
+            let origSize = fm.fileExists(atPath: dest.path)
+                ? ((try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0)
+                : 0
+            return acc + newSize + origSize
+        }
+        let freeBytes = HubPaths.freeDiskBytes(at: gameRoot)
+        if freeBytes > 0 && requiredBytes + 64 * 1024 * 1024 > freeBytes {
+            throw LocalImportError.insufficientSpace
         }
 
-        try writeAddedManifest(Array(addedSet).sorted(), to: bdir)
-        return applied
+        let bdir = backupDir(in: gameRoot)
+        let bdirExistedBefore = fm.fileExists(atPath: bdir.path)
+        try fm.createDirectory(at: bdir, withIntermediateDirectories: true)
+
+        let existingAdded = readAddedManifest(in: bdir)
+        var addedByLower: [String: String] = [:]
+        for rel in existingAdded {
+            addedByLower[rel.lowercased()] = rel
+        }
+
+        let rollbackDir = HubPaths.tempDir.appendingPathComponent("mod_rb_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: rollbackDir) }
+
+        var newlyBackedUp: [(dest: URL, backupURL: URL)] = []
+        var overwrittenSnapshots: [(dest: URL, snapshotURL: URL)] = []
+        var newlyCreatedFiles: [URL] = []
+        var applied = 0
+
+        do {
+            for item in filesToApply {
+                if cancellation.isCancelled {
+                    throw LocalImportError.cancelled
+                }
+                let rel = item.rel
+                if rel.hasPrefix(".") || rel.hasPrefix("__MACOSX/") { continue }
+                let lowerKey = rel.lowercased()
+                let dest = gameRoot.appendingPathComponent(rel)
+                let backupTarget = bdir.appendingPathComponent(rel)
+
+                if fm.fileExists(atPath: dest.path) {
+                    // Backup original once (never overwrite an existing pristine backup).
+                    if !fm.fileExists(atPath: backupTarget.path) && addedByLower[lowerKey] == nil {
+                        try fm.createDirectory(at: backupTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try fm.copyItem(at: dest, to: backupTarget)
+                        newlyBackedUp.append((dest, backupTarget))
+                    } else {
+                        let snapURL = rollbackDir.appendingPathComponent("\(overwrittenSnapshots.count)_\(dest.lastPathComponent)")
+                        try fm.copyItem(at: dest, to: snapURL)
+                        overwrittenSnapshots.append((dest, snapURL))
+                    }
+                    try fm.removeItem(at: dest)
+                } else {
+                    addedByLower[lowerKey] = rel
+                    newlyCreatedFiles.append(dest)
+                }
+
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try fm.copyItem(at: item.url, to: dest)
+                applied += 1
+            }
+
+            try writeAddedManifest(Array(addedByLower.values).sorted(), to: bdir)
+            return applied
+        } catch {
+            // Rollback partial patch application cleanly.
+            for created in newlyCreatedFiles.reversed() {
+                try? fm.removeItem(at: created)
+            }
+            for snap in overwrittenSnapshots.reversed() {
+                try? fm.removeItem(at: snap.dest)
+                try? fm.moveItem(at: snap.snapshotURL, to: snap.dest)
+            }
+            for item in newlyBackedUp.reversed() {
+                try? fm.removeItem(at: item.dest)
+                try? fm.moveItem(at: item.backupURL, to: item.dest)
+            }
+            if !bdirExistedBefore {
+                try? fm.removeItem(at: bdir)
+            } else {
+                try? writeAddedManifest(existingAdded, to: bdir)
+            }
+            throw error
+        }
     }
 
     static func restoreBackup(in gameRoot: URL) throws -> Int {
@@ -226,7 +285,12 @@ enum ModManager {
         return text
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && !$0.contains("..") && !$0.hasPrefix("/") }
+            .filter { line in
+                !line.isEmpty &&
+                !line.hasPrefix("/") &&
+                !line.contains("\\") &&
+                !line.split(separator: "/").contains("..")
+            }
     }
 
     private static func writeAddedManifest(_ lines: [String], to bdir: URL) throws {

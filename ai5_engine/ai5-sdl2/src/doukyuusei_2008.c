@@ -4634,8 +4634,7 @@ static void d2008_util_input_name(struct param_list *params)
 				}
 				if (bg_ev.type == SDL_APP_DIDENTERFOREGROUND) {
 					mixer_pause(false);
-					if (gfx.renderer)
-						SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+					gfx_reset_logical_size();
 					gfx_recreate_texture();
 					dirty = true;
 					bg_needs_resize = false;
@@ -4663,8 +4662,7 @@ static void d2008_util_input_name(struct param_list *params)
 			}
 		}
 		if (bg_needs_resize || bg_needs_recreate) {
-			if (gfx.renderer && !gfx_is_backgrounded())
-				SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+			gfx_reset_logical_size();
 			if (bg_needs_recreate)
 				gfx_recreate_texture();
 			dirty = true;
@@ -4682,8 +4680,7 @@ static void d2008_util_input_name(struct param_list *params)
 				mixer_pause(true);
 			} else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
 				mixer_pause(false);
-				if (gfx.renderer)
-					SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+				gfx_reset_logical_size();
 				gfx_recreate_texture();
 				dirty = true;
 			} else if (e.type == SDL_RENDER_DEVICE_RESET

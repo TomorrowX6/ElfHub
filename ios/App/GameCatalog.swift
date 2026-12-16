@@ -1,4 +1,6 @@
 import Foundation
+import ImageIO
+import SwiftUI
 import UIKit
 
 enum ElfEngine: String, Codable, CaseIterable, Identifiable {
@@ -101,28 +103,76 @@ enum ElfCatalog {
     static let byID: [String: ElfCatalogEntry] = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
     static let orderIndex: [String: Int] = Dictionary(uniqueKeysWithValues: entries.enumerated().map { ($0.element.id, $0.offset) })
 
-    private static var coverCache: [String: UIImage] = [:]
-    private static let coverLock = NSLock()
+    private static let coverCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 24 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearCoverCache() {
+        coverCache.removeAllObjects()
+    }
+
+    static func cachedCoverImage(gameID: String) -> UIImage? {
+        coverCache.object(forKey: gameID as NSString)
+    }
 
     static func coverImage(for entry: ElfCatalogEntry) -> UIImage? {
         coverImage(gameID: entry.id)
     }
 
-    static func coverImage(gameID: String) -> UIImage? {
-        coverLock.lock()
-        if let cached = coverCache[gameID] {
-            coverLock.unlock()
+    static func coverImage(gameID: String, maxPixelDimension: CGFloat = 480) -> UIImage? {
+        if let cached = cachedCoverImage(gameID: gameID) {
             return cached
         }
-        coverLock.unlock()
-
-        let url = Bundle.main.url(forResource: gameID, withExtension: "png", subdirectory: "Catalog/covers")
-            ?? Bundle.main.url(forResource: gameID, withExtension: "webp", subdirectory: "Catalog/covers")
-        guard let url, let img = UIImage(contentsOfFile: url.path) else { return nil }
-        coverLock.lock()
-        coverCache[gameID] = img
-        coverLock.unlock()
+        guard let url = coverURL(for: gameID),
+              let img = decodeCover(at: url, maxPixelDimension: maxPixelDimension) else {
+            return nil
+        }
+        storeCoverInCache(img, for: gameID)
         return img
+    }
+
+    static func loadCoverImageAsync(gameID: String, maxPixelDimension: CGFloat = 480) async -> UIImage? {
+        if let cached = cachedCoverImage(gameID: gameID) {
+            return cached
+        }
+        guard let url = coverURL(for: gameID) else { return nil }
+        return await Task.detached(priority: .userInitiated) {
+            guard let img = decodeCover(at: url, maxPixelDimension: maxPixelDimension) else {
+                return nil
+            }
+            storeCoverInCache(img, for: gameID)
+            return img
+        }.value
+    }
+
+    private static func coverURL(for gameID: String) -> URL? {
+        Bundle.main.url(forResource: gameID, withExtension: "webp", subdirectory: "Catalog/covers")
+            ?? Bundle.main.url(forResource: gameID, withExtension: "png", subdirectory: "Catalog/covers")
+    }
+
+    private static func decodeCover(at url: URL, maxPixelDimension: CGFloat) -> UIImage? {
+        let sourceOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        if let source = CGImageSourceCreateWithURL(url as CFURL, sourceOpts as CFDictionary) {
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: max(120, Int(maxPixelDimension))
+            ]
+            if let cgImg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts as CFDictionary) {
+                return UIImage(cgImage: cgImg)
+            }
+        }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    private static func storeCoverInCache(_ img: UIImage, for gameID: String) {
+        let pixels = Int(img.size.width * img.scale) * Int(img.size.height * img.scale)
+        let cost = max(1, pixels * 4)
+        coverCache.setObject(img, forKey: gameID as NSString, cost: cost)
     }
 
     static func customEntry(id: String, name: String, engine: ElfEngine) -> ElfCatalogEntry {
@@ -151,15 +201,21 @@ enum ElfCatalog {
     // MARK: - Engine, Edition, and CN Patch Detection
 
     private static let ai6ExactFiles: Set<String> = [
-        "ai6win.exe", "ai6win.ini", "ai6win_cn.ini", "ai6win_cn.exe", "ai6win_chs.ini",
-        "ai6win_chs.exe", "layer.arc", "xermaoarchive.bin", "rmt.arc", "area.arc"
+        "ai6win.exe", "ai6win_cn.exe", "ai6win_chs.exe", "ai6win_sc.exe", "ai6win_cht.exe", "ai6win_zh.exe",
+        "ai6win.ini", "ai6win_cn.ini", "ai6win_chs.ini", "ai6win_sc.ini", "ai6win_cht.ini", "ai6win_zh.ini",
+        "ai6win_gb.ini", "ai6.exe", "layer.arc", "xermaoarchive.bin", "rmt.arc", "area.arc"
     ]
 
     private static let ai5ExactFiles: Set<String> = [
-        "ai5win.exe", "ai5win.ini", "ai5win_cn.ini", "ai5win_cn.exe", "ai5win_chs.ini",
-        "ai5win_chs.exe", "ai5eng.exe", "ai5eng.ini", "ai5sdl2.ini", "syuusaku.ini",
-        "shuusaku.ini", "syuusaku.exe", "shuusaku.exe", "kisakudvd.ini", "kisakudvd.exe",
-        "aiwin.ini", "hagesaku.ini", "ai5han.ini", "ai5chn.ini", "hanclub.ini", "ai5win.cini"
+        "ai5win.exe", "ai5eng.exe", "ai5win_cn.exe", "ai5win_chs.exe", "ai5chn.exe",
+        "ai5win.ini", "ai5eng.ini", "ai5sdl2.ini", "ai5win_cn.ini", "ai5win_chs.ini", "ai5chn.ini",
+        "hagesaku.ini", "kisakudvd.ini", "kisakudvd.exe", "syuusaku.ini", "shuusaku.ini",
+        "syuusaku.exe", "shuusaku.exe", "aiwin.ini", "ai5han.ini", "hanclub.ini", "ai5win.cini",
+        "mes.dat", "pic.dat", "seq.dat", "movie.dat",
+        "bgm.awd", "se.awd", "sysse.awd", "voice.awd", "bgm.awf", "se.awf", "voice.awf",
+        "meschn.arc", "bgchn.arc", "script.arc", "scriph.arc", "bitmap.arc", "gcc.arc",
+        "sequence.arc", "priv.arc", "event.arc", "every.arc",
+        "voicemen.arc", "voicegirls.arc", "voiceother.arc", "voice1.arc", "voice2.arc", "voice3.arc"
     ]
 
     private static let ai5GenericArcNames: Set<String> = [
@@ -180,14 +236,30 @@ enum ElfCatalog {
     ]
 
     private static let chineseExactFiles: Set<String> = [
-        "xermaoarchive.bin", "ai6win_cn.ini", "ai6win_cn.exe", "ai6win_chs.ini", "ai6win_chs.exe",
-        "ai5win_cn.ini", "ai5win_cn.exe", "ai5win_chs.ini", "ai5win_chs.exe", "ai5han.ini",
-        "ai5chn.ini", "hanclub.ini", "ai5win.cini", "mes_chs.bin", "chs.arc", "msg2chs.arc",
-        "mes_cn.arc", "mes_chs.arc", "mes_sc.arc", "syuusak2.ini"
+        "xermaoarchive.bin", "xermaohook.dll", "hookcreatfilea.dll",
+        "debris_chs.dat", "debris_chs.exe", "sf-express.exe", "sf-express.ini",
+        "hanclub.ini", "ai5han.ini", "syuusak2.ini", "msg2chs.arc",
+        "ai5win.cini", "ai5win_chs.cpk", "liblary.lib",
+        "ai6win_cn.ini", "ai6win_chs.ini", "ai6win_sc.ini", "ai6win_cht.ini", "ai6win_zh.ini",
+        "ai6win_cn.exe", "ai6win_chs.exe", "ai6win_sc.exe", "ai6win_cht.exe",
+        "ai5win_cn.ini", "ai5win_chs.ini", "ai5win_cn.exe", "ai5win_chs.exe",
+        "ai5chs.ini", "ai5chs.exe", "ai5chs.dll", "mes_chs.bin",
+        "ai5cn.ini", "ai5chn.ini", "meschn.arc", "bgchn.arc", "scriph.arc",
+        "mes_cn.arc", "mes_chs.arc", "mes_sc.arc",
+        "data_cn.arc", "data_chs.arc", "data_sc.arc",
+        "layer_cn.arc", "layer_sc.arc", "patch_cn.arc",
+        "chs.arc", "cn.arc", "chs.tbl", "gbk.tbl",
+        "chs.dll", "cn.dll", "gbk.dll", "ai6_cn.dll", "hook_cn.dll",
+        "uif_config.json", "simhei.ttf", "simsun.ttc", "msyh.ttf", "msyh.ttc"
     ]
 
     private static let chineseAssetExts: Set<String> = [
-        "arc", "mes", "ini", "cini", "exe", "bin", "dat", "ttf", "ttc", "otf", "rmt", "chs"
+        "exe", "ini", "cini", "arc", "bin", "dat", "mes", "dll",
+        "ttf", "otf", "ttc", "tbl", "pak", "cpk", "lib", "bat", "zip", "cfg", "json", "rmt", "chs"
+    ]
+
+    private static let chineseChsStemExts: Set<String> = [
+        "ini", "exe", "arc", "bin", "tbl", "dll"
     ]
 
     private static let ai5EditionIDs: [String: String] = [
@@ -417,6 +489,15 @@ enum ElfCatalog {
             if low == "elfimage" || low == "data" {
                 iniURLs.append(contentsOf: subNames.filter { $0.lowercased().hasSuffix(".ini") }.map { sub.appendingPathComponent($0) })
             }
+            if low == "elfimage" && subNames.contains(where: { $0.lowercased() == "rmt.arc" }) {
+                if let rmtName = subNames.first(where: { $0.lowercased() == "rmt" }) {
+                    let rmtURL = sub.appendingPathComponent(rmtName)
+                    if let rmtNames = try? fm.contentsOfDirectory(atPath: rmtURL.path),
+                       rmtNames.contains(where: { $0.lowercased().hasSuffix(".rmt") }) {
+                        return true
+                    }
+                }
+            }
         }
 
         for ini in iniURLs {
@@ -442,13 +523,24 @@ enum ElfCatalog {
             if stem.hasSuffix("_cn") || stem.hasSuffix("_chs") || stem.hasSuffix("_cht") ||
                 stem == "mes_sc" || stem == "data_sc" || stem == "layer_sc" ||
                 stem.hasSuffix("_tc") || stem.hasSuffix("_zh") || stem.hasSuffix("-cn") || stem.hasSuffix("-chs") ||
+                (stem.hasSuffix("chs") && chineseChsStemExts.contains(ext)) ||
                 low.contains("_cn_") || low.contains("_chs_") || low.contains("_cht_") ||
-                low.hasPrefix("sourcehansanscn") || low.hasPrefix("notosanssc") || low.hasPrefix("wqy") ||
-                low.contains("汉化") || low.contains("漢化") || low.contains("中文") || low.contains("简中") {
+                low.hasPrefix("sourcehansanscn") || low.hasPrefix("notosanssc") ||
+                low.hasPrefix("notoserifsc") || low.hasPrefix("wqy") ||
+                low.contains("汉化") || low.contains("漢化") || low.contains("中文") ||
+                low.contains("简中") || low.contains("繁中") || low.contains("简体") ||
+                low.contains("繁體") || low.contains("繁体") {
                 return true
             }
         }
         return false
+    }
+
+    private static func hasKisakuAiwinFiles(_ lowerSet: Set<String>) -> Bool {
+        lowerSet.contains("mes.dat") || lowerSet.contains("pic.dat") || lowerSet.contains("seq.dat") ||
+            lowerSet.contains("kisakudvd.ini") || lowerSet.contains("kisakudvd.exe") ||
+            lowerSet.contains("script.arc") || lowerSet.contains("scriph.arc") ||
+            lowerSet.contains(where: { $0.hasSuffix(".awd") || $0.hasSuffix(".awf") })
     }
 
     static func detectAi5GameID(in gameRoot: URL, knownEntry: ElfCatalogEntry?, sourceHints: [String] = []) -> String? {
@@ -486,8 +578,15 @@ enum ElfCatalog {
                     return "doukyuusei2-dl"
                 }
             case "kisaku":
-                if arcFiles.contains(where: { looksLikeKisakuAnimArchive($0) }) ||
+                if arcFiles.contains(where: { looksLikeKisakuAnimArchive($0) }) {
+                    return "kisaku-anim"
+                }
+                if hasKisakuAiwinFiles(lowerSet) {
+                    return known.ai5GameId ?? known.id
+                }
+                if lowerSet.contains(where: { $0.hasSuffix(".g24") || $0.hasSuffix(".akb") || $0.hasSuffix(".gcc") }) ||
                     hintCorpus.contains("kisaku anim") ||
+                    hintCorpus.contains("アニメーション") ||
                     (hintCorpus.contains("鬼作") && (hintCorpus.contains("アニメ") || hintCorpus.contains("完全版"))) {
                     return "kisaku-anim"
                 }
@@ -498,11 +597,20 @@ enum ElfCatalog {
         }
 
         if lowerSet.contains("ai5eng.ini") || lowerSet.contains("ai5eng.exe") { return "yuno-eng" }
-        if lowerSet.contains("syuusaku.ini") || lowerSet.contains("shuusaku.ini") || lowerSet.contains("syuusaku.exe") { return "shuusaku" }
+        if lowerSet.contains("syuusaku.ini") || lowerSet.contains("shuusaku.ini") ||
+            lowerSet.contains("syuusaku.exe") || lowerSet.contains("shuusaku.exe") {
+            return "shuusaku"
+        }
         if lowerSet.contains("event.arc") && lowerSet.contains("every.arc") { return "kakyuusei" }
-        if lowerSet.contains("voicemen.arc") || lowerSet.contains("voicegirls.arc") { return "refrain_blue" }
+        if lowerSet.contains("voicemen.arc") || lowerSet.contains("voicegirls.arc") ||
+            (lowerSet.contains("voice1.arc") && lowerSet.contains("voice2.arc") && lowerSet.contains("voice3.arc")) {
+            return "refrain_blue"
+        }
         if arcFiles.contains(where: { looksLikeDoukyuusei2DlArchive($0) }) { return "doukyuusei2-dl" }
-        if lowerSet.contains("aa_mj_voice.arc") || (lowerSet.contains("ha_voice.arc") && lowerSet.contains("gcc.arc")) { return "datsuijan3" }
+        if lowerSet.contains("savedatsui3") || lowerSet.contains("aa_mj_voice.arc") ||
+            (lowerSet.contains("ha_voice.arc") && lowerSet.contains("gcc.arc")) {
+            return "datsuijan3"
+        }
         if let matched = matchDirectory(gameRoot, detectedEngine: .ai5win, hints: sourceHints) {
             return detectAi5GameID(in: gameRoot, knownEntry: matched, sourceHints: sourceHints)
         }
@@ -525,13 +633,18 @@ enum ElfCatalog {
         let names = (try? fm.contentsOfDirectory(atPath: gameRoot.path)) ?? []
         let lowerSet = Set(names.map { $0.lowercased() })
 
-        if lowerSet.contains("syuusaku.ini") || lowerSet.contains("shuusaku.ini") || lowerSet.contains("syuusaku.exe") {
+        if lowerSet.contains("syuusaku.ini") || lowerSet.contains("shuusaku.ini") ||
+            lowerSet.contains("syuusaku.exe") || lowerSet.contains("shuusaku.exe") {
             return byID["shuusaku"]
         }
         if lowerSet.contains("ai5eng.ini") || lowerSet.contains("ai5eng.exe") { return byID["yuno"] }
         if lowerSet.contains("event.arc") && lowerSet.contains("every.arc") { return byID["kakyuusei"] }
-        if lowerSet.contains("voicemen.arc") || lowerSet.contains("voicegirls.arc") { return byID["refrain_blue"] }
-        if lowerSet.contains("aa_mj_voice.arc") || (lowerSet.contains("ha_voice.arc") && lowerSet.contains("gcc.arc")) {
+        if lowerSet.contains("voicemen.arc") || lowerSet.contains("voicegirls.arc") ||
+            (lowerSet.contains("voice1.arc") && lowerSet.contains("voice2.arc") && lowerSet.contains("voice3.arc")) {
+            return byID["refrain_blue"]
+        }
+        if lowerSet.contains("savedatsui3") || lowerSet.contains("aa_mj_voice.arc") ||
+            (lowerSet.contains("ha_voice.arc") && lowerSet.contains("gcc.arc")) {
             return byID["datsuijan3"]
         }
 
@@ -665,14 +778,35 @@ enum ElfCatalog {
             | UInt32(data[offset + 3])
     }
 
+    private static func looksLikeUtf16Le(_ data: Data) -> Bool {
+        if data.count >= 2 && data[0] == 0xFF && data[1] == 0xFE { return true }
+        if data.count < 4 || (data.count & 1) != 0 { return false }
+        let pairs = min(data.count / 2, 128)
+        var zeroHigh = 0
+        var zeroLow = 0
+        for i in 0..<pairs {
+            let lo = data[i * 2]
+            let hi = data[i * 2 + 1]
+            if hi == 0 && lo >= 0x09 && lo <= 0x7E { zeroHigh += 1 }
+            if lo == 0 && hi >= 0x09 && hi <= 0x7E { zeroLow += 1 }
+        }
+        return zeroHigh >= max(4, pairs / 3) && zeroLow == 0
+    }
+
     private static func readTextCandidates(_ url: URL) -> [String] {
-        guard fileSize(url) > 0, fileSize(url) <= 128 * 1024,
+        let sz = fileSize(url)
+        guard sz > 0, sz <= 128 * 1024,
               let data = try? Data(contentsOf: url) else { return [] }
         if data.count >= 2 && data[0] == 0xFF && data[1] == 0xFE {
             if let s = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) { return [s] }
         }
+        if looksLikeUtf16Le(data) {
+            if let s = String(data: data, encoding: .utf16LittleEndian) { return [s] }
+        }
         var out: [String] = []
-        if let u = String(data: data, encoding: .utf8) { out.append(u) }
+        if let u = String(data: data, encoding: .utf8) {
+            out.append(u.hasPrefix("\u{FEFF}") ? String(u.dropFirst()) : u)
+        }
         if let s = String(data: data, encoding: String.Encoding(rawValue: CjkTextCodec.sjis)) { out.append(s) }
         if let g = String(data: data, encoding: String.Encoding(rawValue: CjkTextCodec.gbk)) { out.append(g) }
         return out
@@ -704,6 +838,8 @@ enum ElfCatalog {
         let text: String
         if raw.count >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
             text = (String(data: raw.dropFirst(2), encoding: .utf16LittleEndian) ?? "").lowercased()
+        } else if looksLikeUtf16Le(raw) {
+            text = (String(data: raw, encoding: .utf16LittleEndian) ?? "").lowercased()
         } else {
             text = (String(data: raw, encoding: .isoLatin1) ?? "").lowercased()
         }
@@ -907,6 +1043,48 @@ enum ElfCatalog {
             }
         }
         return false
+    }
+}
+
+struct CoverImageView: View {
+    let gameID: String
+    let accent: Color
+    var maxPixelDimension: CGFloat = 480
+
+    @State private var image: UIImage?
+
+    init(gameID: String, accent: Color, maxPixelDimension: CGFloat = 480) {
+        self.gameID = gameID
+        self.accent = accent
+        self.maxPixelDimension = maxPixelDimension
+        _image = State(initialValue: ElfCatalog.cachedCoverImage(gameID: gameID))
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                ZStack {
+                    accent.opacity(0.18)
+                    Image(systemName: "gamecontroller.fill")
+                        .font(.title)
+                        .foregroundColor(accent)
+                }
+            }
+        }
+        .task(id: gameID) {
+            if let cached = ElfCatalog.cachedCoverImage(gameID: gameID) {
+                image = cached
+                return
+            }
+            let loaded = await ElfCatalog.loadCoverImageAsync(gameID: gameID, maxPixelDimension: maxPixelDimension)
+            if !Task.isCancelled {
+                image = loaded
+            }
+        }
     }
 }
 

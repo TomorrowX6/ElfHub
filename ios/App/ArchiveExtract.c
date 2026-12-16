@@ -269,6 +269,8 @@ int elfhub_extract_archive_fd(
     int64_t last_progress_bytes = 0;
     uint64_t last_progress_ms = monotonic_ms();
     const char *failure = NULL;
+    char err_buf[512];
+    err_buf[0] = '\0';
     struct password_bridge pw_bridge = { on_password, context };
 
     if (!a || !wbuf) {
@@ -339,7 +341,9 @@ int elfhub_extract_archive_fd(
             continue;
         }
 
-        int is_dir = (ftype == AE_IFDIR) ? 1 : 0;
+        size_t raw_len = strlen(raw);
+        int is_dir = (ftype == AE_IFDIR ||
+                      (ftype == 0 && raw_len > 0 && (raw[raw_len - 1] == '/' || raw[raw_len - 1] == '\\'))) ? 1 : 0;
         int64_t declared = archive_entry_size_is_set(entry) ? (int64_t)archive_entry_size(entry) : -1;
         if (!is_dir && declared > 0 && (uint64_t)declared > budget_bytes) {
             result = ELFHUB_ARCHIVE_ERR_NO_SPACE;
@@ -348,7 +352,7 @@ int elfhub_extract_archive_fd(
         }
 
         path = NULL;
-        int accepted = on_entry(context, (const unsigned char *)raw, strlen(raw), is_dir, declared, &path);
+        int accepted = on_entry(context, (const unsigned char *)raw, raw_len, is_dir, declared, &path);
         if (accepted < 0) {
             free(path);
             path = NULL;
@@ -497,18 +501,22 @@ int elfhub_extract_archive_fd(
     result = extracted_files;
     goto done;
 
-archive_error:
-    failure = archive_error_string(a);
+archive_error: {
+    const char *archive_msg = archive_error_string(a);
+    if (archive_msg && archive_msg[0]) {
+        snprintf(err_buf, sizeof(err_buf), "%s", archive_msg);
+        failure = err_buf;
+    } else {
+        failure = "Corrupt or unsupported archive";
+    }
     if ((archive_format(a) != 0 && archive_read_has_encrypted_entries(a) > 0) ||
         is_passphrase_error(failure)) {
         result = ELFHUB_ARCHIVE_ERR_PASSWORD_REQUIRED;
     } else {
         result = ELFHUB_ARCHIVE_ERR_GENERIC;
     }
-    if (!failure) {
-        failure = "Corrupt or unsupported archive";
-    }
     goto done;
+}
 
 system_error:
     if (errno == ENOSPC) {
@@ -516,7 +524,8 @@ system_error:
         failure = "Not enough free storage space";
     } else {
         result = ELFHUB_ARCHIVE_ERR_GENERIC;
-        failure = strerror(errno);
+        snprintf(err_buf, sizeof(err_buf), "%s", strerror(errno));
+        failure = err_buf;
     }
 
 done:

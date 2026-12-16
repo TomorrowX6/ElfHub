@@ -12,51 +12,147 @@ def normalize_alias(name: str) -> str:
     return re.sub(r"[^a-z0-9\x80-\U0010ffff]", "", lowered)
 
 
+def _extract_balanced_parens(text: str, open_idx: int):
+    assert text[open_idx] == "("
+    depth = 0
+    in_str = False
+    esc = False
+    for idx in range(open_idx, len(text)):
+        ch = text[idx]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    return text[open_idx + 1 : idx], idx + 1
+    raise ValueError("Unbalanced parentheses in Kotlin source")
+
+
+def _split_top_level_args(body: str):
+    parts = []
+    start = 0
+    depth = 0
+    in_str = False
+    esc = False
+    for idx, ch in enumerate(body):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        else:
+            if ch == '"':
+                in_str = True
+            elif ch in "([{":
+                depth += 1
+            elif ch in ")]}":
+                depth -= 1
+            elif ch == "," and depth == 0:
+                piece = body[start:idx].strip()
+                if piece:
+                    parts.append(piece)
+                start = idx + 1
+    tail = body[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _parse_kotlin_string(expr: str) -> str:
+    expr = expr.strip()
+    if not (expr.startswith('"') and expr.endswith('"')):
+        raise ValueError(f"Expected Kotlin string literal, got: {expr!r}")
+    return json.loads(expr)
+
+
+def _parse_kotlin_string_list(expr: str):
+    expr = expr.strip()
+    if expr == "emptyList()":
+        return []
+    m = re.match(r"^listOf\s*\((.*)\)$", expr, re.S)
+    if not m:
+        raise ValueError(f"Expected listOf(...) expression, got: {expr!r}")
+    inner = m.group(1).strip()
+    if not inner:
+        return []
+    return [_parse_kotlin_string(item) for item in _split_top_level_args(inner)]
+
+
 def parse_default_online_sizes(installer_text: str) -> dict:
-    m = re.search(r"val DEFAULT_ONLINE_GAMES:\s*Map<String,\s*Long>\s*=\s*mapOf\((.*?)\n    \)",
-                  installer_text, re.S)
+    anchor = installer_text.find("val DEFAULT_ONLINE_GAMES")
+    if anchor < 0:
+        return {}
+    open_idx = installer_text.find("(", anchor)
+    if open_idx < 0:
+        return {}
+    body, _ = _extract_balanced_parens(installer_text, open_idx)
     sizes = {}
-    if m:
-        for slug, raw_sz in re.findall(r'"([a-z0-9_-]+)"\s+to\s+([0-9_]+)L', m.group(1)):
-            sizes[slug] = int(raw_sz.replace("_", ""))
+    for slug, raw_sz in re.findall(r'"([a-z0-9_-]+)"\s+to\s+([0-9_]+)L?', body):
+        sizes[slug] = int(raw_sz.replace("_", ""))
     return sizes
 
 
 def parse_catalog(catalog_text: str) -> list:
-    block = catalog_text.split("val entries: List<ElfCatalogEntry> = listOf(", 1)[1]
-    block = block.split("\n    )", 1)[0]
+    list_anchor = catalog_text.find("val entries: List<ElfCatalogEntry> = listOf(")
+    if list_anchor < 0:
+        raise ValueError("Could not locate GameCatalog.entries in GameCatalog.kt")
+    open_idx = catalog_text.find("(", list_anchor)
+    list_body, _ = _extract_balanced_parens(catalog_text, open_idx)
+
     entries = []
-    for body in re.findall(r"ElfCatalogEntry\((.*?)\n        \)", block, re.S):
-        id_m = re.search(r'\bid\s*=\s*"([^"]+)"', body)
-        zh_m = re.search(r'\btitleZh\s*=\s*"([^"]*)"', body)
-        ja_m = re.search(r'\btitleJa\s*=\s*"([^"]*)"', body)
-        en_m = re.search(r'\btitleEn\s*=\s*"([^"]*)"', body)
-        yr_m = re.search(r'\byear\s*=\s*(\d+)', body)
-        eng_m = re.search(r'\bengine\s*=\s*ElfEngine\.(\w+)', body)
-        ai5_m = re.search(r'\bai5GameId\s*=\s*"([^"]*)"', body)
-        w_m = re.search(r'\bwidth\s*=\s*(\d+)', body)
-        h_m = re.search(r'\bheight\s*=\s*(\d+)', body)
-        if not id_m or not eng_m:
+    pos = 0
+    marker = "ElfCatalogEntry("
+    while True:
+        hit = list_body.find(marker, pos)
+        if hit < 0:
+            break
+        block, pos = _extract_balanced_parens(list_body, hit + len(marker) - 1)
+        fields = {}
+        for arg in _split_top_level_args(block):
+            eq = arg.find("=")
+            if eq < 0:
+                continue
+            fields[arg[:eq].strip()] = arg[eq + 1 :].strip()
+        if "id" not in fields or "engine" not in fields:
             continue
-        kw_block = re.search(r"matchKeywords\s*=\s*listOf\((.*?)\)", body, re.S)
-        keywords = re.findall(r'"([^"]+)"', kw_block.group(1)) if kw_block else []
-        title_zh = zh_m.group(1) if zh_m else id_m.group(1)
-        title_ja = ja_m.group(1) if ja_m else title_zh
-        title_en = en_m.group(1) if (en_m and en_m.group(1)) else ""
+        game_id = _parse_kotlin_string(fields["id"])
+        eng_raw = fields["engine"].strip()
+        if eng_raw == "ElfEngine.AI6WIN":
+            engine = "AI6WIN"
+        elif eng_raw == "ElfEngine.AI5WIN":
+            engine = "AI5WIN"
+        else:
+            raise ValueError(f"Unknown engine {eng_raw!r} for {game_id}")
+        ai5_raw = fields.get("ai5GameId", "null").strip()
+        ai5_game_id = "" if ai5_raw == "null" else _parse_kotlin_string(ai5_raw)
+        title_zh = _parse_kotlin_string(fields["titleZh"]) if "titleZh" in fields else game_id
+        title_ja = _parse_kotlin_string(fields["titleJa"]) if "titleJa" in fields else title_zh
+        title_en = _parse_kotlin_string(fields["titleEn"]) if "titleEn" in fields else ""
         if not title_en:
-            # Derive clean fallback English title from id
-            title_en = id_m.group(1).replace("_", " ").title()
+            title_en = game_id.replace("_", " ").title()
         entries.append({
-            "id": id_m.group(1),
-            "engine": eng_m.group(1),
-            "year": int(yr_m.group(1)) if yr_m else 0,
-            "ai5_game_id": ai5_m.group(1) if ai5_m else "",
-            "width": int(w_m.group(1)) if w_m else 800,
-            "height": int(h_m.group(1)) if h_m else 600,
+            "id": game_id,
+            "engine": engine,
+            "year": int(fields.get("year", "0")),
+            "ai5_game_id": ai5_game_id,
+            "width": int(fields.get("width", "800")),
+            "height": int(fields.get("height", "600")),
             "title_zh": title_zh,
             "title_ja": title_ja,
             "title_en": title_en,
-            "keywords": keywords,
+            "keywords": _parse_kotlin_string_list(fields.get("matchKeywords", "emptyList()")),
         })
     return entries
 
@@ -105,6 +201,9 @@ def generate(root: Path) -> str:
     resolved_aliases = {k: next(iter(v)) for k, v in alias_candidates.items() if len(v) == 1}
     for e in entries:
         resolved_aliases[normalize_alias(e["id"])] = e["id"]
+    for key in resolved_aliases:
+        key_bytes = len(key.encode("utf-8"))
+        assert key_bytes < 256, f"Catalog alias exceeds 255 UTF-8 bytes ({key_bytes}): {key!r}"
     unique_aliases = sorted(resolved_aliases.items(), key=lambda kv: kv[0].encode("utf-8"))
     alias_rows = [f"    {{{q(k)}, {q(slug)}}}," for k, slug in unique_aliases]
 

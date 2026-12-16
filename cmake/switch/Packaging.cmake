@@ -36,8 +36,32 @@ function(elfhub_switch_package target romfs engine_id display_name engine_macro)
     endif()
   endif()
 
+  if(TARGET elfhub_online_catalog AND DEFINED ELFHUB_ONLINE_CATALOG_DIR)
+    add_dependencies(${target} elfhub_online_catalog)
+    target_include_directories(${target} PRIVATE "${ELFHUB_ONLINE_CATALOG_DIR}")
+  else()
+    set(_pkg_cat_dir "${CMAKE_CURRENT_BINARY_DIR}/${target}_catalog")
+    set(_pkg_cat_inc "${_pkg_cat_dir}/online_catalog.inc")
+    set(_pkg_kt_dir "${repo}/project/app/src/main/java/io/github/elfhub")
+    add_custom_command(
+      OUTPUT "${_pkg_cat_inc}"
+      COMMAND Python3::Interpreter "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/hub/generate_online_catalog.py"
+        "${repo}" "${_pkg_cat_inc}"
+      DEPENDS
+        "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/hub/generate_online_catalog.py"
+        "${_pkg_kt_dir}/GameCatalog.kt"
+        "${_pkg_kt_dir}/OnlineInstaller.kt"
+      VERBATIM)
+    target_sources(${target} PRIVATE "${_pkg_cat_inc}")
+    target_include_directories(${target} PRIVATE "${_pkg_cat_dir}")
+  endif()
+
   if(NOT DEFINED ELFHUB_APP_VERSION OR ELFHUB_APP_VERSION STREQUAL "")
-    set(ELFHUB_APP_VERSION "1.1.25")
+    if(DEFINED ELFHUB_VERSION AND NOT ELFHUB_VERSION STREQUAL "")
+      set(ELFHUB_APP_VERSION "${ELFHUB_VERSION}")
+    else()
+      set(ELFHUB_APP_VERSION "1.1.25")
+    endif()
   endif()
   if(NOT DEFINED ELFHUB_GIT_COMMIT OR ELFHUB_GIT_COMMIT STREQUAL "")
     set(ELFHUB_GIT_COMMIT "dev")
@@ -46,13 +70,15 @@ function(elfhub_switch_package target romfs engine_id display_name engine_macro)
   target_compile_definitions(${target} PRIVATE
     _DEFAULT_SOURCE
     ELFHUB_SWITCH=1
+    ELFHUB_HAS_CATALOG=1
     SDL_MAIN_HANDLED
     ELFHUB_ENGINE="${engine_id}"
     ${engine_macro}=1
     ELFHUB_APP_VERSION="${ELFHUB_APP_VERSION}"
+    ELFHUB_VERSION="${ELFHUB_APP_VERSION}"
     ELFHUB_GIT_COMMIT="${ELFHUB_GIT_COMMIT}")
 
-  target_compile_options(${target} PRIVATE -O2 -ffunction-sections -fdata-sections)
+  target_compile_options(${target} PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -ffunction-sections -fdata-sections)
   target_link_options(${target} PRIVATE -Wl,--gc-sections)
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
 

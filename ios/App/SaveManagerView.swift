@@ -6,6 +6,7 @@ struct SaveManagerView: View {
 
     @State private var files: [SaveFileItem] = []
     @State private var backups: [SaveBackupItem] = []
+    @State private var webdavActive = false
     @State private var isWorking = false
     @State private var importingZip = false
     @State private var shareURL: URL?
@@ -37,7 +38,7 @@ struct SaveManagerView: View {
                 }
                 .disabled(isWorking)
 
-                if WebDavSync.loadConfig().isActive {
+                if webdavActive {
                     Button {
                         syncWebDav()
                     } label: {
@@ -85,10 +86,15 @@ struct SaveManagerView: View {
                         }
                     }
                     .onDelete { offsets in
-                        for idx in offsets {
-                            try? SaveManager.deleteFile(files[idx])
+                        let items = offsets.compactMap { $0 < files.count ? files[$0] : nil }
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            for item in items {
+                                try? SaveManager.deleteFile(item)
+                            }
+                            DispatchQueue.main.async {
+                                reload()
+                            }
                         }
-                        reload()
                     }
                 }
             }
@@ -115,10 +121,15 @@ struct SaveManagerView: View {
                         }
                     }
                     .onDelete { offsets in
-                        for idx in offsets {
-                            try? SaveManager.deleteBackup(backups[idx])
+                        let items = offsets.compactMap { $0 < backups.count ? backups[$0] : nil }
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            for item in items {
+                                try? SaveManager.deleteBackup(item)
+                            }
+                            DispatchQueue.main.async {
+                                reload()
+                            }
                         }
-                        reload()
                     }
                 }
             }
@@ -141,13 +152,7 @@ struct SaveManagerView: View {
         .alert(hubText("saves.clear_confirm_title"), isPresented: $showClearConfirm) {
             Button(hubText("common.cancel"), role: .cancel) {}
             Button(hubText("saves.clear_all"), role: .destructive) {
-                do {
-                    try SaveManager.clearAllSaves(for: record.id)
-                    statusMessage = hubText("saves.cleared")
-                    reload()
-                } catch {
-                    errorMessage = error.localizedDescription
-                }
+                clearAllSaves()
             }
         } message: {
             Text(hubText("saves.clear_confirm_msg"))
@@ -160,25 +165,77 @@ struct SaveManagerView: View {
     }
 
     private func reload() {
-        files = SaveManager.listSaveFiles(for: record.id)
-        backups = SaveManager.listBackups(for: record.id)
+        let gameID = record.id
+        webdavActive = WebDavSync.loadConfig().isActive
+        DispatchQueue.global(qos: .userInitiated).async {
+            let loadedFiles = SaveManager.listSaveFiles(for: gameID)
+            let loadedBackups = SaveManager.listBackups(for: gameID)
+            DispatchQueue.main.async {
+                files = loadedFiles
+                backups = loadedBackups
+            }
+        }
     }
 
     private func createBackup() {
-        do {
-            _ = try SaveManager.createBackup(for: record.id)
-            statusMessage = hubText("saves.backup_created")
-            reload()
-        } catch {
-            errorMessage = error.localizedDescription
+        guard !isWorking else { return }
+        isWorking = true
+        let gameID = record.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                _ = try SaveManager.createBackup(for: gameID)
+                DispatchQueue.main.async {
+                    isWorking = false
+                    statusMessage = hubText("saves.backup_created")
+                    reload()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isWorking = false
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
     }
 
     private func exportSaves() {
-        do {
-            shareURL = try SaveManager.exportZip(for: record.id)
-        } catch {
-            errorMessage = error.localizedDescription
+        guard !isWorking else { return }
+        isWorking = true
+        let gameID = record.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                let url = try SaveManager.exportZip(for: gameID)
+                DispatchQueue.main.async {
+                    isWorking = false
+                    shareURL = url
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isWorking = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func clearAllSaves() {
+        guard !isWorking else { return }
+        isWorking = true
+        let gameID = record.id
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try SaveManager.clearAllSaves(for: gameID)
+                DispatchQueue.main.async {
+                    isWorking = false
+                    statusMessage = hubText("saves.cleared")
+                    reload()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    isWorking = false
+                    errorMessage = error.localizedDescription
+                }
+            }
         }
     }
 

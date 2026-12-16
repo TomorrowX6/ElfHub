@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
 #ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
@@ -79,11 +82,27 @@ typedef struct {
 
 #ifndef _WIN32
 static pthread_mutex_t g_cmd_mtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t g_render_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t g_render_mtx;
+static pthread_once_t  g_render_mtx_once = PTHREAD_ONCE_INIT;
+
+static void init_render_mtx(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&g_render_mtx, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
 static int  cmd_lock(void)      { pthread_mutex_lock(&g_cmd_mtx); return 1; }
 static void cmd_unlock(void)    { pthread_mutex_unlock(&g_cmd_mtx); }
-static void render_lock(void)   { pthread_mutex_lock(&g_render_mtx); }
-static void render_unlock(void) { pthread_mutex_unlock(&g_render_mtx); }
+static void render_lock(void)   {
+    pthread_once(&g_render_mtx_once, init_render_mtx);
+    pthread_mutex_lock(&g_render_mtx);
+}
+static void render_unlock(void) {
+    pthread_once(&g_render_mtx_once, init_render_mtx);
+    pthread_mutex_unlock(&g_render_mtx);
+}
 #else
 static SDL_mutex *g_cmd_mtx = NULL;
 static int  cmd_lock(void)      { if (!g_cmd_mtx) return 0; SDL_LockMutex(g_cmd_mtx); return 1; }
@@ -104,6 +123,8 @@ static _Atomic int g_canvas_h = 0;
 #ifdef ELFHUB_IOS
 static pthread_mutex_t g_ios_audio_mtx = PTHREAD_MUTEX_INITIALIZER;
 static Ai6Audio       *g_ios_active_audio = NULL;
+static Ai6Runtime     *g_ios_active_rt = NULL;
+static int             g_ios_bg_flushed = 0;
 static _Atomic int     g_ios_audio_retry_pending = 0;
 
 static void ios_set_active_audio(Ai6Audio *audio) {
@@ -111,6 +132,15 @@ static void ios_set_active_audio(Ai6Audio *audio) {
     g_ios_active_audio = audio;
     if (audio && atomic_load(&g_app_paused)) {
         ai6_audio_set_paused(audio, 1);
+    }
+    pthread_mutex_unlock(&g_ios_audio_mtx);
+}
+
+static void ios_set_active_rt(Ai6Runtime *rt) {
+    pthread_mutex_lock(&g_ios_audio_mtx);
+    g_ios_active_rt = rt;
+    if (!rt) {
+        g_ios_bg_flushed = 0;
     }
     pthread_mutex_unlock(&g_ios_audio_mtx);
 }
@@ -127,6 +157,18 @@ static void ios_background_hook(int background) {
     pthread_mutex_lock(&g_ios_audio_mtx);
     if (g_ios_active_audio) {
         ai6_audio_set_paused(g_ios_active_audio, paused);
+    }
+    if (paused) {
+        if (g_ios_active_rt && !g_ios_bg_flushed) {
+            g_ios_bg_flushed = 1;
+            if (g_ios_active_rt->save_dir[0] && g_ios_active_rt->vm) {
+                ai6_save_merge_global(g_ios_active_rt->save_dir, g_ios_active_rt->vm);
+                ai6_onemes_save(g_ios_active_rt->save_dir,
+                                g_ios_active_rt->onemes, sizeof(g_ios_active_rt->onemes));
+            }
+        }
+    } else {
+        g_ios_bg_flushed = 0;
     }
     pthread_mutex_unlock(&g_ios_audio_mtx);
 }
@@ -153,6 +195,7 @@ static void reset_main_session_state(void) {
     atomic_store(&g_canvas_w, 0);
     atomic_store(&g_canvas_h, 0);
 #ifdef ELFHUB_IOS
+    ios_set_active_rt(NULL);
     ios_set_active_audio(NULL);
     atomic_store(&g_ios_audio_retry_pending, 0);
 #endif
@@ -713,8 +756,8 @@ static int save_surface_bmp_atomic(SDL_Surface *src_surf, const char *shot_path)
         remove(tmp_path);
         return -1;
     }
-    if (rename(tmp_path, shot_path) != 0) {
-        ALOGE("rename(%s -> %s) failed", tmp_path, shot_path);
+    if (ai6_replace_file(tmp_path, shot_path) != 0) {
+        ALOGE("ai6_replace_file(%s -> %s) failed", tmp_path, shot_path);
         remove(tmp_path);
         return -1;
     }
@@ -1163,6 +1206,7 @@ int ai6_engine_main(int argc, char **argv) {
     atomic_store(&g_canvas_w, rt->screen_w);
     atomic_store(&g_canvas_h, rt->screen_h);
 #ifdef ELFHUB_IOS
+    ios_set_active_rt(rt);
     ios_set_active_audio(rt->audio);
 #endif
 
@@ -1175,17 +1219,23 @@ int ai6_engine_main(int argc, char **argv) {
     int tex_w = rt->screen_w;
     int tex_h = rt->screen_h;
     SDL_Texture *tex = NULL;
+    int need_tex_recreate = 0;
 
     render_lock();
-    SDL_RenderSetLogicalSize(ren, tex_w, tex_h);
-    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h);
+    if (!atomic_load(&g_app_paused)) {
+        SDL_RenderSetLogicalSize(ren, tex_w, tex_h);
+        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tex_w, tex_h);
+    } else {
+        need_tex_recreate = 1;
+    }
     render_unlock();
-    if (!tex) {
+    if (!tex && !need_tex_recreate) {
         log_crash_diag("SDL_CreateTexture(%dx%d) failed: %s", tex_w, tex_h, SDL_GetError());
 #ifdef ELFHUB_SWITCH
         elfhub_switch_set_launch_error("SDL_CreateTexture failed");
 #endif
 #ifdef ELFHUB_IOS
+        ios_set_active_rt(NULL);
         ios_set_active_audio(NULL);
         elfhub_ios_set_background_hook(NULL);
         elfhub_ios_set_audio_retry_hook(NULL);
@@ -1221,8 +1271,8 @@ int ai6_engine_main(int argc, char **argv) {
     Uint64 last_perf = SDL_GetPerformanceCounter();
     double dt_frac_ms = 0.0;
     int fast_present_streak = 0;
-    int need_tex_recreate = 0;
     int need_tex_upload = 1;
+    int need_present = 1;
     int was_app_paused = 0;
 #ifndef ELFHUB_SWITCH
     int two_finger_down = 0;
@@ -1273,11 +1323,25 @@ int ai6_engine_main(int argc, char **argv) {
             case SDL_APP_WILLENTERBACKGROUND:
                 /* g_app_paused is written exclusively by app_event_watch / ios_background_hook */
                 if (rt->audio) ai6_audio_set_paused(rt->audio, 1);
+#ifndef ELFHUB_SWITCH
+                finger1_active = 0;
+                two_finger_down = 0;
+                finger1_dragged = 0;
+                rt->mouse_down = 0;
+#endif
+#ifndef ELFHUB_IOS
                 ai6_save_merge_global(rt->save_dir, rt->vm);
                 ai6_onemes_save(rt->save_dir, rt->onemes, sizeof(rt->onemes));
+#endif
                 break;
             case SDL_APP_DIDENTERBACKGROUND:
                 if (rt->audio) ai6_audio_set_paused(rt->audio, 1);
+#ifndef ELFHUB_SWITCH
+                finger1_active = 0;
+                two_finger_down = 0;
+                finger1_dragged = 0;
+                rt->mouse_down = 0;
+#endif
                 break;
             case SDL_APP_DIDENTERFOREGROUND:
                 if (!atomic_load(&g_app_paused)) {
@@ -1290,6 +1354,7 @@ int ai6_engine_main(int argc, char **argv) {
                     }
                     render_unlock();
                     need_tex_upload = 1;
+                    need_present = 1;
                     rt->frame_dirty = 1;
                     rt->screen_dirty = 1;
                     last_perf = SDL_GetPerformanceCounter();
@@ -1308,6 +1373,7 @@ int ai6_engine_main(int argc, char **argv) {
                         SDL_RenderSetLogicalSize(ren, rt->screen_w, rt->screen_h);
                     }
                     render_unlock();
+                    need_present = 1;
                 }
                 break;
             case SDL_RENDER_DEVICE_RESET:
@@ -1325,8 +1391,10 @@ int ai6_engine_main(int argc, char **argv) {
                     }
                     need_tex_recreate = 0;
                     need_tex_upload = 1;
+                    need_present = 1;
                 } else {
                     need_tex_recreate = 1;
+                    need_present = 1;
                 }
                 render_unlock();
                 break;
@@ -1345,6 +1413,7 @@ int ai6_engine_main(int argc, char **argv) {
             }
 #ifndef ELFHUB_SWITCH
             case SDL_FINGERDOWN: {
+                if (atomic_load(&g_app_paused)) break;
                 int lx, ly;
                 map_touch_to_logical(ev.tfinger.x, ev.tfinger.y, has_logical_size,
                                      out_w, out_h, &vp, rt->screen_w, rt->screen_h, &lx, &ly);
@@ -1369,6 +1438,7 @@ int ai6_engine_main(int argc, char **argv) {
                 break;
             }
             case SDL_FINGERMOTION: {
+                if (atomic_load(&g_app_paused)) break;
                 int lx, ly;
                 map_touch_to_logical(ev.tfinger.x, ev.tfinger.y, has_logical_size,
                                      out_w, out_h, &vp, rt->screen_w, rt->screen_h, &lx, &ly);
@@ -1399,6 +1469,13 @@ int ai6_engine_main(int argc, char **argv) {
                 break;
             }
             case SDL_FINGERUP: {
+                if (atomic_load(&g_app_paused)) {
+                    finger1_active = 0;
+                    two_finger_down = 0;
+                    finger1_dragged = 0;
+                    rt->mouse_down = 0;
+                    break;
+                }
                 int lx, ly;
                 map_touch_to_logical(ev.tfinger.x, ev.tfinger.y, has_logical_size,
                                      out_w, out_h, &vp, rt->screen_w, rt->screen_h, &lx, &ly);
@@ -1412,9 +1489,9 @@ int ai6_engine_main(int argc, char **argv) {
                     break;
                 }
                 if (two_finger_down) {
-                    ai6_runtime_mouse_button(rt, 3, 0, lx, ly);
                     rt->mouse_down = 0;
                     if (SDL_GetNumTouchFingers(ev.tfinger.touchId) == 0) {
+                        ai6_runtime_mouse_button(rt, 3, 0, lx, ly);
                         two_finger_down = 0;
                     }
                 } else if (finger1_active && ev.tfinger.fingerId == finger1_id) {
@@ -1447,8 +1524,8 @@ int ai6_engine_main(int argc, char **argv) {
         }
 #endif
 
-#ifdef ELFHUB_SWITCH
         int sw_paused = 0;
+#ifdef ELFHUB_SWITCH
         if (elfhub_switch_runtime_tick(&sw_paused) != 0) {
             atomic_store(&g_quit_requested, 1);
             ai6_ai_set_quit_requested(1);
@@ -1456,6 +1533,7 @@ int ai6_engine_main(int argc, char **argv) {
         }
         if (sw_paused != sw_prev_paused) {
             sw_prev_paused = sw_paused;
+            need_present = 1;
             if (rt->audio) {
                 ai6_audio_set_paused(rt->audio, (sw_paused || atomic_load(&g_app_paused)) ? 1 : 0);
             }
@@ -1469,6 +1547,7 @@ int ai6_engine_main(int argc, char **argv) {
         int is_paused = atomic_load(&g_app_paused);
         if (was_app_paused && !is_paused) {
             need_tex_upload = 1;
+            need_present = 1;
             rt->frame_dirty = 1;
             rt->screen_dirty = 1;
             last_perf = SDL_GetPerformanceCounter();
@@ -1476,8 +1555,8 @@ int ai6_engine_main(int argc, char **argv) {
         }
         was_app_paused = is_paused;
 
-        drain_cmds(rt, is_paused);
-        if (!is_paused) sync_skip_auto_mirror(rt);
+        drain_cmds(rt, is_paused || sw_paused);
+        if (!is_paused && !sw_paused) sync_skip_auto_mirror(rt);
 
         if (atomic_load(&g_quit_requested)) break;
 
@@ -1516,66 +1595,84 @@ int ai6_engine_main(int argc, char **argv) {
             (rt->movie.active || rt->mode == AI6_MODE_MOVIE_WAIT) ? 1 : 0);
 #endif
 
-        double present_ms = 0.0;
-        render_lock();
-        if (!atomic_load(&g_app_paused) && rt->screen.bgra) {
-            if (need_tex_recreate || !tex || rt->screen_w != tex_w || rt->screen_h != tex_h) {
-                if (tex) { SDL_DestroyTexture(tex); tex = NULL; }
-                tex_w = rt->screen_w;
-                tex_h = rt->screen_h;
-                atomic_store(&g_canvas_w, tex_w);
-                atomic_store(&g_canvas_h, tex_h);
-                SDL_RenderSetLogicalSize(ren, tex_w, tex_h);
-                tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                        tex_w, tex_h);
-                need_tex_recreate = 0;
-                need_tex_upload = 1;
-            }
-            if (tex && rt->screen.w == tex_w && rt->screen.h == tex_h) {
-                if (rt->screen_dirty || need_tex_upload) {
-                    if (SDL_UpdateTexture(tex, NULL, rt->screen.bgra, rt->screen.w * 4) != 0) {
-                        SDL_DestroyTexture(tex);
-                        tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                                tex_w, tex_h);
-                        if (tex) SDL_UpdateTexture(tex, NULL, rt->screen.bgra, rt->screen.w * 4);
-                    }
-                    rt->screen_dirty = 0;
-                    need_tex_upload = 0;
-                }
-                if (tex) {
-                    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
-                    SDL_RenderClear(ren);
-                    SDL_RenderCopy(ren, tex, NULL, NULL);
+        int sw_overlay_dirty = 0;
 #ifdef ELFHUB_SWITCH
-                    elfhub_switch_runtime_present_overlay(ren);
+        sw_overlay_dirty = elfhub_switch_runtime_overlay_dirty() ? 1 : 0;
 #endif
-                    Uint64 p0 = SDL_GetPerformanceCounter();
-                    SDL_RenderPresent(ren);
-                    Uint64 p1 = SDL_GetPerformanceCounter();
-                    if (perf_freq > 0.0) {
-                        present_ms = (double)(p1 - p0) * 1000.0 / perf_freq;
+        int did_present = 0;
+        double present_ms = 0.0;
+        if (rt->screen_dirty || need_tex_upload || need_present || need_tex_recreate ||
+            !tex || rt->screen_w != tex_w || rt->screen_h != tex_h || sw_overlay_dirty) {
+            render_lock();
+            if (!atomic_load(&g_app_paused) && rt->screen.bgra) {
+                if (need_tex_recreate || !tex || rt->screen_w != tex_w || rt->screen_h != tex_h) {
+                    if (tex) { SDL_DestroyTexture(tex); tex = NULL; }
+                    tex_w = rt->screen_w;
+                    tex_h = rt->screen_h;
+                    atomic_store(&g_canvas_w, tex_w);
+                    atomic_store(&g_canvas_h, tex_h);
+                    SDL_RenderSetLogicalSize(ren, tex_w, tex_h);
+                    tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                            tex_w, tex_h);
+                    need_tex_recreate = 0;
+                    need_tex_upload = 1;
+                    need_present = 1;
+                }
+                if (tex && rt->screen.w == tex_w && rt->screen.h == tex_h) {
+                    int want_present = need_present || sw_overlay_dirty;
+                    if (rt->screen_dirty || need_tex_upload) {
+                        if (SDL_UpdateTexture(tex, NULL, rt->screen.bgra, rt->screen.w * 4) != 0) {
+                            SDL_DestroyTexture(tex);
+                            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                                    tex_w, tex_h);
+                            if (tex) SDL_UpdateTexture(tex, NULL, rt->screen.bgra, rt->screen.w * 4);
+                        }
+                        rt->screen_dirty = 0;
+                        need_tex_upload = 0;
+                        want_present = 1;
+                    }
+                    if (tex && want_present) {
+                        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+                        SDL_RenderClear(ren);
+                        SDL_RenderCopy(ren, tex, NULL, NULL);
+#ifdef ELFHUB_SWITCH
+                        elfhub_switch_runtime_present_overlay(ren);
+#endif
+                        Uint64 p0 = SDL_GetPerformanceCounter();
+                        SDL_RenderPresent(ren);
+                        Uint64 p1 = SDL_GetPerformanceCounter();
+                        if (perf_freq > 0.0) {
+                            present_ms = (double)(p1 - p0) * 1000.0 / perf_freq;
+                        }
+                        need_present = 0;
+                        did_present = 1;
                     }
                 }
             }
+            render_unlock();
         }
-        render_unlock();
 
-        double frame_ms = (perf_freq > 0.0)
-            ? ((double)(SDL_GetPerformanceCounter() - perf_now) * 1000.0 / perf_freq)
-            : 16.0;
-        /* Only sleep when VSync is absent or non-blocking (never double-sleep after VSync,
-         * which causes 30fps drops on 60Hz and 40fps judder on 90/120Hz Android screens). */
-        if (has_vsync) {
-            if (present_ms < 2.0 && frame_ms < 6.0) {
-                fast_present_streak++;
-            } else {
-                fast_present_streak = 0;
+        if (!did_present) {
+            fast_present_streak = 0;
+            SDL_Delay(16);
+        } else {
+            double frame_ms = (perf_freq > 0.0)
+                ? ((double)(SDL_GetPerformanceCounter() - perf_now) * 1000.0 / perf_freq)
+                : 16.0;
+            /* Only sleep when VSync is absent or non-blocking (never double-sleep after VSync,
+             * which causes 30fps drops on 60Hz and 40fps judder on 90/120Hz Android screens). */
+            if (has_vsync) {
+                if (present_ms < 2.0 && frame_ms < 6.0) {
+                    fast_present_streak++;
+                } else {
+                    fast_present_streak = 0;
+                }
+                if (fast_present_streak >= 3 && frame_ms < 15.0) {
+                    SDL_Delay((Uint32)(15.0 - frame_ms));
+                }
+            } else if (frame_ms < 16.0) {
+                SDL_Delay((Uint32)(16.0 - frame_ms));
             }
-            if (fast_present_streak >= 3 && frame_ms < 15.0) {
-                SDL_Delay((Uint32)(15.0 - frame_ms));
-            }
-        } else if (frame_ms < 16.0) {
-            SDL_Delay((Uint32)(16.0 - frame_ms));
         }
     }
 
@@ -1589,6 +1686,7 @@ int ai6_engine_main(int argc, char **argv) {
 
     SDL_DelEventWatch(app_event_watch, NULL);
 #ifdef ELFHUB_IOS
+    ios_set_active_rt(NULL);
     ios_set_active_audio(NULL);
     elfhub_ios_set_background_hook(NULL);
     elfhub_ios_set_audio_retry_hook(NULL);

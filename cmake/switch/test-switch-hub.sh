@@ -79,6 +79,12 @@ grep -q "envSetNextLoad" "$SW_DIR/launcher.c"
 grep -q "elfhub_switch_runtime_fini" "$SW_DIR/launcher.c"
 grep -q "SDL_WasInit" "$SW_DIR/launcher.c"
 grep -q "romfsExit" "$SW_DIR/launcher.c"
+if grep -rn "pthread_detach" "$SW_DIR" --exclude="test-switch-hub.sh"; then
+    echo "FAIL: Found detached worker thread (pthread_detach)!" >&2
+    exit 1
+fi
+grep -q "elfhub_switch_runtime_overlay_dirty" "$HUB_DIR/controller_runtime.c"
+grep -q "hub_thread_create" "$HUB_DIR/platform_switch.c"
 grep -q "devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282" "$SW_DIR/build.sh"
 echo "  OK: All Switch stability invariants verified."
 
@@ -268,6 +274,17 @@ int main(int argc, char **argv)
         assert(loaded.palette == HUB_PALETTE_SAKURA);
         assert(loaded.sort == HUB_SORT_ENGINE);
         assert(loaded.default_encoding == HUB_ENCODING_CP936);
+
+        /* Corrupt settings must fail AND reset all fields to defaults */
+        char spath[HUB_PATH_SIZE];
+        assert(hub_join(spath, sizeof(spath), root, "settings.ini"));
+        write_bytes(spath, "language=zh\npalette=notanumber\n", 31);
+        HubSettings bad;
+        assert(!hub_settings_load(root, &bad));
+        assert(bad.language == HUB_LANG_AUTO);
+        assert(bad.palette == HUB_PALETTE_INDIGO);
+        /* Restore valid settings */
+        assert(hub_settings_save(root, &s));
     }
 
     /* 3. Engine detection (AI5WIN vs AI6WIN) + per-game prefs */
@@ -282,12 +299,60 @@ int main(int argc, char **argv)
         assert(hub_join(f, sizeof(f), g_ai6, "ai6win.ini"));
         write_bytes(f, "[AI6]\n", 6);
         assert(hub_detect_elf_engine(g_ai6, &det) && det == HUB_AI6WIN);
+        assert(hub_validate_engine_dir(g_ai6, HUB_AI6WIN, NULL, 0));
+        assert(!hub_validate_engine_dir(g_ai6, HUB_AI5WIN, NULL, 0));
 
         assert(hub_join(f, sizeof(f), g_ai5, "AI5WIN.EXE"));
         write_bytes(f, "MZ", 2);
         assert(hub_detect_elf_engine(g_ai5, &det) && det == HUB_AI5WIN);
+        assert(hub_validate_engine_dir(g_ai5, HUB_AI5WIN, NULL, 0));
+        assert(!hub_validate_engine_dir(g_ai5, HUB_AI6WIN, NULL, 0));
 
         assert(!hub_detect_elf_engine(g_empty, &det));
+
+        /* UTF-16LE AI6 INI detection */
+        char g_u16[HUB_PATH_SIZE];
+        assert(hub_join(g_u16, sizeof(g_u16), tmp, "utf16_ai6"));
+        assert(hub_mkdir_p(g_u16));
+        const char *u16_src = "[Script]\r\nStartUp=START.MES\r\n";
+        unsigned char u16_buf[2 + 64];
+        u16_buf[0] = 0xFF; u16_buf[1] = 0xFE;
+        size_t u16_n = strlen(u16_src);
+        for (size_t i = 0; i < u16_n; ++i) {
+            u16_buf[2 + i * 2] = (unsigned char)u16_src[i];
+            u16_buf[2 + i * 2 + 1] = 0;
+        }
+        assert(hub_join(f, sizeof(f), g_u16, "custom.ini"));
+        write_bytes(f, u16_buf, 2 + u16_n * 2);
+        assert(hub_detect_elf_engine(g_u16, &det) && det == HUB_AI6WIN);
+
+        /* rapidfire.arc exclusion (music.arc + effect.arc + rapidfire.arc must NOT match AI6) */
+        char g_rf[HUB_PATH_SIZE];
+        assert(hub_join(g_rf, sizeof(g_rf), tmp, "rf_game"));
+        assert(hub_mkdir_p(g_rf));
+        assert(hub_join(f, sizeof(f), g_rf, "music.arc")); write_bytes(f, "NOPE", 4);
+        assert(hub_join(f, sizeof(f), g_rf, "effect.arc")); write_bytes(f, "NOPE", 4);
+        assert(hub_join(f, sizeof(f), g_rf, "rapidfire.arc")); write_bytes(f, "NOPE", 4);
+        assert(!hub_detect_elf_engine(g_rf, &det));
+
+        /* AI5 game ID heuristics: ai5eng.ini, shuusaku, kakyuusei, refrain_blue, datsuijan3 */
+        char g_h[HUB_PATH_SIZE], id_buf[64];
+        assert(hub_join(g_h, sizeof(g_h), tmp, "h_yuno_eng")); assert(hub_mkdir_p(g_h));
+        assert(hub_join(f, sizeof(f), g_h, "ai5eng.ini")); write_bytes(f, "[CONFIG]\n", 9);
+        assert(hub_detect_ai5_game_id(g_h, "random_name", id_buf) && strcmp(id_buf, "yuno-eng") == 0);
+
+        assert(hub_join(g_h, sizeof(g_h), tmp, "h_kakyu")); assert(hub_mkdir_p(g_h));
+        assert(hub_join(f, sizeof(f), g_h, "event.arc")); write_bytes(f, "X", 1);
+        assert(hub_join(f, sizeof(f), g_h, "every.arc")); write_bytes(f, "X", 1);
+        assert(hub_detect_ai5_game_id(g_h, "random_name", id_buf) && strcmp(id_buf, "kakyuusei") == 0);
+
+        assert(hub_join(g_h, sizeof(g_h), tmp, "h_refrain")); assert(hub_mkdir_p(g_h));
+        assert(hub_join(f, sizeof(f), g_h, "voicemen.arc")); write_bytes(f, "X", 1);
+        assert(hub_detect_ai5_game_id(g_h, "random_name", id_buf) && strcmp(id_buf, "refrain_blue") == 0);
+
+        assert(hub_join(g_h, sizeof(g_h), tmp, "h_datsui3")); assert(hub_mkdir_p(g_h));
+        assert(hub_join(f, sizeof(f), g_h, "savedatsui3")); assert(hub_mkdir_p(f));
+        assert(hub_detect_ai5_game_id(g_h, "random_name", id_buf) && strcmp(id_buf, "datsuijan3") == 0);
 
         /* Binary AI5 fixed-entry .arc detection (32-byte name + 8-byte meta) */
         char g_arc5[HUB_PATH_SIZE];
@@ -337,6 +402,20 @@ int main(int argc, char **argv)
         assert(hub_catalog_at(0) != NULL);
         const ElfCatalogItem *matched = hub_catalog_match_name("同级生");
         assert(matched != NULL && strcmp(matched->id, "doukyuusei") == 0);
+        /* Verify 147-byte gatenkei titleJa is NOT truncated */
+        const char *gatenkei_ja =
+            "ボクの彼女はガテン系/彼女がした事、僕がされた事/巨乳妻完全捕獲計画/ボクの妻がアイツに寝取られました。";
+        const ElfCatalogItem *gat = hub_catalog_match_name(gatenkei_ja);
+        assert(gat != NULL && strcmp(gat->id, "gatenkei") == 0);
+        uint16_t *gat_art = picker_art_catalog(gatenkei_ja, 200, 156);
+        assert(gat_art != NULL);
+        free(gat_art);
+
+        /* Dynamic NRO directory resolution from argv[0] */
+        hub_set_nro_dir_from_argv0("sdmc:/switch/ElfHub/ElfHub.nro");
+        char nro_p[HUB_PATH_SIZE];
+        assert(strcmp(hub_nro_dir(), "sdmc:/switch/ElfHub") == 0);
+        assert(hub_nro_path(nro_p, "ai6win.nro") && strcmp(nro_p, "sdmc:/switch/ElfHub/ai6win.nro") == 0);
     }
 
     /* 5. Library scan & handoff round-trip */
@@ -379,10 +458,22 @@ int main(int argc, char **argv)
         assert(local_import_install(root, iso_src, NULL, &res_iso));
         assert(res_iso.game.engine == HUB_AI5WIN);
 
-        /* Simulate interrupted staging transaction and recover */
+        /* Simulate interrupted staging transaction + orphaned .import-work and recover */
+        char imp_work[HUB_PATH_SIZE];
+        assert(hub_join(imp_work, sizeof(imp_work), root, ".import-work"));
+        assert(hub_mkdir_p(imp_work));
         HubInstallTx tx = {0};
         assert(hub_install_begin(&tx, root, HUB_AI6WIN, "AbortedGame"));
         assert(hub_install_recover(root));
+        struct stat iw_st;
+        assert(stat(imp_work, &iw_st) != 0);
+
+        /* FAT32 illegal character & trailing dot/space checks */
+        assert(!hub_install_relative_path("bad:name.mes"));
+        assert(!hub_install_relative_path("dir/bad*.arc"));
+        assert(!hub_install_relative_path("trailing_dot."));
+        assert(!hub_install_relative_path("trailing_space "));
+        assert(hub_install_relative_path("valid_dir/script.mes"));
     }
 
     /* 7. Save store: backup, restore, export, import */
@@ -466,7 +557,7 @@ int main(int argc, char **argv)
     /* 10. Online manifest + HTTP header parsers */
     {
         const char *mjson =
-            "{\"folder\":\"doukyuusei\",\"game_name\":\"同级生\",\"files\":["
+            "{\"baseName\":\"doukyuusei\",\"gameName\":\"同级生\",\"files\":["
             "{\"path\":\"game.zip\",\"key\":\"doukyuusei/game.zip\","
             "\"size\":1024,\"sha256\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"extract\":true},"
             "{\"path\":\"cn_patch.zip\",\"key\":\"doukyuusei/cn_patch.zip\","
@@ -474,6 +565,8 @@ int main(int argc, char **argv)
             "]}";
         OnlineManifest m;
         assert(online_manifest_parse(mjson, &m));
+        assert(strcmp(m.folder, "doukyuusei") == 0);
+        assert(strcmp(m.game_name, "同级生") == 0);
         assert(m.count == 2);
         /* Sorted alphabetically by path: cn_patch.zip then game.zip */
         assert(online_is_cn_patch_entry(&m.files[0]));
@@ -484,6 +577,8 @@ int main(int argc, char **argv)
         assert(!online_content_range("bytes 50-199/200", 100, 200));
         assert(online_strong_etag("\"abc123\""));
         assert(!online_strong_etag("W/\"abc123\""));
+        assert(online_resume_matches("bytes 100-199/200", "\"abc123\"", "\"abc123\"", 100, 200));
+        assert(!online_resume_matches("bytes 100-199/200", "\"def456\"", "\"abc123\"", 100, 200));
     }
 
     /* 11. Update check (GitHub release + mirror + semver + NRO0 validation) */
@@ -526,10 +621,12 @@ int main(int argc, char **argv)
 
     /* 12. Runtime screenshot naming + support logs + SHA-256 + picker artwork */
     {
-        char ss_dir[HUB_PATH_SIZE], ss_name[128] = {0};
+        char ss_dir[HUB_PATH_SIZE], ss_name[128] = {0}, ss_name2[128] = {0};
         assert(hub_join(ss_dir, sizeof(ss_dir), tmp, "shots"));
         assert(switch_capture_write(ss_dir, "bmp", (time_t)1735689600, dummy_capture_cb, NULL, ss_name, sizeof(ss_name)));
         assert(strstr(ss_name, ".bmp") != NULL);
+        assert(switch_capture_write(ss_dir, "bmp", (time_t)1735689600, dummy_capture_cb, NULL, ss_name2, sizeof(ss_name2)));
+        assert(strcmp(ss_name, ss_name2) != 0);
 
         hub_support_record_error(root, NULL, "Unit test error line");
         HubStorageSummary sum;
@@ -741,6 +838,7 @@ enum {
 };
 void padConfigureInput(u32 max_players, u32 style_set);
 void padInitializeDefault(PadState *pad);
+void padInitializeAny(PadState *pad);
 void padUpdate(PadState *pad);
 u64 padGetButtons(const PadState *pad);
 u64 padGetButtonsDown(const PadState *pad);
@@ -842,9 +940,9 @@ SW_CFLAGS=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2 -fsyntax-only
 ALL_PKG_CFLAGS=($(pkg-config --cflags sdl2 freetype2 libcurl libarchive libpng libjpeg zlib))
 
 ENG_SW_CFLAGS=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2 -fsyntax-only
-    -D__SWITCH__=1 -DELFHUB_SWITCH=1 -DSDL_MAIN_HANDLED
+    -D__SWITCH__=1 -DELFHUB_SWITCH=1 -DELFHUB_HAS_CATALOG=1 -DSDL_MAIN_HANDLED
     -DELFHUB_APP_VERSION=\"1.1.25\" -DELFHUB_GIT_COMMIT=\"test\"
-    -I"$TMP/stub" -I"$SW_DIR" -I"$HUB_DIR"
+    -I"$TMP/stub" -I"$SW_DIR" -I"$HUB_DIR" -I"$TMP/gen"
     -I"$REPO_ROOT/engine" -I"$REPO_ROOT/ai5_engine/compat")
 
 for ENG_MACRO in ELFHUB_SWITCH_AI5 ELFHUB_SWITCH_AI6; do

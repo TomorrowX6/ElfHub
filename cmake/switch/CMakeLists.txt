@@ -9,7 +9,12 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
-set(ELFHUB_APP_VERSION "1.1.25" CACHE STRING "ElfHub application version")
+if(DEFINED ELFHUB_VERSION AND NOT ELFHUB_VERSION STREQUAL "" AND (NOT DEFINED ELFHUB_APP_VERSION OR ELFHUB_APP_VERSION STREQUAL ""))
+  set(ELFHUB_APP_VERSION "${ELFHUB_VERSION}" CACHE STRING "ElfHub application version" FORCE)
+else()
+  set(ELFHUB_APP_VERSION "1.1.25" CACHE STRING "ElfHub application version")
+endif()
+set(ELFHUB_VERSION "${ELFHUB_APP_VERSION}" CACHE STRING "Unified ElfHub version" FORCE)
 set(ELFHUB_SWITCH ON CACHE BOOL "Build ElfHub engines for Nintendo Switch" FORCE)
 
 get_filename_component(repo "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
@@ -46,6 +51,22 @@ find_package(SDL2 REQUIRED)
 if(TARGET SDL2::SDL2-static AND NOT TARGET SDL2::SDL2)
   add_library(SDL2::SDL2 ALIAS SDL2::SDL2-static)
 endif()
+
+# Generate shared online_catalog.inc once for ElfHub.nro, ai5win.nro, and ai6win.nro.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(ELFHUB_ONLINE_CATALOG_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(ELFHUB_ONLINE_CATALOG_INC "${ELFHUB_ONLINE_CATALOG_DIR}/online_catalog.inc")
+set(_kotlin_dir "${repo}/project/app/src/main/java/io/github/elfhub")
+add_custom_command(
+  OUTPUT "${ELFHUB_ONLINE_CATALOG_INC}"
+  COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/hub/generate_online_catalog.py"
+    "${repo}" "${ELFHUB_ONLINE_CATALOG_INC}"
+  DEPENDS
+    "${CMAKE_CURRENT_LIST_DIR}/hub/generate_online_catalog.py"
+    "${_kotlin_dir}/GameCatalog.kt"
+    "${_kotlin_dir}/OnlineInstaller.kt"
+  VERBATIM)
+add_custom_target(elfhub_online_catalog DEPENDS "${ELFHUB_ONLINE_CATALOG_INC}")
 
 include("${CMAKE_CURRENT_LIST_DIR}/Packaging.cmake")
 

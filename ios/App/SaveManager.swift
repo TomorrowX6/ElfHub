@@ -141,7 +141,8 @@ enum SaveZip {
         let count = try n(end + 10, 2)
         let centralSize = try n(end + 12, 4)
         var p = try n(end + 16, 4)
-        guard count < 65535, p + centralSize == end else { throw Failure.invalidArchive }
+        let centralEnd = p + centralSize
+        guard count < 65535, p >= 0, centralSize >= 0, centralEnd <= end else { throw Failure.invalidArchive }
 
         var entries: [Entry] = []
         var totalDecompressed = 0
@@ -160,7 +161,7 @@ enum SaveZip {
             let comment = try n(p + 32, 2)
             guard size <= maxEntryDecompressedBytes,
                   size <= maxTotalDecompressedBytes - totalDecompressed,
-                  p + 46 + nameSize + extra + comment <= end else {
+                  p + 46 + nameSize + extra + comment <= centralEnd else {
                 throw Failure.invalidArchive
             }
 
@@ -197,7 +198,7 @@ enum SaveZip {
             entries.append(Entry(name: name, data: data, modified: modified))
             p += 46 + nameSize + extra + comment
         }
-        guard p == end else { throw Failure.invalidArchive }
+        guard p == centralEnd else { throw Failure.invalidArchive }
         return entries
     }
 }
@@ -234,6 +235,8 @@ struct SaveBackupItem: Identifiable, Hashable {
 
 enum SaveManager {
     private static let backupsFolderName = ".elfhub_save_backups"
+    private static let webdavSyncStateName = ".webdav_sync_state.json"
+    private static let preservedRootNames: Set<String> = [backupsFolderName, webdavSyncStateName]
 
     static func saveDir(for gameID: String) -> URL {
         let url = HubPaths.saveDir(for: gameID)
@@ -322,8 +325,10 @@ enum SaveManager {
     @discardableResult
     static func createBackup(for gameID: String) throws -> SaveBackupItem {
         let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd_HHmmss"
-        let name = "backup_\(fmt.string(from: Date())).zip"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd_HHmmss_SSS"
+        let unique = String(UUID().uuidString.prefix(4)).lowercased()
+        let name = "backup_\(fmt.string(from: Date()))_\(unique).zip"
         let dest = backupsDir(for: gameID).appendingPathComponent(name)
         _ = try exportZip(for: gameID, to: dest)
         let attrs = try? FileManager.default.attributesOfItem(atPath: dest.path)
@@ -346,6 +351,20 @@ enum SaveManager {
             throw SaveZip.Failure.invalidArchive
         }
 
+        // Deduplicate entries case-insensitively for APFS safety (last entry wins).
+        var indexByLower: [String: Int] = [:]
+        var deduped: [(rel: String, entry: SaveZip.Entry)] = []
+        deduped.reserveCapacity(filtered.count)
+        for item in filtered {
+            let lowerKey = item.rel.lowercased()
+            if let existing = indexByLower[lowerKey] {
+                deduped[existing] = item
+            } else {
+                indexByLower[lowerKey] = deduped.count
+                deduped.append(item)
+            }
+        }
+
         if createSafetyBackup && !listSaveFiles(for: gameID).isEmpty {
             _ = try? createBackup(for: gameID)
         }
@@ -353,28 +372,63 @@ enum SaveManager {
         let fm = FileManager.default
         let root = saveDir(for: gameID)
         let staging = root.appendingPathComponent(".restore_\(UUID().uuidString)", isDirectory: true)
+        let oldBackup = root.appendingPathComponent(".old_saves_\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: staging, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: staging) }
+        defer {
+            try? fm.removeItem(at: staging)
+            try? fm.removeItem(at: oldBackup)
+        }
 
-        for (rel, entry) in filtered {
+        for (rel, entry) in deduped {
             let dest = staging.appendingPathComponent(rel)
             try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             try entry.data.write(to: dest, options: .atomic)
             try? fm.setAttributes([.modificationDate: entry.modified], ofItemAtPath: dest.path)
         }
 
-        // Atomically move staged files into saveDir
-        for (rel, _) in filtered {
-            let src = staging.appendingPathComponent(rel)
-            let dst = root.appendingPathComponent(rel)
-            try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if fm.fileExists(atPath: dst.path) {
-                try fm.removeItem(at: dst)
+        // Atomically replace saveDir contents while preserving backups and WebDAV sync state.
+        try fm.createDirectory(at: oldBackup, withIntermediateDirectories: true)
+        let existingItems = (try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil, options: [])) ?? []
+        var movedOldNames: [String] = []
+        var movedNewNames: [String] = []
+
+        do {
+            for itemURL in existingItems {
+                let name = itemURL.lastPathComponent
+                if preservedRootNames.contains(name) || name.hasPrefix(".restore_") || name.hasPrefix(".old_saves_") {
+                    continue
+                }
+                try fm.moveItem(at: itemURL, to: oldBackup.appendingPathComponent(name))
+                movedOldNames.append(name)
             }
-            try fm.moveItem(at: src, to: dst)
+
+            let stagedTopItems = try fm.contentsOfDirectory(at: staging, includingPropertiesForKeys: nil, options: [])
+            for itemURL in stagedTopItems {
+                let name = itemURL.lastPathComponent
+                let dst = root.appendingPathComponent(name)
+                if fm.fileExists(atPath: dst.path) {
+                    try fm.removeItem(at: dst)
+                }
+                try fm.moveItem(at: itemURL, to: dst)
+                movedNewNames.append(name)
+            }
+        } catch {
+            // Rollback partially installed files and restore previous saves.
+            for name in movedNewNames {
+                try? fm.removeItem(at: root.appendingPathComponent(name))
+            }
+            for name in movedOldNames {
+                let src = oldBackup.appendingPathComponent(name)
+                let dst = root.appendingPathComponent(name)
+                if fm.fileExists(atPath: src.path) {
+                    try? fm.removeItem(at: dst)
+                    try? fm.moveItem(at: src, to: dst)
+                }
+            }
+            throw error
         }
 
-        return filtered.count
+        return deduped.count
     }
 
     static func deleteFile(_ item: SaveFileItem) throws {

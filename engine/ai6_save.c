@@ -151,8 +151,49 @@ static int resolve_save_file_ci(const char *save_dir, const char *canon_name,
     return 0;
 }
 
+int ai6_replace_file(const char *tmp, const char *dst) {
+    if (!tmp || !tmp[0] || !dst || !dst[0]) return -1;
+    if (rename(tmp, dst) == 0) return 0;
+#if defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+    {
+        struct stat st;
+        if (stat(dst, &st) != 0) return -1;
+        size_t dst_len = strlen(dst);
+        char *bak = (char *)malloc(dst_len + 5u);
+        if (!bak) return -1;
+        memcpy(bak, dst, dst_len);
+        memcpy(bak + dst_len, ".bak", 5u);
+        remove(bak);
+        if (rename(dst, bak) != 0) {
+            free(bak);
+            return -1;
+        }
+        if (rename(tmp, dst) == 0) {
+            remove(bak);
+            free(bak);
+            return 0;
+        }
+        (void)rename(bak, dst);
+        free(bak);
+    }
+#elif defined(_WIN32)
+    remove(dst);
+    if (rename(tmp, dst) == 0) return 0;
+#endif
+    return -1;
+}
+
 static void remove_other_case_variants(const char *save_dir, const char *canon_name) {
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+    (void)save_dir;
+    (void)canon_name;
+    return;
+#else
     if (!save_dir || !save_dir[0] || !canon_name || !canon_name[0]) return;
+    char canon_p[768];
+    if ((size_t)snprintf(canon_p, sizeof(canon_p), "%s/%s", save_dir, canon_name) >= sizeof(canon_p)) return;
+    struct stat canon_st;
+    if (stat(canon_p, &canon_st) != 0) return;
     DIR *d = opendir(save_dir);
     if (!d) return;
     struct dirent *de;
@@ -160,11 +201,16 @@ static void remove_other_case_variants(const char *save_dir, const char *canon_n
         if (strcmp(de->d_name, canon_name) != 0 && strcasecmp(de->d_name, canon_name) == 0) {
             char dup_p[768];
             if ((size_t)snprintf(dup_p, sizeof(dup_p), "%s/%s", save_dir, de->d_name) < sizeof(dup_p)) {
-                remove(dup_p);
+                struct stat dup_st;
+                if (stat(dup_p, &dup_st) == 0 &&
+                    (dup_st.st_dev != canon_st.st_dev || dup_st.st_ino != canon_st.st_ino)) {
+                    remove(dup_p);
+                }
             }
         }
     }
     closedir(d);
+#endif
 }
 
 static int format_flag_name(int slot, char *out, size_t cap) {
@@ -274,8 +320,25 @@ static void ensure_dir(const char *path) {
     if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
     memcpy(tmp, path, len);
     tmp[len] = 0;
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = 0;
-    for (char *p = tmp + 1; *p; p++) {
+
+    /* Skip device root prefix like "sdmc:/" or "C:/" */
+    size_t start = 1;
+    const char *colon = strchr(tmp, ':');
+    const char *first_sep = NULL;
+    for (const char *q = tmp; *q; q++) {
+        if (*q == '/' || *q == '\\') { first_sep = q; break; }
+    }
+    if (colon && colon > tmp && (!first_sep || colon < first_sep)) {
+        start = (size_t)(colon - tmp + 1);
+        while (tmp[start] == '/' || tmp[start] == '\\') start++;
+        if (tmp[start] == '\0') return;
+    } else if (tmp[0] == '/' || tmp[0] == '\\') {
+        while (tmp[start] == '/' || tmp[start] == '\\') start++;
+        if (tmp[start] == '\0') return;
+    }
+
+    while (len > start && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = 0;
+    for (char *p = tmp + start; *p; p++) {
         if (*p == '/' || *p == '\\') {
             char saved = *p;
             *p = 0;
@@ -583,7 +646,7 @@ static int write_flag_internal(const char *save_dir, int slot, const Ai6Vm *vm,
         remove(tmp_p);
         return -1;
     }
-    if (rename(tmp_p, p) != 0) {
+    if (ai6_replace_file(tmp_p, p) != 0) {
         remove(tmp_p);
         return -1;
     }
@@ -1315,7 +1378,7 @@ int ai6_save_write_thumb(const char *save_dir, int slot, const Ai6Image *screen)
         remove(tmp_p);
         return -1;
     }
-    if (rename(tmp_p, p) != 0) {
+    if (ai6_replace_file(tmp_p, p) != 0) {
         remove(tmp_p);
         return -1;
     }
@@ -1459,7 +1522,7 @@ int ai6_onemes_save(const char *save_dir, const uint8_t *bits, size_t bit_bytes)
         remove(tmp_p);
         return -1;
     }
-    if (rename(tmp_p, p) != 0) {
+    if (ai6_replace_file(tmp_p, p) != 0) {
         remove(tmp_p);
         return -1;
     }
@@ -1728,7 +1791,7 @@ int ai6_savedata_write(const char *save_dir, int slot, const Ai6SaveData *sd) {
         remove(tmp_p);
         return -1;
     }
-    if (rename(tmp_p, p) != 0) {
+    if (ai6_replace_file(tmp_p, p) != 0) {
         remove(tmp_p);
         return -1;
     }
@@ -1861,7 +1924,7 @@ static int copy_file_atomic(const char *src_path, const char *dst_path) {
     if (ok && (fflush(out) != 0 || ferror(out))) ok = 0;
     fclose(in);
     if (fclose(out) != 0) ok = 0;
-    if (!ok || rename(tmp_p, dst_path) != 0) {
+    if (!ok || ai6_replace_file(tmp_p, dst_path) != 0) {
         remove(tmp_p);
         return -1;
     }

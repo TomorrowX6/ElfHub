@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -119,30 +120,55 @@ enum GameSettingsStore {
         UserDefaults.standard.set(max(1, min(4, speed)), forKey: key("game.ai6speed", gameID))
     }
 
+    private static func resolveStoredFontName(forKey storageKey: String) -> String? {
+        guard let raw = UserDefaults.standard.string(forKey: storageKey), !raw.isEmpty else {
+            return nil
+        }
+        let fileName = (raw as NSString).lastPathComponent
+        guard !fileName.isEmpty else { return nil }
+        if raw != fileName {
+            // Migrate legacy absolute container path to a container-independent filename.
+            UserDefaults.standard.set(fileName, forKey: storageKey)
+        }
+        let resolved = HubPaths.fontsDir.appendingPathComponent(fileName).path
+        return FileManager.default.fileExists(atPath: resolved) ? fileName : nil
+    }
+
+    private static func storeFont(_ pathOrName: String?, forKey storageKey: String) {
+        if let pathOrName, !pathOrName.isEmpty {
+            let fileName = (pathOrName as NSString).lastPathComponent
+            if !fileName.isEmpty {
+                UserDefaults.standard.set(fileName, forKey: storageKey)
+                return
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: storageKey)
+    }
+
+    static func defaultFontName() -> String? {
+        resolveStoredFontName(forKey: defaultFontKey)
+    }
+
     static func defaultFontPath() -> String? {
-        let path = UserDefaults.standard.string(forKey: defaultFontKey) ?? ""
-        return path.isEmpty || !FileManager.default.fileExists(atPath: path) ? nil : path
+        guard let name = defaultFontName() else { return nil }
+        return HubPaths.fontsDir.appendingPathComponent(name).path
     }
 
     static func setDefaultFontPath(_ path: String?) {
-        if let path, !path.isEmpty {
-            UserDefaults.standard.set(path, forKey: defaultFontKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: defaultFontKey)
-        }
+        storeFont(path, forKey: defaultFontKey)
+    }
+
+    static func fontName(for gameID: String) -> String? {
+        resolveStoredFontName(forKey: key("game.font", gameID))
     }
 
     static func fontPath(for gameID: String) -> String? {
-        let path = UserDefaults.standard.string(forKey: key("game.font", gameID)) ?? ""
-        return path.isEmpty || !FileManager.default.fileExists(atPath: path) ? nil : path
+        guard let name = fontName(for: gameID) else { return nil }
+        return HubPaths.fontsDir.appendingPathComponent(name).path
     }
 
     static func setFontPath(_ path: String?, for gameID: String) {
-        if let path, !path.isEmpty {
-            UserDefaults.standard.set(path, forKey: key("game.font", gameID))
-        } else {
-            UserDefaults.standard.removeObject(forKey: key("game.font", gameID))
-        }
+        storeFont(path, forKey: key("game.font", gameID))
     }
 
     static func favorites() -> Set<String> {
@@ -198,6 +224,82 @@ enum HubPaths {
         let fm = FileManager.default
         for dir in [gamesDir, savesDir, fontsDir, logsDir, screenshotsDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+    }
+
+    private struct CustomGameMetadata: Codable {
+        let title: String
+    }
+
+    static let customMetaFileName = ".elfhub_meta.json"
+
+    static func customGameSlug(for rawTitle: String) -> String {
+        let trimmed = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body = trimmed
+        if body.lowercased().hasPrefix("custom_") {
+            body = String(body.dropFirst("custom_".count))
+        }
+        let lower = body.lowercased()
+        var ascii = ""
+        var prevUnderscore = false
+        var hasNonAscii = false
+        for scalar in lower.unicodeScalars {
+            if scalar.value >= 128 {
+                hasNonAscii = true
+            }
+            if (scalar.value >= 97 && scalar.value <= 122) ||
+                (scalar.value >= 48 && scalar.value <= 57) ||
+                scalar.value == 45 {
+                ascii.unicodeScalars.append(scalar)
+                prevUnderscore = false
+            } else if !prevUnderscore && !ascii.isEmpty {
+                ascii.append("_")
+                prevUnderscore = true
+            }
+        }
+        while ascii.hasSuffix("_") { ascii.removeLast() }
+        let digest = SHA256.hash(data: Data(trimmed.utf8))
+        let hash8 = digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+        if ascii.isEmpty {
+            return "custom_\(hash8)"
+        }
+        if hasNonAscii {
+            return "custom_\(ascii)_\(hash8)"
+        }
+        return "custom_\(ascii)"
+    }
+
+    static func writeCustomGameMetadata(title: String, in directory: URL) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let metaURL = directory.appendingPathComponent(customMetaFileName)
+        if let data = try? JSONEncoder().encode(CustomGameMetadata(title: trimmed)) {
+            try? data.write(to: metaURL, options: .atomic)
+        }
+    }
+
+    static func readCustomGameTitle(in directory: URL) -> String? {
+        let metaURL = directory.appendingPathComponent(customMetaFileName)
+        guard let data = try? Data(contentsOf: metaURL),
+              let meta = try? JSONDecoder().decode(CustomGameMetadata.self, from: data) else {
+            return nil
+        }
+        let trimmed = meta.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func cleanupOrphanStagingDirs() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: gamesDir,
+            includingPropertiesForKeys: nil,
+            options: []
+        ) else { return }
+        for item in items {
+            let name = item.lastPathComponent
+            if name.hasPrefix(".import_") || name.hasPrefix(".replace_") {
+                try? fm.removeItem(at: item)
+            }
         }
     }
 
@@ -269,6 +371,7 @@ final class GameLibrary: ObservableObject {
     @Published var launchError: String?
 
     private var activeRuntimeSession: RuntimeGameSession?
+    private var reloadGeneration: UInt64 = 0
 
     init() {
         HubPaths.ensureBaseDirectories()
@@ -276,11 +379,14 @@ final class GameLibrary: ObservableObject {
     }
 
     func reload() {
+        reloadGeneration &+= 1
+        let generation = reloadGeneration
         isScanning = true
         favorites = GameSettingsStore.favorites()
         DispatchQueue.global(qos: .userInitiated).async {
             let scanned = Self.scanDisk()
             DispatchQueue.main.async {
+                guard self.reloadGeneration == generation else { return }
                 self.records = scanned
                 self.isScanning = false
             }
@@ -346,10 +452,18 @@ final class GameLibrary: ObservableObject {
                     matchedByID[entry.id] = rec
                 }
             } else {
-                let customID = "custom_" + HubPaths.sanitizeSlug(folderName)
-                let entry = ElfCatalog.customEntry(id: customID, name: folderName, engine: found.engine)
+                let customID: String
+                if folderName.lowercased().hasPrefix("custom_") {
+                    customID = HubPaths.sanitizeSlug(folderName)
+                } else {
+                    customID = HubPaths.customGameSlug(for: folderName)
+                }
+                let displayName = HubPaths.readCustomGameTitle(in: found.root)
+                    ?? HubPaths.readCustomGameTitle(in: folder)
+                    ?? folderName
+                let entry = ElfCatalog.customEntry(id: customID, name: displayName, engine: found.engine)
                 let ai5ID = found.engine == .ai5win
-                    ? ElfCatalog.detectAi5GameID(in: found.root, knownEntry: nil, sourceHints: [folderName])
+                    ? ElfCatalog.detectAi5GameID(in: found.root, knownEntry: nil, sourceHints: [displayName, folderName])
                     : nil
                 customRecords.append(InstalledGameRecord(
                     entry: entry,
@@ -419,6 +533,7 @@ final class GameLibrary: ObservableObject {
             args.append(contentsOf: ["--game-dir", gameRoot.path])
             args.append(contentsOf: ["--save-dir", saveDir.path])
             args.append(contentsOf: ["--encoding", encoding.rawValue])
+            args.append("--controller-disable")
             if let ai5ID, !ai5ID.isEmpty {
                 args.append(contentsOf: ["--game-id", ai5ID])
             }
@@ -429,12 +544,19 @@ final class GameLibrary: ObservableObject {
 
         isRunningGame = true
         launchError = nil
+        ElfCatalog.clearCoverCache()
 
-        // Launch inside a short timer tick so SwiftUI finishes tap animation before SDL takes over the RunLoop.
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { [weak self] _ in
-            Task { @MainActor in
-                self?.executeEngineLoop(record: record, engine: engine, args: args)
+        let webdavConfig = WebDavSync.loadConfig()
+        let shouldAutoSync = webdavConfig.isActive && webdavConfig.autoSync
+        let gameID = record.id
+
+        // Launch after optional non-fatal pre-launch WebDAV sync and a short tick so SwiftUI finishes tap animation.
+        Task { @MainActor [weak self] in
+            if shouldAutoSync {
+                _ = try? await WebDavSync.syncGame(gameID: gameID, config: webdavConfig, requestTimeout: 8)
             }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            self?.executeEngineLoop(record: record, engine: engine, args: args)
         }
     }
 
@@ -507,5 +629,13 @@ final class GameLibrary: ObservableObject {
             launchError = hubText("error.engine_exit", rc)
         }
         reload()
+
+        let postSyncConfig = WebDavSync.loadConfig()
+        if postSyncConfig.isActive && postSyncConfig.autoSync {
+            let gameID = record.id
+            Task.detached(priority: .utility) {
+                _ = try? await WebDavSync.syncGame(gameID: gameID, config: postSyncConfig)
+            }
+        }
     }
 }

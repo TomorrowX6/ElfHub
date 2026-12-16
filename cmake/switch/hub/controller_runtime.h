@@ -18,6 +18,7 @@ uint32_t switch_controls_buttons(uint32_t physical);
 uint32_t switch_controls_gamecontroller(SDL_GameController *controller);
 bool switch_controls_touch(const SDL_Event *event);
 void switch_controls_draw_sdl(SDL_Renderer *renderer);
+bool elfhub_switch_runtime_overlay_dirty(void);
 
 #ifdef __cplusplus
 }

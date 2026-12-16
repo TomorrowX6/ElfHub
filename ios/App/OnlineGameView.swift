@@ -81,7 +81,7 @@ struct OnlineInstallCard: View {
                         .padding(.vertical, 12)
                         .background(HubTheme.primary, in: RoundedRectangle(cornerRadius: 12))
                 }
-                .disabled(onlineCatalog.activeGameID != nil)
+                .disabled(onlineCatalog.isInstallInFlight)
             }
         }
         .hubCard()

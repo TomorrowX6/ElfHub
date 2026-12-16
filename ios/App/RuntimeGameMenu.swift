@@ -7,6 +7,7 @@ struct RuntimeGameMenuView: View {
     let onToggleVirtualPad: () -> Bool
     let onScreenshot: () -> Void
     let onDismiss: () -> Void
+    let onExitGame: () -> Void
 
     @State private var skipActive: Bool
     @State private var autoActive: Bool
@@ -23,7 +24,8 @@ struct RuntimeGameMenuView: View {
         virtualPadEnabled: Bool,
         onToggleVirtualPad: @escaping () -> Bool,
         onScreenshot: @escaping () -> Void,
-        onDismiss: @escaping () -> Void
+        onDismiss: @escaping () -> Void,
+        onExitGame: @escaping () -> Void
     ) {
         self.record = record
         self.engine = engine
@@ -31,6 +33,7 @@ struct RuntimeGameMenuView: View {
         self.onToggleVirtualPad = onToggleVirtualPad
         self.onScreenshot = onScreenshot
         self.onDismiss = onDismiss
+        self.onExitGame = onExitGame
         _skipActive = State(initialValue: initialState.skipActive)
         _autoActive = State(initialValue: initialState.autoActive)
         _speedMult = State(initialValue: initialState.speedMult)
@@ -190,7 +193,7 @@ struct RuntimeGameMenuView: View {
                     case .ai6win: ai6_cmd_quit()
                     case .ai5win: ai5_cmd_quit()
                     }
-                    onDismiss()
+                    onExitGame()
                 }
             }
         }

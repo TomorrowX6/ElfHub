@@ -38,6 +38,7 @@
 #include "cursor.h"
 #include "game.h"
 #include "gfx_private.h"
+#include "input.h"
 #include "vm.h"
 
 extern atomic_bool g_app_backgrounded;
@@ -130,6 +131,31 @@ void gfx_unregister_event_watch(void)
 		SDL_DelEventWatch(gfx_event_watch, NULL);
 		g_gfx_event_watch_registered = false;
 	}
+}
+
+void gfx_unregister_ios_hooks(void)
+{
+#ifdef ELFHUB_IOS
+	if (g_ios_hooks_registered) {
+		elfhub_ios_set_background_hook(NULL);
+		elfhub_ios_set_audio_retry_hook(NULL);
+		g_ios_hooks_registered = false;
+	}
+#endif
+}
+
+void gfx_reset_logical_size(void)
+{
+	if (gfx_is_backgrounded() || !gfx.renderer || !gfx_view.w || !gfx_view.h)
+		return;
+	if (g_gfx_render_mutex)
+		SDL_LockMutex(g_gfx_render_mutex);
+	if (!gfx_is_backgrounded() && gfx.renderer && gfx_view.w && gfx_view.h) {
+		if (SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h) < 0)
+			WARNING("SDL_RenderSetLogicalSize: %s", SDL_GetError());
+	}
+	if (g_gfx_render_mutex)
+		SDL_UnlockMutex(g_gfx_render_mutex);
 }
 
 static void gfx_flush_deferred_textures_locked(void)
@@ -579,7 +605,7 @@ static bool gfx_save_screenshot_path(const char *path)
 	cg_free(cg);
 
 	if (ok) {
-		if (rename(tmp_path, path) != 0) {
+		if (!file_replace(tmp_path, path)) {
 			remove(tmp_path);
 			ok = false;
 		}
@@ -763,14 +789,10 @@ void gfx_recreate_texture(void)
 void gfx_fini(void)
 {
 	gfx_unregister_event_watch();
+	gfx_unregister_ios_hooks();
 	g_gfx_thread_id = 0;
 	atomic_store(&g_shot_pending, false);
 #ifdef ELFHUB_IOS
-	if (g_ios_hooks_registered) {
-		elfhub_ios_set_background_hook(NULL);
-		elfhub_ios_set_audio_retry_hook(NULL);
-		g_ios_hooks_registered = false;
-	}
 	if (gfx.window)
 		elfhub_ios_end_window(gfx.window);
 	atomic_store(&g_gfx_app_paused, false);
@@ -837,8 +859,10 @@ void gfx_fini(void)
 			SDL_DestroyWindow(gfx.window);
 			gfx.window = NULL;
 		}
-		SDL_Quit();
 	}
+	input_reset();
+	if (SDL_WasInit(0) != 0)
+		SDL_Quit();
 }
 
 void gfx_init(const char *name)
@@ -871,8 +895,10 @@ void gfx_init(const char *name)
 	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
 		WARNING("SDL_InitSubSystem(SDL_INIT_AUDIO): %s (continuing silent)", SDL_GetError());
 #endif
+#if !defined(ELFHUB_IOS) && !defined(ELFHUB_SWITCH)
 	if (config.controller.enabled)
 		SDL_CALL(SDL_InitSubSystem, SDL_INIT_GAMECONTROLLER);
+#endif
 	if (!g_gfx_render_mutex)
 		g_gfx_render_mutex = SDL_CreateMutex();
 	if (!g_gfx_event_watch_registered) {
@@ -902,16 +928,16 @@ void gfx_init(const char *name)
 			SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, gfx_view.w, gfx_view.h,
 			win_flags);
 	gfx.window_id = SDL_GetWindowID(gfx.window);
-	SDL_CTOR(SDL_CreateRenderer, gfx.renderer, gfx.window, -1, 0);
-	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
-	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
-	gfx_init_window();
 #ifdef ELFHUB_IOS
 	elfhub_ios_set_background_hook(ai5_ios_background_hook);
 	elfhub_ios_set_audio_retry_hook(ai5_audio_retry_device);
 	g_ios_hooks_registered = true;
 	elfhub_ios_begin_window(gfx.window);
 #endif
+	SDL_CTOR(SDL_CreateRenderer, gfx.renderer, gfx.window, -1, 0);
+	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
+	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
+	gfx_init_window();
 #ifdef ELFHUB_SWITCH
 	elfhub_switch_runtime_init("ai5win", name ? name : "AI5WIN",
 			gfx.window, gfx.renderer, (int)gfx_view.w, (int)gfx_view.h);
@@ -927,7 +953,13 @@ void gfx_update(void)
 	struct gfx_surface *screen = &gfx.surface[gfx.screen];
 	bool screen_dirty = screen->dirty;
 	bool cur_dirty = cursor_is_dirty();
-	if (gfx_is_backgrounded() || gfx.hidden || (!screen_dirty && !cur_dirty) || !gfx.renderer || !gfx.display)
+	bool sw_overlay_dirty = false;
+#ifdef ELFHUB_SWITCH
+	if (!screen_dirty && !cur_dirty)
+		sw_overlay_dirty = elfhub_switch_runtime_overlay_dirty();
+#endif
+	if (gfx_is_backgrounded() || gfx.hidden || (!screen_dirty && !cur_dirty && !sw_overlay_dirty)
+			|| !gfx.renderer || !gfx.display)
 		return;
 
 	if (g_gfx_render_mutex)
@@ -1036,7 +1068,8 @@ void gfx_update(void)
 	if (ok) {
 		if (screen_dirty)
 			gfx_clean(gfx.screen);
-		cursor_clear_dirty();
+		if (cur_dirty)
+			cursor_clear_dirty();
 	}
 }
 
@@ -2417,6 +2450,12 @@ void gfx_draw_cg(unsigned i, struct cg *cg)
 	gfx_draw_cg_at(i, cg, (int)cg->metrics.x, (int)cg->metrics.y);
 }
 
+static inline uint32_t gfx_div255_u(uint32_t x)
+{
+	uint32_t t = x + 128u;
+	return (t + (t >> 8)) >> 8;
+}
+
 // Blend src_i onto dst_i through an alpha plane laid out like src_i.
 static void gfx_copy_alpha_blend(int src_x, int src_y, int w, int h, unsigned src_i,
 		const uint8_t *src_alpha, int dst_x, int dst_y, unsigned dst_i)
@@ -2445,11 +2484,11 @@ static void gfx_copy_alpha_blend(int src_x, int src_y, int w, int h, unsigned sr
 				if (da) da[col] = 255;
 			} else {
 				uint32_t inv = 255u - a;
-				dp[0] = (uint8_t)((sp[0] * (uint32_t)a + dp[0] * inv + 127u) / 255u);
-				dp[1] = (uint8_t)((sp[1] * (uint32_t)a + dp[1] * inv + 127u) / 255u);
-				dp[2] = (uint8_t)((sp[2] * (uint32_t)a + dp[2] * inv + 127u) / 255u);
+				dp[0] = (uint8_t)gfx_div255_u(sp[0] * (uint32_t)a + dp[0] * inv);
+				dp[1] = (uint8_t)gfx_div255_u(sp[1] * (uint32_t)a + dp[1] * inv);
+				dp[2] = (uint8_t)gfx_div255_u(sp[2] * (uint32_t)a + dp[2] * inv);
 				if (da) {
-					uint32_t oa = a + (da[col] * inv + 127u) / 255u;
+					uint32_t oa = a + gfx_div255_u(da[col] * inv);
 					da[col] = oa > 255u ? 255u : (uint8_t)oa;
 				}
 			}
@@ -2583,7 +2622,7 @@ void gfx_direct_crossfade(unsigned from_i, unsigned to_i, unsigned dst_i, uint8_
 		uint8_t *dp = (uint8_t*)ds->pixels + (size_t)row * ds->pitch;
 		size_t nbytes = (size_t)w * 3;
 		for (size_t k = 0; k < nbytes; k++) {
-			dp[k] = (uint8_t)((tp[k] * a + fp[k] * inv + 127u) / 255u);
+			dp[k] = (uint8_t)gfx_div255_u(tp[k] * a + fp[k] * inv);
 		}
 	}
 	if (SDL_MUSTLOCK(ds)) SDL_UnlockSurface(ds);

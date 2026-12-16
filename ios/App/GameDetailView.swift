@@ -6,23 +6,36 @@ struct GameDetailView: View {
     @ObservedObject var library: GameLibrary
     @ObservedObject var onlineCatalog: OnlineCatalogStore
 
+    private enum ActiveSheet: Identifiable {
+        case touchGuide
+        case password(URL)
+
+        var id: String {
+            switch self {
+            case .touchGuide: return "touchGuide"
+            case .password(let url): return "password:\(url.path)"
+            }
+        }
+    }
+
+    @Environment(\.dismiss) private var dismiss
+
     @State private var engineOverride: String = "auto"
     @State private var encodingOverride: String = "default"
     @State private var ai6Speed: Int = 1
-    @State private var selectedFontPath: String = ""
+    @State private var selectedFontName: String = ""
     @State private var availableFonts: [URL] = []
 
-    @State private var showTouchGuide = false
+    @State private var activeSheet: ActiveSheet?
     @State private var showUninstallConfirm = false
     @State private var showImportPicker = false
     @State private var importTypes: [UTType] = [.folder]
     @State private var showImportMenu = false
     @State private var isImporting = false
     @State private var importProgress: ImportProgress?
+    @State private var importCancellation: LocalImportCancellation?
     @State private var importError: String?
-    @State private var pendingPasswordURL: URL?
     @State private var archivePassword = ""
-    @State private var showPasswordSheet = false
 
     private var record: InstalledGameRecord? {
         library.record(for: gameID)
@@ -53,23 +66,10 @@ struct GameDetailView: View {
             VStack(alignment: .leading, spacing: 18) {
                 // Header card
                 HStack(alignment: .top, spacing: 16) {
-                    Group {
-                        if let cover = ElfCatalog.coverImage(for: entry) {
-                            Image(uiImage: cover)
-                                .resizable()
-                                .aspectRatio(contentMode: .fill)
-                        } else {
-                            ZStack {
-                                accent.opacity(0.2)
-                                Image(systemName: "gamecontroller.fill")
-                                    .font(.largeTitle)
-                                    .foregroundColor(accent)
-                            }
-                        }
-                    }
-                    .frame(width: 112, height: 156)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
+                    CoverImageView(gameID: entry.id, accent: accent)
+                        .frame(width: 112, height: 156)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text(entry.localizedTitle())
@@ -149,6 +149,11 @@ struct GameDetailView: View {
                         HStack {
                             ProgressView()
                             Text(prog.phase).font(.headline)
+                            Spacer()
+                            Button(hubText("common.cancel"), role: .destructive) {
+                                importCancellation?.cancel()
+                            }
+                            .font(.caption.bold())
                         }
                         if prog.bytesTotal > 0 {
                             ProgressView(value: min(1.0, Double(prog.bytesDone) / Double(prog.bytesTotal)))
@@ -231,15 +236,15 @@ struct GameDetailView: View {
                     HStack {
                         Text(hubText("detail.font"))
                         Spacer()
-                        Picker(hubText("detail.font"), selection: $selectedFontPath) {
+                        Picker(hubText("detail.font"), selection: $selectedFontName) {
                             Text(hubText("detail.use_default")).tag("")
-                            ForEach(availableFonts, id: \.path) { url in
-                                Text(url.lastPathComponent).tag(url.path)
+                            ForEach(availableFonts, id: \.lastPathComponent) { url in
+                                Text(url.lastPathComponent).tag(url.lastPathComponent)
                             }
                         }
                         .pickerStyle(.menu)
-                        .onChange(of: selectedFontPath) { path in
-                            GameSettingsStore.setFontPath(path.isEmpty ? nil : path, for: entry.id)
+                        .onChange(of: selectedFontName) { name in
+                            GameSettingsStore.setFontPath(name.isEmpty ? nil : name, for: entry.id)
                         }
                     }
                 }
@@ -275,7 +280,7 @@ struct GameDetailView: View {
                     Divider().padding(.leading, 44)
 
                     Button {
-                        showTouchGuide = true
+                        activeSheet = .touchGuide
                     } label: {
                         managementRow(icon: "hand.tap", title: hubText("guide.title"))
                     }
@@ -316,43 +321,51 @@ struct GameDetailView: View {
                 startLocalImport(url, password: nil)
             }
         }
-        .sheet(isPresented: $showTouchGuide) {
-            TouchGuideView()
-        }
-        .sheet(isPresented: $showPasswordSheet) {
-            NavigationView {
-                Form {
-                    Section(hubText("import.password_prompt")) {
-                        SecureField(hubText("import.password_placeholder"), text: $archivePassword)
-                    }
-                }
-                .navigationTitle(hubText("import.password_title"))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button(hubText("common.cancel")) {
-                            pendingPasswordURL = nil
-                            archivePassword = ""
-                            showPasswordSheet = false
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .touchGuide:
+                TouchGuideView()
+            case .password(let url):
+                NavigationView {
+                    Form {
+                        Section(hubText("import.password_prompt")) {
+                            SecureField(hubText("import.password_placeholder"), text: $archivePassword)
                         }
                     }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(hubText("common.ok")) {
-                            let url = pendingPasswordURL
-                            let pw = archivePassword
-                            archivePassword = ""
-                            showPasswordSheet = false
-                            if let url { startLocalImport(url, password: pw) }
+                    .navigationTitle(hubText("import.password_title"))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button(hubText("common.cancel")) {
+                                archivePassword = ""
+                                activeSheet = nil
+                            }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button(hubText("common.ok")) {
+                                let pw = archivePassword
+                                archivePassword = ""
+                                activeSheet = nil
+                                startLocalImport(url, password: pw)
+                            }
                         }
                     }
                 }
+                .navigationViewStyle(.stack)
             }
-            .navigationViewStyle(.stack)
         }
         .alert(hubText("detail.uninstall_title"), isPresented: $showUninstallConfirm) {
             Button(hubText("common.cancel"), role: .cancel) {}
             Button(hubText("detail.uninstall"), role: .destructive) {
-                try? library.uninstall(record)
+                let wasCustom = record.isCustom
+                do {
+                    try library.uninstall(record)
+                    if wasCustom {
+                        dismiss()
+                    }
+                } catch {
+                    importError = error.localizedDescription
+                }
             }
         } message: {
             Text(hubText("detail.uninstall_msg"))
@@ -398,35 +411,42 @@ struct GameDetailView: View {
         engineOverride = GameSettingsStore.engineOverride(for: gameID)?.rawValue ?? "auto"
         encodingOverride = GameSettingsStore.encodingOverride(for: gameID)?.rawValue ?? "default"
         ai6Speed = GameSettingsStore.ai6Speed(for: gameID)
-        selectedFontPath = GameSettingsStore.fontPath(for: gameID) ?? ""
+        selectedFontName = GameSettingsStore.fontName(for: gameID) ?? ""
         availableFonts = HubPaths.availableFonts()
     }
 
     private func startLocalImport(_ url: URL, password: String?) {
+        guard !isImporting else { return }
         isImporting = true
         importError = nil
+        let cancel = LocalImportCancellation()
+        importCancellation = cancel
+        importProgress = ImportProgress(phase: hubText("import.phase_preparing"), detail: url.lastPathComponent, bytesDone: 0, bytesTotal: 0)
         let targetID = gameID
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                _ = try LocalGameImporter.importLocalURL(url, preferredGameID: targetID, password: password) { prog in
+                _ = try LocalGameImporter.importLocalURL(url, preferredGameID: targetID, password: password, cancellation: cancel) { prog in
                     DispatchQueue.main.async { importProgress = prog }
                 }
                 DispatchQueue.main.async {
                     isImporting = false
                     importProgress = nil
-                    pendingPasswordURL = nil
+                    importCancellation = nil
                     library.reload()
                 }
             } catch LocalImportError.passwordRequired {
                 DispatchQueue.main.async {
                     isImporting = false
-                    pendingPasswordURL = url
-                    showPasswordSheet = true
+                    importProgress = nil
+                    importCancellation = nil
+                    archivePassword = ""
+                    activeSheet = .password(url)
                 }
             } catch {
                 DispatchQueue.main.async {
                     isImporting = false
                     importProgress = nil
+                    importCancellation = nil
                     importError = error.localizedDescription
                 }
             }

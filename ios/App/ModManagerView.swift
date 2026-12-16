@@ -156,7 +156,12 @@ struct ModManagerView: View {
 
     private func reload() {
         guard let root = record.gameRoot else { return }
-        snapshot = ModManager.inspect(gameRoot: root)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let inspected = ModManager.inspect(gameRoot: root)
+            DispatchQueue.main.async {
+                snapshot = inspected
+            }
+        }
     }
 
     private func applyLocalPatch(_ url: URL, password: String?) {
@@ -198,10 +203,15 @@ struct ModManagerView: View {
         statusMessage = nil
         progressText = hubText("mod.online_fetching")
         let gameID = record.id
+        let manifestURL = onlineCatalog.item(for: gameID)?.manifestUrl
 
         Task {
             do {
-                let count = try await OnlineCatalogStore.downloadAndApplyOnlineCnPatch(gameID: gameID, gameRoot: root) { status in
+                let count = try await OnlineCatalogStore.downloadAndApplyOnlineCnPatch(
+                    gameID: gameID,
+                    manifestURL: manifestURL,
+                    gameRoot: root
+                ) { status in
                     Task { @MainActor in progressText = status }
                 }
                 await MainActor.run {

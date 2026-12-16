@@ -10,7 +10,11 @@ if(NOT NINTENDO_SWITCH AND NOT DEFINED ELFHUB_LINUX)
 endif()
 
 if(NOT DEFINED ELFHUB_APP_VERSION OR ELFHUB_APP_VERSION STREQUAL "")
-  set(ELFHUB_APP_VERSION "1.1.25")
+  if(DEFINED ELFHUB_VERSION AND NOT ELFHUB_VERSION STREQUAL "")
+    set(ELFHUB_APP_VERSION "${ELFHUB_VERSION}")
+  else()
+    set(ELFHUB_APP_VERSION "1.1.25")
+  endif()
 endif()
 
 find_package(Freetype REQUIRED)
@@ -37,16 +41,23 @@ set(android_dir "${repo_root}/project/app/src/main")
 set(kotlin_dir "${android_dir}/java/io/github/elfhub")
 set(fonts_dir "${repo_root}/ai5_engine/ai5-sdl2/fonts")
 
-set(online_catalog "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.inc")
-add_custom_command(
-  OUTPUT "${online_catalog}"
-  COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/generate_online_catalog.py"
-    "${repo_root}" "${online_catalog}"
-  DEPENDS
-    "${CMAKE_CURRENT_LIST_DIR}/generate_online_catalog.py"
-    "${kotlin_dir}/GameCatalog.kt"
-    "${kotlin_dir}/OnlineInstaller.kt"
-  VERBATIM)
+if(TARGET elfhub_online_catalog AND DEFINED ELFHUB_ONLINE_CATALOG_DIR)
+  set(_hub_catalog_dir "${ELFHUB_ONLINE_CATALOG_DIR}")
+  set(_hub_catalog_src "")
+else()
+  set(online_catalog "${CMAKE_CURRENT_BINARY_DIR}/online_catalog.inc")
+  add_custom_command(
+    OUTPUT "${online_catalog}"
+    COMMAND Python3::Interpreter "${CMAKE_CURRENT_LIST_DIR}/generate_online_catalog.py"
+      "${repo_root}" "${online_catalog}"
+    DEPENDS
+      "${CMAKE_CURRENT_LIST_DIR}/generate_online_catalog.py"
+      "${kotlin_dir}/GameCatalog.kt"
+      "${kotlin_dir}/OnlineInstaller.kt"
+    VERBATIM)
+  set(_hub_catalog_dir "${CMAKE_CURRENT_BINARY_DIR}")
+  set(_hub_catalog_src "${online_catalog}")
+endif()
 
 add_executable(ElfHub
   ../switch_crash.c
@@ -83,7 +94,11 @@ add_executable(ElfHub
   support_ui.c
   update_check.c
   update_screen.c
-  "${online_catalog}")
+  ${_hub_catalog_src})
+
+if(TARGET elfhub_online_catalog)
+  add_dependencies(ElfHub elfhub_online_catalog)
+endif()
 
 if(ELFHUB_LINUX)
   target_sources(ElfHub PRIVATE platform_linux.c)
@@ -94,9 +109,9 @@ endif()
 target_include_directories(ElfHub PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}"
   "${CMAKE_CURRENT_LIST_DIR}/.."
-  "${CMAKE_CURRENT_BINARY_DIR}")
+  "${_hub_catalog_dir}")
 
-target_compile_options(ElfHub PRIVATE -O2 -ffunction-sections -fdata-sections)
+target_compile_options(ElfHub PRIVATE $<$<NOT:$<CONFIG:Debug>>:-O3> -ffunction-sections -fdata-sections)
 target_link_options(ElfHub PRIVATE -Wl,--gc-sections)
 set_target_properties(ElfHub PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON C_EXTENSIONS ON)
 
@@ -136,6 +151,7 @@ target_compile_definitions(ElfHub PRIVATE
   _DEFAULT_SOURCE
   ELFHUB_HAS_CATALOG=1
   ELFHUB_APP_VERSION="${ELFHUB_APP_VERSION}"
+  ELFHUB_VERSION="${ELFHUB_APP_VERSION}"
   ELFHUB_GIT_COMMIT="${git_commit}"
   ELFHUB_GIT_TIMESTAMP="${git_ts}")
 
@@ -268,9 +284,9 @@ else()
 
   file(SIZE "${kosugi_ttf}" kosugi_size)
   file(ARCHIVE_CREATE OUTPUT "${romfs}/fonts/Kosugi-Regular.ttf.gz"
-    PATHS "${kosugi_ttf}" FORMAT raw COMPRESSION GZip)
+    PATHS "${kosugi_ttf}" FORMAT raw COMPRESSION GZip COMPRESSION_LEVEL 9)
   file(ARCHIVE_CREATE OUTPUT "${romfs}/fonts/DotGothic16-Regular.ttf.gz"
-    PATHS "${dotgothic_ttf}" FORMAT raw COMPRESSION GZip)
+    PATHS "${dotgothic_ttf}" FORMAT raw COMPRESSION GZip COMPRESSION_LEVEL 9)
   target_compile_definitions(ElfHub PRIVATE ELFHUB_PICKER_COMPRESSED_FONT_SIZE=${kosugi_size})
 
   configure_file("${app_icon_png}" "${romfs}/elfhub.png" COPYONLY)

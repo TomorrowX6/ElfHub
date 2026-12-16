@@ -263,10 +263,8 @@ int ai6_font_measure_cp(Ai6Font *font, uint32_t cp) {
     return g ? g->advance : font->cur_size;
 }
 
-int ai6_font_draw_cp(Ai6Font *font, Ai6Image *dst, int x, int y, uint32_t cp,
-                     uint8_t r, uint8_t g, uint8_t b, int shadow) {
-    if (!font || !dst) return 0;
-    const CachedGlyph *gl = get_glyph(font, cp);
+static int draw_cached_glyph(const Ai6Font *font, Ai6Image *dst, const CachedGlyph *gl,
+                             int x, int y, uint8_t r, uint8_t g, uint8_t b, int shadow) {
     if (!gl) return 0;
     int baseline = y + (font->cur_size * 84) / 100;
     int gx = x + gl->left;
@@ -277,6 +275,12 @@ int ai6_font_draw_cp(Ai6Font *font, Ai6Image *dst, int x, int y, uint32_t cp,
     }
     blend_glyph(dst, gl, gx, gy, r, g, b, 255);
     return gl->advance;
+}
+
+int ai6_font_draw_cp(Ai6Font *font, Ai6Image *dst, int x, int y, uint32_t cp,
+                     uint8_t r, uint8_t g, uint8_t b, int shadow) {
+    if (!font || !dst) return 0;
+    return draw_cached_glyph(font, dst, get_glyph(font, cp), x, y, r, g, b, shadow);
 }
 
 void ai6_font_draw_text(Ai6Font *font, Ai6Image *dst, int x, int y, int max_w, int line_h,
@@ -291,12 +295,13 @@ void ai6_font_draw_text(Ai6Font *font, Ai6Image *dst, int x, int y, int max_w, i
         if (cp == 0) break;
         if (cp == '\n') { cx = x; cy += line_h; continue; }
         if (cp == '\r') continue;
-        int adv = ai6_font_measure_cp(font, cp);
+        const CachedGlyph *gl = get_glyph(font, cp);
+        int adv = gl ? gl->advance : font->cur_size;
         if (max_w > 0 && cx > x && cx + adv > x + max_w) {
             cx = x;
             cy += line_h;
         }
-        ai6_font_draw_cp(font, dst, cx, cy, cp, r, g, b, shadow);
+        if (gl) draw_cached_glyph(font, dst, gl, cx, cy, r, g, b, shadow);
         cx += adv;
     }
 }

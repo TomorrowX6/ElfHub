@@ -142,8 +142,14 @@ set(ALL_SOURCES
 )
 
 if(ANDROID)
-    set(AI5_STAGE_DIR "/root/Rance10_CN/EushullyHub/build/android-arm64-v8a/native/stage"
+    set(AI5_STAGE_DIR ""
         CACHE PATH "Prebuilt Android arm64-v8a dependency stage directory")
+    if(NOT AI5_STAGE_DIR AND STAGE_DIR)
+        set(AI5_STAGE_DIR "${STAGE_DIR}")
+    endif()
+    if(NOT AI5_STAGE_DIR)
+        message(FATAL_ERROR "AI5_STAGE_DIR (or STAGE_DIR) must point to Android stage dir with include/ and lib/")
+    endif()
 
     add_library(ai5_engine SHARED ${ALL_SOURCES})
 
@@ -167,7 +173,9 @@ if(ANDROID)
     )
 
     target_compile_options(ai5_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -fPIC
         -Wno-unused-parameter
         -Wno-sign-compare
@@ -222,7 +230,9 @@ elseif(ELFHUB_IOS)
     )
 
     target_compile_options(ai5_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -fno-common
         -Wno-unused-parameter
         -Wno-sign-compare
@@ -272,7 +282,7 @@ elseif(ELFHUB_SWITCH)
     )
 
     target_compile_options(ai5_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
         -ffunction-sections
         -fdata-sections
         -Wno-unused-parameter
@@ -349,7 +359,9 @@ else()
     )
 
     target_compile_options(ai5_engine_host PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -Wno-unused-parameter
         -Wno-sign-compare
         -Wno-format

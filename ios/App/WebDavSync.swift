@@ -139,28 +139,58 @@ enum WebDavSync {
         }
     }
 
-    static func syncGame(gameID: String, config: WebDavConfig = loadConfig(), password: String = loadPassword()) async throws -> WebDavSyncSummary {
+    static func syncGame(
+        gameID: String,
+        config: WebDavConfig = loadConfig(),
+        password: String = loadPassword(),
+        requestTimeout: TimeInterval = 25
+    ) async throws -> WebDavSyncSummary {
         guard config.isActive else { throw WebDavError.notConfigured }
         let slug = HubPaths.sanitizeSlug(gameID)
         let remoteBase = config.normalizedRemotePath()
         let remoteGamePath = "\(remoteBase)/\(slug)"
-        try await ensureRemoteCollection(config: config, password: password, path: remoteGamePath)
+        try await ensureRemoteCollection(config: config, password: password, path: remoteGamePath, timeout: requestTimeout)
 
+        let fm = FileManager.default
         let localDir = SaveManager.saveDir(for: slug)
         let stateFile = localDir.appendingPathComponent(".webdav_sync_state.json")
         var state: [String: SyncRecord] = (try? Data(contentsOf: stateFile)).flatMap {
             try? JSONDecoder().decode([String: SyncRecord].self, from: $0)
         } ?? [:]
 
-        let localFiles = Dictionary(uniqueKeysWithValues: SaveManager.listSaveFiles(for: slug).map { ($0.relativePath, $0) })
-        let remoteEntries = try await listRemoteFiles(config: config, password: password, remoteDirPath: remoteGamePath)
-        let remoteMap = Dictionary(uniqueKeysWithValues: remoteEntries.filter { !$0.isCollection }.map { ($0.name, $0) })
+        let localFiles = Dictionary(
+            SaveManager.listSaveFiles(for: slug).map { ($0.relativePath, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        let remoteEntries = try await listRemoteFilesRecursive(
+            config: config,
+            password: password,
+            remoteDirPath: remoteGamePath,
+            relPrefix: "",
+            depth: 0,
+            timeout: requestTimeout
+        )
+        let remoteMap = Dictionary(
+            remoteEntries.filter { !$0.isCollection }.map { ($0.name, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
 
         let allKeys = Set(localFiles.keys).union(remoteMap.keys).sorted()
         var summary = WebDavSyncSummary()
+        var createdSessionBackup = false
+        var ensuredCollections: Set<String> = [remoteGamePath]
+
+        func ensureParentCollection(for relKey: String) async throws {
+            let parentRel = (relKey as NSString).deletingLastPathComponent
+            guard !parentRel.isEmpty && parentRel != "." else { return }
+            let fullRemoteDir = "\(remoteGamePath)/\(parentRel)"
+            if ensuredCollections.contains(fullRemoteDir) { return }
+            try await ensureRemoteCollection(config: config, password: password, path: fullRemoteDir, timeout: requestTimeout)
+            ensuredCollections.insert(fullRemoteDir)
+        }
 
         for key in allKeys {
-            guard !key.contains("/"), !key.hasPrefix(".") else { continue }
+            guard isSafeRelativeSaveKey(key) else { continue }
             let localItem = localFiles[key]
             let remoteItem = remoteMap[key]
             let prev = state[key]
@@ -169,24 +199,39 @@ enum WebDavSync {
             let localChanged = localHash != prev?.localSha256
             let remoteChanged: Bool = {
                 guard let remoteItem else { return false }
-                if let prevEtag = prev?.remoteEtag, let curEtag = remoteItem.etag {
+                guard let prev else { return true }
+                if let prevEtag = prev.remoteEtag, let curEtag = remoteItem.etag {
                     return prevEtag != curEtag
                 }
-                if let prevMod = prev?.remoteModified, let curMod = remoteItem.lastModified {
+                if let prevMod = prev.remoteModified, let curMod = remoteItem.lastModified {
                     return prevMod != curMod
                 }
-                return prev == nil
+                // Missing comparable server metadata (e.g. both nil): fall back to SHA-256 comparison.
+                return true
             }()
 
             if let localItem, let localHash, remoteItem == nil {
                 // Upload new local file
-                let etag = try await uploadFile(localItem.url, config: config, password: password, remotePath: "\(remoteGamePath)/\(key)")
-                state[key] = SyncRecord(localSha256: localHash, remoteEtag: etag, remoteModified: nil)
+                try await ensureParentCollection(for: key)
+                let meta = try await uploadFile(
+                    localItem.url,
+                    config: config,
+                    password: password,
+                    remotePath: "\(remoteGamePath)/\(key)",
+                    timeout: requestTimeout
+                )
+                state[key] = SyncRecord(localSha256: localHash, remoteEtag: meta.etag, remoteModified: meta.lastModified)
                 summary.pushed += 1
             } else if localItem == nil, let remoteItem {
                 // Download new remote file
                 let dest = localDir.appendingPathComponent(key)
-                let data = try await downloadFile(config: config, password: password, remotePath: "\(remoteGamePath)/\(key)")
+                try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let data = try await downloadFile(
+                    config: config,
+                    password: password,
+                    remotePath: "\(remoteGamePath)/\(key)",
+                    timeout: requestTimeout
+                )
                 try data.write(to: dest, options: .atomic)
                 state[key] = SyncRecord(localSha256: sha256Hex(data: data), remoteEtag: remoteItem.etag, remoteModified: remoteItem.lastModified)
                 summary.pulled += 1
@@ -194,13 +239,30 @@ enum WebDavSync {
                 if !localChanged && !remoteChanged {
                     summary.skipped += 1
                 } else if localChanged && !remoteChanged {
-                    let etag = try await uploadFile(localItem.url, config: config, password: password, remotePath: "\(remoteGamePath)/\(key)")
-                    state[key] = SyncRecord(localSha256: localHash, remoteEtag: etag ?? remoteItem.etag, remoteModified: remoteItem.lastModified)
+                    try await ensureParentCollection(for: key)
+                    let meta = try await uploadFile(
+                        localItem.url,
+                        config: config,
+                        password: password,
+                        remotePath: "\(remoteGamePath)/\(key)",
+                        timeout: requestTimeout
+                    )
+                    state[key] = SyncRecord(
+                        localSha256: localHash,
+                        remoteEtag: meta.etag ?? remoteItem.etag,
+                        remoteModified: meta.lastModified ?? remoteItem.lastModified
+                    )
                     summary.pushed += 1
                 } else if !localChanged && remoteChanged {
-                    let data = try await downloadFile(config: config, password: password, remotePath: "\(remoteGamePath)/\(key)")
+                    let data = try await downloadFile(
+                        config: config,
+                        password: password,
+                        remotePath: "\(remoteGamePath)/\(key)",
+                        timeout: requestTimeout
+                    )
                     let remoteHash = sha256Hex(data: data)
                     if remoteHash != localHash {
+                        try fm.createDirectory(at: localItem.url.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try data.write(to: localItem.url, options: .atomic)
                         summary.pulled += 1
                     } else {
@@ -208,13 +270,22 @@ enum WebDavSync {
                     }
                     state[key] = SyncRecord(localSha256: remoteHash, remoteEtag: remoteItem.etag, remoteModified: remoteItem.lastModified)
                 } else {
-                    // Conflict: compare content first; if truly different, preserve local backup before pulling remote
-                    let data = try await downloadFile(config: config, password: password, remotePath: "\(remoteGamePath)/\(key)")
+                    // Conflict: compare content first; if truly different, create at most ONE safety backup before pulling remote
+                    let data = try await downloadFile(
+                        config: config,
+                        password: password,
+                        remotePath: "\(remoteGamePath)/\(key)",
+                        timeout: requestTimeout
+                    )
                     let remoteHash = sha256Hex(data: data)
                     if remoteHash == localHash {
                         summary.skipped += 1
                     } else {
-                        _ = try? SaveManager.createBackup(for: slug)
+                        if !createdSessionBackup {
+                            _ = try? SaveManager.createBackup(for: slug)
+                            createdSessionBackup = true
+                        }
+                        try fm.createDirectory(at: localItem.url.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try data.write(to: localItem.url, options: .atomic)
                         summary.conflicts += 1
                         summary.pulled += 1
@@ -235,17 +306,30 @@ enum WebDavSync {
 
     // MARK: - HTTP / WebDAV Primitives
 
+    private static func isSafeRelativeSaveKey(_ key: String) -> Bool {
+        guard !key.isEmpty, !key.hasPrefix("/"), !key.hasPrefix("."), !key.contains("\\"), !key.contains("\0") else {
+            return false
+        }
+        let segments = key.split(separator: "/", omittingEmptySubsequences: false)
+        return !segments.contains { seg in
+            seg.isEmpty || seg == "." || seg == ".." || seg.hasPrefix(".")
+        }
+    }
+
     private static func makeURL(config: WebDavConfig, subpath: String) -> URL? {
         let base = config.normalizedServerURL()
-        let encodedPath = subpath
-            .split(separator: "/", omittingEmptySubsequences: false)
-            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
-            .joined(separator: "/")
+        let encodedPath = OnlineCatalogStore.encodePathSegments(subpath)
         return URL(string: base + encodedPath)
     }
 
-    private static func authorizedRequest(url: URL, method: String, config: WebDavConfig, password: String) -> URLRequest {
-        var req = URLRequest(url: url, timeoutInterval: 25)
+    private static func authorizedRequest(
+        url: URL,
+        method: String,
+        config: WebDavConfig,
+        password: String,
+        timeout: TimeInterval = 25
+    ) -> URLRequest {
+        var req = URLRequest(url: url, timeoutInterval: timeout)
         req.httpMethod = method
         req.setValue("ElfHub/1.1 (iOS)", forHTTPHeaderField: "User-Agent")
         if !config.username.isEmpty {
@@ -255,13 +339,18 @@ enum WebDavSync {
         return req
     }
 
-    private static func ensureRemoteCollection(config: WebDavConfig, password: String, path: String) async throws {
+    private static func ensureRemoteCollection(
+        config: WebDavConfig,
+        password: String,
+        path: String,
+        timeout: TimeInterval = 25
+    ) async throws {
         let segments = path.split(separator: "/").map(String.init)
         var current = ""
         for seg in segments {
             current += "/" + seg
             guard let url = makeURL(config: config, subpath: current) else { throw WebDavError.invalidURL }
-            let req = authorizedRequest(url: url, method: "MKCOL", config: config, password: password)
+            let req = authorizedRequest(url: url, method: "MKCOL", config: config, password: password, timeout: timeout)
             let (_, resp) = try await URLSession.shared.data(for: req)
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             // 201 Created, 405 Method Not Allowed (already exists), 301/200 OK
@@ -271,9 +360,53 @@ enum WebDavSync {
         }
     }
 
-    private static func listRemoteFiles(config: WebDavConfig, password: String, remoteDirPath: String) async throws -> [RemoteEntry] {
+    private static func listRemoteFilesRecursive(
+        config: WebDavConfig,
+        password: String,
+        remoteDirPath: String,
+        relPrefix: String,
+        depth: Int,
+        timeout: TimeInterval
+    ) async throws -> [RemoteEntry] {
+        let direct = try await listRemoteFiles(
+            config: config,
+            password: password,
+            remoteDirPath: remoteDirPath,
+            timeout: timeout
+        )
+        var out: [RemoteEntry] = []
+        for entry in direct {
+            let childName = entry.name
+            if childName.isEmpty || childName.hasPrefix(".") || childName == ".." { continue }
+            let relPath = relPrefix.isEmpty ? childName : "\(relPrefix)/\(childName)"
+            if entry.isCollection {
+                guard depth < 4 else { continue }
+                let nested = try await listRemoteFilesRecursive(
+                    config: config,
+                    password: password,
+                    remoteDirPath: "\(remoteDirPath)/\(childName)",
+                    relPrefix: relPath,
+                    depth: depth + 1,
+                    timeout: timeout
+                )
+                out.append(contentsOf: nested)
+            } else {
+                var item = entry
+                item.name = relPath
+                out.append(item)
+            }
+        }
+        return out
+    }
+
+    private static func listRemoteFiles(
+        config: WebDavConfig,
+        password: String,
+        remoteDirPath: String,
+        timeout: TimeInterval = 25
+    ) async throws -> [RemoteEntry] {
         guard let url = makeURL(config: config, subpath: remoteDirPath + "/") else { throw WebDavError.invalidURL }
-        var req = authorizedRequest(url: url, method: "PROPFIND", config: config, password: password)
+        var req = authorizedRequest(url: url, method: "PROPFIND", config: config, password: password, timeout: timeout)
         req.setValue("1", forHTTPHeaderField: "Depth")
         req.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("""
@@ -291,9 +424,56 @@ enum WebDavSync {
         return parser.parse(data: data)
     }
 
-    private static func uploadFile(_ fileURL: URL, config: WebDavConfig, password: String, remotePath: String) async throws -> String? {
+    private static func fetchRemoteMetadata(
+        config: WebDavConfig,
+        password: String,
+        remotePath: String,
+        timeout: TimeInterval
+    ) async -> (etag: String?, lastModified: String?) {
+        guard let url = makeURL(config: config, subpath: remotePath) else { return (nil, nil) }
+        // Try HEAD first (lightweight)
+        let headReq = authorizedRequest(url: url, method: "HEAD", config: config, password: password, timeout: timeout)
+        if let (_, resp) = try? await URLSession.shared.data(for: headReq),
+           let http = resp as? HTTPURLResponse,
+           (200...299).contains(http.statusCode) {
+            let etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let mod = http.value(forHTTPHeaderField: "Last-Modified")?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanEtag = (etag?.isEmpty == false) ? etag : nil
+            let cleanMod = (mod?.isEmpty == false) ? mod : nil
+            if cleanEtag != nil || cleanMod != nil {
+                return (cleanEtag, cleanMod)
+            }
+        }
+        // Fallback to Depth: 0 PROPFIND for servers that omit ETag on HEAD
+        var propReq = authorizedRequest(url: url, method: "PROPFIND", config: config, password: password, timeout: timeout)
+        propReq.setValue("0", forHTTPHeaderField: "Depth")
+        propReq.setValue("application/xml; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        propReq.httpBody = Data("""
+        <?xml version="1.0" encoding="utf-8"?>
+        <D:propfind xmlns:D="DAV:">
+          <D:prop><D:getetag/><D:getlastmodified/></D:prop>
+        </D:propfind>
+        """.utf8)
+        if let (data, resp) = try? await URLSession.shared.data(for: propReq),
+           let http = resp as? HTTPURLResponse,
+           ((200...299).contains(http.statusCode) || http.statusCode == 207) {
+            let parser = PropfindXMLParser(basePath: "", includeSelf: true)
+            if let first = parser.parse(data: data).first {
+                return (first.etag, first.lastModified)
+            }
+        }
+        return (nil, nil)
+    }
+
+    private static func uploadFile(
+        _ fileURL: URL,
+        config: WebDavConfig,
+        password: String,
+        remotePath: String,
+        timeout: TimeInterval = 25
+    ) async throws -> (etag: String?, lastModified: String?) {
         guard let url = makeURL(config: config, subpath: remotePath) else { throw WebDavError.invalidURL }
-        var req = authorizedRequest(url: url, method: "PUT", config: config, password: password)
+        var req = authorizedRequest(url: url, method: "PUT", config: config, password: password, timeout: timeout)
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let body = try Data(contentsOf: fileURL)
         let (_, resp) = try await URLSession.shared.upload(for: req, from: body)
@@ -301,12 +481,26 @@ enum WebDavSync {
             let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
             throw WebDavError.httpStatus(code, HTTPURLResponse.localizedString(forStatusCode: code))
         }
-        return http.value(forHTTPHeaderField: "ETag")
+        var etag = http.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var mod = http.value(forHTTPHeaderField: "Last-Modified")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if etag?.isEmpty == true { etag = nil }
+        if mod?.isEmpty == true { mod = nil }
+        if etag == nil || mod == nil {
+            let fetched = await fetchRemoteMetadata(config: config, password: password, remotePath: remotePath, timeout: timeout)
+            if etag == nil { etag = fetched.etag }
+            if mod == nil { mod = fetched.lastModified }
+        }
+        return (etag, mod)
     }
 
-    private static func downloadFile(config: WebDavConfig, password: String, remotePath: String) async throws -> Data {
+    private static func downloadFile(
+        config: WebDavConfig,
+        password: String,
+        remotePath: String,
+        timeout: TimeInterval = 25
+    ) async throws -> Data {
         guard let url = makeURL(config: config, subpath: remotePath) else { throw WebDavError.invalidURL }
-        let req = authorizedRequest(url: url, method: "GET", config: config, password: password)
+        let req = authorizedRequest(url: url, method: "GET", config: config, password: password, timeout: timeout)
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(code) else {
@@ -326,16 +520,18 @@ enum WebDavSync {
 
     private final class PropfindXMLParser: NSObject, XMLParserDelegate {
         let basePath: String
+        let includeSelf: Bool
         private var entries: [RemoteEntry] = []
         private var currentElement = ""
         private var currentHref = ""
-        private var currentEtag: String?
-        private var currentMod: String?
+        private var currentEtag = ""
+        private var currentMod = ""
         private var currentIsCollection = false
         private var inResponse = false
 
-        init(basePath: String) {
+        init(basePath: String, includeSelf: Bool = false) {
             self.basePath = basePath
+            self.includeSelf = includeSelf
         }
 
         func parse(data: Data) -> [RemoteEntry] {
@@ -355,8 +551,8 @@ enum WebDavSync {
             if name == "response" {
                 inResponse = true
                 currentHref = ""
-                currentEtag = nil
-                currentMod = nil
+                currentEtag = ""
+                currentMod = ""
                 currentIsCollection = false
             } else if name == "collection" && inResponse {
                 currentIsCollection = true
@@ -365,12 +561,10 @@ enum WebDavSync {
 
         func parser(_ parser: XMLParser, foundCharacters string: String) {
             guard inResponse else { return }
-            let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return }
             switch currentElement {
-            case "href": currentHref += trimmed
-            case "getetag": currentEtag = (currentEtag ?? "") + trimmed
-            case "getlastmodified": currentMod = (currentMod ?? "") + trimmed
+            case "href": currentHref += string
+            case "getetag": currentEtag += string
+            case "getlastmodified": currentMod += string
             default: break
             }
         }
@@ -378,19 +572,45 @@ enum WebDavSync {
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
             if localName(elementName) == "response" {
                 inResponse = false
-                let decodedHref = currentHref.removingPercentEncoding ?? currentHref
+                let rawHref = currentHref.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedEtag = currentEtag.trimmingCharacters(in: .whitespacesAndNewlines)
+                let trimmedMod = currentMod.trimmingCharacters(in: .whitespacesAndNewlines)
+                let etagVal: String? = trimmedEtag.isEmpty ? nil : trimmedEtag
+                let modVal: String? = trimmedMod.isEmpty ? nil : trimmedMod
+
+                let decodedHref: String
+                if let comps = URLComponents(string: rawHref), !comps.path.isEmpty {
+                    decodedHref = comps.path
+                } else {
+                    decodedHref = rawHref.removingPercentEncoding ?? rawHref
+                }
                 var cleaned = decodedHref
-                while cleaned.hasSuffix("/") { cleaned.removeLast() }
-                let trimmedBase = basePath.hasSuffix("/") ? String(basePath.dropLast()) : basePath
-                if !cleaned.isEmpty && !cleaned.hasSuffix(trimmedBase) {
+                while cleaned.count > 1 && cleaned.hasSuffix("/") { cleaned.removeLast() }
+                var trimmedBase = basePath
+                while trimmedBase.count > 1 && trimmedBase.hasSuffix("/") { trimmedBase.removeLast() }
+                let isSelfEntry = !trimmedBase.isEmpty && (
+                    cleaned == trimmedBase ||
+                    cleaned.hasSuffix("/" + trimmedBase.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
+                )
+
+                if includeSelf {
+                    let fileName = (cleaned as NSString).lastPathComponent
+                    entries.append(RemoteEntry(
+                        href: decodedHref,
+                        name: fileName,
+                        isCollection: currentIsCollection,
+                        etag: etagVal,
+                        lastModified: modVal
+                    ))
+                } else if !cleaned.isEmpty && !isSelfEntry {
                     let fileName = (cleaned as NSString).lastPathComponent
                     if !fileName.isEmpty {
                         entries.append(RemoteEntry(
                             href: decodedHref,
                             name: fileName,
                             isCollection: currentIsCollection,
-                            etag: currentEtag,
-                            lastModified: currentMod
+                            etag: etagVal,
+                            lastModified: modVal
                         ))
                     }
                 }

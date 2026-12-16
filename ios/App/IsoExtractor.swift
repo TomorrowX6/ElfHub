@@ -68,7 +68,9 @@ enum IsoExtractor {
             var primary: Extent?
             var joliet: Extent?
             for sector in 16...64 {
-                let data = try read(file, offset: Int64(sector * layout.stride + layout.offset), count: 2048)
+                guard let data = try? read(file, offset: Int64(sector * layout.stride + layout.offset), count: 2048) else {
+                    break
+                }
                 guard data.subdata(in: 1..<6) == cd001 else { break }
                 if data[0] == 255 { break }
                 if data[0] == 1 {
@@ -130,6 +132,11 @@ enum IsoExtractor {
                name[name.index(after: semi)...].allSatisfy({ $0 >= "0" && $0 <= "9" }) {
                 name = String(name[..<semi])
             }
+            if !joliet {
+                while name.count > 1 && name.hasSuffix(".") {
+                    name.removeLast()
+                }
+            }
             if name.isEmpty || name == "." || name == ".." || name.contains("/") || name.contains("\\") || name.contains("\0") {
                 continue
             }
@@ -178,7 +185,7 @@ enum IsoExtractor {
                 let target = destination.appendingPathComponent(rel)
                 if entry.isDirectory {
                     try fm.createDirectory(at: target, withIntermediateDirectories: true)
-                    if let first = entry.extents.first {
+                    if let first = entry.extents.first, first.lba > 0 && first.size > 0 {
                         queue.append((rel, first))
                     }
                 } else {
@@ -195,7 +202,9 @@ enum IsoExtractor {
         }
 
         var doneBytes: Int64 = 0
-        let chunkSectors = 64 // 128 KB chunks
+        var lastProgressBytes: Int64 = 0
+        var lastProgressTime = CFAbsoluteTimeGetCurrent()
+        let chunkSectors = 64 // 128 KB logical chunks
         for item in filesToWrite {
             if isCancelled() { throw IsoExtractError.cancelled }
             try fm.createDirectory(at: item.dest.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -208,25 +217,48 @@ enum IsoExtractor {
                 var lba = extent.lba
                 while remaining > 0 {
                     if isCancelled() { throw IsoExtractError.cancelled }
-                    if desc.layout.stride == 2048 && desc.layout.offset == 0 {
-                        let count = Int(min(remaining, Int64(chunkSectors * 2048)))
-                        let data = try read(file, offset: lba * 2048, count: count)
-                        try outHandle.write(contentsOf: data)
-                        remaining -= Int64(count)
-                        doneBytes += Int64(count)
-                        lba += Int64((count + 2047) / 2048)
-                    } else {
-                        let count = Int(min(remaining, 2048))
-                        let data = try read(file, offset: lba * Int64(desc.layout.stride) + Int64(desc.layout.offset), count: count)
-                        try outHandle.write(contentsOf: data)
-                        remaining -= Int64(count)
-                        doneBytes += Int64(count)
-                        lba += 1
+                    try autoreleasepool {
+                        if desc.layout.stride == 2048 && desc.layout.offset == 0 {
+                            let count = Int(min(remaining, Int64(chunkSectors * 2048)))
+                            let data = try read(file, offset: lba * 2048, count: count)
+                            try outHandle.write(contentsOf: data)
+                            remaining -= Int64(count)
+                            doneBytes += Int64(count)
+                            lba += Int64((count + 2047) / 2048)
+                        } else {
+                            let sectorsToRead = Int(min(Int64(chunkSectors), (remaining + 2047) / 2048))
+                            let batchLogical = Int(min(remaining, Int64(sectorsToRead * 2048)))
+                            let lastTake = batchLogical - (sectorsToRead - 1) * 2048
+                            let rawBytes = (sectorsToRead - 1) * desc.layout.stride + desc.layout.offset + lastTake
+                            let rawBlock = try read(file, offset: lba * Int64(desc.layout.stride), count: rawBytes)
+                            var outChunk = Data(capacity: batchLogical)
+                            rawBlock.withUnsafeBytes { ptr in
+                                guard let base = ptr.baseAddress else { return }
+                                var leftInBatch = batchLogical
+                                for s in 0..<sectorsToRead {
+                                    let take = min(leftInBatch, 2048)
+                                    if take <= 0 { break }
+                                    let secOff = s * desc.layout.stride + desc.layout.offset
+                                    outChunk.append(base.advanced(by: secOff).assumingMemoryBound(to: UInt8.self), count: take)
+                                    leftInBatch -= take
+                                }
+                            }
+                            try outHandle.write(contentsOf: outChunk)
+                            remaining -= Int64(batchLogical)
+                            doneBytes += Int64(batchLogical)
+                            lba += Int64(sectorsToRead)
+                        }
                     }
-                    onProgress(doneBytes, totalBytes, item.rel)
+                    let now = CFAbsoluteTimeGetCurrent()
+                    if doneBytes - lastProgressBytes >= 512 * 1024 || now - lastProgressTime >= 0.15 {
+                        lastProgressBytes = doneBytes
+                        lastProgressTime = now
+                        onProgress(doneBytes, totalBytes, item.rel)
+                    }
                 }
             }
         }
+        onProgress(doneBytes, totalBytes, filesToWrite.last?.rel ?? "")
 
         return filesToWrite.count
     }

@@ -1,11 +1,15 @@
 #include "hub.h"
+#include "hub_json.h"
 #include "online_download.h"
 #include "online_install.h"
 #include "online_manifest.h"
 #include "platform.h"
 
 #include <ctype.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -29,10 +33,242 @@ static const OnlineGame online_games[] = {
 
 #define ONLINE_GAME_COUNT (sizeof(online_games) / sizeof(*online_games))
 
+enum { LIVE_CATALOG_CAP = 128 };
+
+typedef struct {
+    char id[64];
+    HubEngine engine;
+    int year;
+    char title_zh[192];
+    char title_ja[192];
+    char title_en[192];
+    uint64_t size_bytes;
+} LiveOnlineGame;
+
+static pthread_mutex_t g_cat_mtx = PTHREAD_MUTEX_INITIALIZER;
+static LiveOnlineGame g_live_games[LIVE_CATALOG_CAP];
+static size_t g_live_count;
+static bool g_live_inited;
+static bool g_live_refreshed_once;
+static bool g_live_from_cdn;
+static pthread_t g_cat_thread;
+static bool g_cat_joinable;
+static atomic_bool g_cat_busy;
+static atomic_bool g_cat_cancel;
+static HubLifecycleNode g_cat_life;
+
 static char g_filter[65];
-static size_t g_filtered[64];
+static size_t g_filtered[LIVE_CATALOG_CAP];
 static size_t g_filtered_count;
 static char g_sub_bufs[8][96];
+
+static void ensure_live_catalog_locked(void)
+{
+    if (g_live_inited)
+        return;
+    g_live_inited = true;
+    g_live_count = 0;
+    for (size_t i = 0; i < ONLINE_GAME_COUNT && g_live_count < LIVE_CATALOG_CAP; ++i) {
+        LiveOnlineGame *dst = &g_live_games[g_live_count++];
+        memset(dst, 0, sizeof(*dst));
+        snprintf(dst->id, sizeof(dst->id), "%s", online_games[i].id);
+        dst->engine = online_games[i].engine;
+        dst->year = online_games[i].year;
+        snprintf(dst->title_zh, sizeof(dst->title_zh), "%s", online_games[i].title_zh);
+        snprintf(dst->title_ja, sizeof(dst->title_ja), "%s", online_games[i].title_ja);
+        snprintf(dst->title_en, sizeof(dst->title_en), "%s", online_games[i].title_en);
+        dst->size_bytes = online_games[i].size_bytes;
+    }
+}
+
+size_t hub_online_catalog_count(void)
+{
+    pthread_mutex_lock(&g_cat_mtx);
+    ensure_live_catalog_locked();
+    size_t c = g_live_count;
+    pthread_mutex_unlock(&g_cat_mtx);
+    return c;
+}
+
+static void on_cat_lifecycle(bool exiting, void *unused)
+{
+    (void)unused;
+    if (exiting)
+        atomic_store(&g_cat_cancel, true);
+}
+
+static bool cat_stopping(void *unused)
+{
+    (void)unused;
+    return atomic_load(&g_cat_cancel);
+}
+
+static void reap_cat_thread(void)
+{
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_cat_mtx);
+    if (!atomic_load(&g_cat_busy) && g_cat_joinable) {
+        th = g_cat_thread;
+        g_cat_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_cat_mtx);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
+
+static bool valid_slug(const char *s)
+{
+    return s && *s && strlen(s) < 64 &&
+           strspn(s, "abcdefghijklmnopqrstuvwxyz0123456789_-") == strlen(s);
+}
+
+static void upsert_live_entry(LiveOnlineGame *arr, size_t *count, const char *slug_hint, const HubJson *obj)
+{
+    if (!hub_json_is_object(obj))
+        return;
+    const char *raw_id = hub_json_get_string(obj, "gameId");
+    if (!raw_id || !*raw_id)
+        raw_id = hub_json_get_string(obj, "id");
+    if (!raw_id || !*raw_id)
+        raw_id = slug_hint;
+    if (!raw_id || !*raw_id)
+        return;
+    char slug[64];
+    size_t sl = strlen(raw_id);
+    if (sl >= sizeof(slug))
+        return;
+    for (size_t i = 0; i < sl; ++i)
+        slug[i] = (char)tolower((unsigned char)raw_id[i]);
+    slug[sl] = '\0';
+    if (!valid_slug(slug))
+        return;
+
+    uint64_t total_b = 0, base_b = 0;
+    (void)hub_json_uint64(hub_json_get(obj, "totalBytes"), &total_b);
+    (void)hub_json_uint64(hub_json_get(obj, "baseBytes"), &base_b);
+    uint64_t sz = base_b > 0 ? base_b : total_b;
+    const char *gname = hub_json_get_string(obj, "gameName");
+    if (!gname || !*gname)
+        gname = hub_json_get_string(obj, "title");
+
+    for (size_t i = 0; i < *count; ++i) {
+        if (!strcmp(arr[i].id, slug)) {
+            if (sz > 0)
+                arr[i].size_bytes = sz;
+            return;
+        }
+    }
+    if (*count >= LIVE_CATALOG_CAP)
+        return;
+
+    LiveOnlineGame *dst = &arr[(*count)++];
+    memset(dst, 0, sizeof(*dst));
+    snprintf(dst->id, sizeof(dst->id), "%s", slug);
+    const ElfCatalogItem *cat = hub_catalog_find(slug);
+    if (cat) {
+        dst->engine = cat->engine;
+        dst->year = cat->year;
+        snprintf(dst->title_zh, sizeof(dst->title_zh), "%s", cat->title_zh);
+        snprintf(dst->title_ja, sizeof(dst->title_ja), "%s", cat->title_ja);
+        snprintf(dst->title_en, sizeof(dst->title_en), "%s", cat->title_en);
+    } else {
+        const char *eng_s = hub_json_get_string(obj, "engine");
+        dst->engine = (eng_s && !strcasecmp(eng_s, "ai6win")) ? HUB_AI6WIN : HUB_AI5WIN;
+        const char *fallback = (gname && *gname) ? gname : slug;
+        snprintf(dst->title_zh, sizeof(dst->title_zh), "%s", fallback);
+        snprintf(dst->title_ja, sizeof(dst->title_ja), "%s", fallback);
+        snprintf(dst->title_en, sizeof(dst->title_en), "%s", fallback);
+    }
+    dst->size_bytes = sz;
+}
+
+static void *catalog_refresh_worker(void *unused)
+{
+    (void)unused;
+    hub_lifecycle_register(&g_cat_life, on_cat_lifecycle, NULL);
+
+    OnlineTransfer tx = {.stopping = cat_stopping};
+    char *json = NULL;
+    if (online_fetch_url_text(ONLINE_CDN_ROOT "/catalog.json", 512 * 1024, &json, &tx) && json) {
+        HubJson *doc = hub_json_parse(json, 512 * 1024);
+        free(json);
+        if (doc && hub_json_is_object(doc)) {
+            const HubJson *games = hub_json_get(doc, "games");
+            if (hub_json_is_object(games) || hub_json_is_array(games)) {
+                LiveOnlineGame *updated = calloc(LIVE_CATALOG_CAP, sizeof(*updated));
+                if (updated) {
+                    size_t ucount = 0;
+                    pthread_mutex_lock(&g_cat_mtx);
+                    ensure_live_catalog_locked();
+                    memcpy(updated, g_live_games, g_live_count * sizeof(*updated));
+                    ucount = g_live_count;
+                    pthread_mutex_unlock(&g_cat_mtx);
+
+                    size_t glen = hub_json_len(games);
+                    if (hub_json_is_object(games)) {
+                        for (size_t i = 0; i < glen; ++i)
+                            upsert_live_entry(updated, &ucount, hub_json_key_at(games, i), hub_json_at(games, i));
+                    } else {
+                        for (size_t i = 0; i < glen; ++i)
+                            upsert_live_entry(updated, &ucount, NULL, hub_json_at(games, i));
+                    }
+
+                    pthread_mutex_lock(&g_cat_mtx);
+                    memcpy(g_live_games, updated, ucount * sizeof(*updated));
+                    g_live_count = ucount;
+                    g_live_from_cdn = true;
+                    pthread_mutex_unlock(&g_cat_mtx);
+                    free(updated);
+                }
+            }
+        }
+        hub_json_free(doc);
+    } else {
+        free(json);
+    }
+
+    hub_lifecycle_unregister(&g_cat_life);
+    atomic_store(&g_cat_busy, false);
+    hub_notify_redraw();
+    return NULL;
+}
+
+static void start_catalog_refresh(void)
+{
+    if (!hub_https_ready() || !hub_online_access_enabled())
+        return;
+    reap_cat_thread();
+    if (atomic_exchange(&g_cat_busy, true))
+        return;
+    atomic_store(&g_cat_cancel, false);
+    pthread_mutex_lock(&g_cat_mtx);
+    ensure_live_catalog_locked();
+    if (!hub_thread_create(&g_cat_thread, catalog_refresh_worker, NULL)) {
+        pthread_mutex_unlock(&g_cat_mtx);
+        atomic_store(&g_cat_busy, false);
+        return;
+    }
+    g_cat_joinable = true;
+    pthread_mutex_unlock(&g_cat_mtx);
+}
+
+void hub_online_catalog_cancel_and_join(void)
+{
+    atomic_store(&g_cat_cancel, true);
+    pthread_t th;
+    bool need_join = false;
+    pthread_mutex_lock(&g_cat_mtx);
+    if (g_cat_joinable) {
+        th = g_cat_thread;
+        g_cat_joinable = false;
+        need_join = true;
+    }
+    pthread_mutex_unlock(&g_cat_mtx);
+    if (need_join)
+        (void)pthread_join(th, NULL);
+}
 
 static bool str_contains_ci(const char *hay, const char *needle)
 {
@@ -50,9 +286,11 @@ static bool str_contains_ci(const char *hay, const char *needle)
 
 static void rebuild_filter(void)
 {
+    pthread_mutex_lock(&g_cat_mtx);
+    ensure_live_catalog_locked();
     g_filtered_count = 0;
-    for (size_t i = 0; i < ONLINE_GAME_COUNT && g_filtered_count < 64; ++i) {
-        const OnlineGame *g = &online_games[i];
+    for (size_t i = 0; i < g_live_count && g_filtered_count < LIVE_CATALOG_CAP; ++i) {
+        const LiveOnlineGame *g = &g_live_games[i];
         if (!g_filter[0] ||
             str_contains_ci(g->id, g_filter) ||
             str_contains_ci(g->title_zh, g_filter) ||
@@ -61,9 +299,10 @@ static void rebuild_filter(void)
             g_filtered[g_filtered_count++] = i;
         }
     }
+    pthread_mutex_unlock(&g_cat_mtx);
 }
 
-static const char *game_title(const OnlineGame *g)
+static const char *game_title(const LiveOnlineGame *g)
 {
     return hub_tr(g->title_zh, g->title_ja, g->title_en);
 }
@@ -71,27 +310,39 @@ static const char *game_title(const OnlineGame *g)
 static HubItem catalog_item(const void *unused, size_t index)
 {
     (void)unused;
-    const OnlineGame *g = &online_games[g_filtered[index]];
+    static char title_bufs[8][192];
+    LiveOnlineGame copy;
+    pthread_mutex_lock(&g_cat_mtx);
+    copy = g_live_games[g_filtered[index]];
+    pthread_mutex_unlock(&g_cat_mtx);
+
+    char *tbuf = title_bufs[index % 8];
+    snprintf(tbuf, 192, "%s", game_title(&copy));
     char *sub = g_sub_bufs[index % 8];
-    double gb = (double)g->size_bytes / (1024.0 * 1024.0 * 1024.0);
+    double gb = (double)copy.size_bytes / (1024.0 * 1024.0 * 1024.0);
     if (gb >= 1.0)
-        snprintf(sub, 96, "%s · %d · %.2f GB", hub_engines[g->engine].label, g->year, gb);
+        snprintf(sub, 96, "%s · %d · %.2f GB", hub_engines[copy.engine].label, copy.year, gb);
+    else if (copy.size_bytes > 0)
+        snprintf(sub, 96, "%s · %d · %.0f MB", hub_engines[copy.engine].label, copy.year,
+                 (double)copy.size_bytes / (1024.0 * 1024.0));
     else
-        snprintf(sub, 96, "%s · %d · %.0f MB", hub_engines[g->engine].label, g->year,
-                 (double)g->size_bytes / (1024.0 * 1024.0));
-    return (HubItem){game_title(g), sub};
+        snprintf(sub, 96, "%s · %d", hub_engines[copy.engine].label, copy.year);
+    return (HubItem){tbuf, sub};
 }
 
 static bool catalog_art(const void *unused, size_t index, char key[HUB_PATH_SIZE])
 {
     (void)unused;
-    snprintf(key, HUB_PATH_SIZE, "%s", online_games[g_filtered[index]].id);
+    pthread_mutex_lock(&g_cat_mtx);
+    snprintf(key, HUB_PATH_SIZE, "%s", g_live_games[g_filtered[index]].id);
+    pthread_mutex_unlock(&g_cat_mtx);
     return true;
 }
 
 static void draw(HubApp *app, size_t *focus, const HubGame *unused)
 {
     (void)unused;
+    reap_cat_thread();
     OnlineJobStatus finished;
     if (online_install_consume_finished(&finished)) {
         if (finished.state == ONLINE_JOB_DONE) {
@@ -118,6 +369,11 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
         return;
     }
 
+    if (!g_live_refreshed_once) {
+        g_live_refreshed_once = true;
+        start_catalog_refresh();
+    }
+
     if (hub_online_worker_busy()) {
         OnlineJobStatus st;
         online_install_status(&st);
@@ -137,12 +393,23 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
     if (*focus >= g_filtered_count)
         *focus = 0;
 
-    char sub[128];
-    if (g_filter[0])
+    bool refreshing = atomic_load(&g_cat_busy);
+    pthread_mutex_lock(&g_cat_mtx);
+    bool live = g_live_from_cdn;
+    pthread_mutex_unlock(&g_cat_mtx);
+
+    char sub[160];
+    if (g_filter[0]) {
         snprintf(sub, sizeof(sub), "%s: %s  (%zu)", hub_tr("筛选", "検索", "Filter"), g_filter, g_filtered_count);
-    else
-        snprintf(sub, sizeof(sub), "%s  ·  %zu %s", ONLINE_CDN_ROOT, g_filtered_count,
-                 hub_tr("款可下载", "タイトル", "titles"));
+    } else if (refreshing) {
+        snprintf(sub, sizeof(sub), "%s  ·  %zu %s  ·  %s", ONLINE_CDN_ROOT, g_filtered_count,
+                 hub_tr("款可下载", "タイトル", "titles"),
+                 hub_tr("正在刷新目录...", "更新中...", "Refreshing..."));
+    } else {
+        snprintf(sub, sizeof(sub), "%s  ·  %zu %s%s", ONLINE_CDN_ROOT, g_filtered_count,
+                 hub_tr("款可下载", "タイトル", "titles"),
+                 live ? hub_tr(" · 已同步", " · 最新", " · Live") : "");
+    }
 
     hub_heading(app, hub_tr("在线下载目录", "オンラインダウンロード", "Online Catalog"), sub);
     if (g_filtered_count == 0) {
@@ -155,7 +422,8 @@ static void draw(HubApp *app, size_t *focus, const HubGame *unused)
                     hub_tr("下载 / 续传", "ダウンロード", "Download"),
                     g_filter[0] ? hub_tr("清空筛选", "クリア", "Clear") : hub_tr("返回", "戻る", "Back"),
                     hub_tr("搜索", "検索", "Search"),
-                    NULL, g_filtered_count > 5);
+                    hub_tr("刷新目录", "更新", "Refresh"),
+                    g_filtered_count > 5);
 }
 
 static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput event)
@@ -163,8 +431,10 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
     (void)unused;
     if (!hub_online_access_enabled()) {
         if (event == HUB_CONFIRM) {
-            if (hub_online_set_access_enabled(true))
+            if (hub_online_set_access_enabled(true)) {
+                g_live_refreshed_once = false;
                 hub_toast(app, hub_tr("已启用在线目录", "オンラインカタログを有効化しました", "Online catalog enabled"));
+            }
             return true;
         }
         return false;
@@ -177,6 +447,11 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
             online_install_cancel();
             hub_toast(app, hub_tr("正在取消...", "キャンセル中...", "Cancelling..."));
         }
+        return true;
+    }
+    if (event == HUB_SECONDARY) {
+        start_catalog_refresh();
+        hub_toast(app, hub_tr("正在从服务器刷新在线目录...", "カタログを更新中...", "Refreshing live catalog..."));
         return true;
     }
     if (event == HUB_ACTION) {
@@ -197,8 +472,11 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
     if (event != HUB_CONFIRM)
         return hub_move_focus(focus, g_filtered_count, 1, 5, event);
     if (*focus < g_filtered_count) {
-        const OnlineGame *g = &online_games[g_filtered[*focus]];
-        if (!online_install_start(g->id, game_title(g), g->engine)) {
+        LiveOnlineGame copy;
+        pthread_mutex_lock(&g_cat_mtx);
+        copy = g_live_games[g_filtered[*focus]];
+        pthread_mutex_unlock(&g_cat_mtx);
+        if (!online_install_start(copy.id, game_title(&copy), copy.engine)) {
             hub_dialog(app, hub_tr("无法开始下载", "ダウンロード開始失敗", "Download Failed"),
                        hub_tr("已有下载任务正在运行。", "別のダウンロードが進行中です。", "Another download is already active."));
         }

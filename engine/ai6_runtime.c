@@ -1544,8 +1544,25 @@ static void ensure_dir_rt(const char *path) {
     if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
     memcpy(tmp, path, len);
     tmp[len] = 0;
-    while (len > 1 && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = 0;
-    for (char *p = tmp + 1; *p; p++) {
+
+    /* Skip device root prefix like "sdmc:/" or "C:/" */
+    size_t start = 1;
+    const char *colon = strchr(tmp, ':');
+    const char *first_sep = NULL;
+    for (const char *q = tmp; *q; q++) {
+        if (*q == '/' || *q == '\\') { first_sep = q; break; }
+    }
+    if (colon && colon > tmp && (!first_sep || colon < first_sep)) {
+        start = (size_t)(colon - tmp + 1);
+        while (tmp[start] == '/' || tmp[start] == '\\') start++;
+        if (tmp[start] == '\0') return;
+    } else if (tmp[0] == '/' || tmp[0] == '\\') {
+        while (tmp[start] == '/' || tmp[start] == '\\') start++;
+        if (tmp[start] == '\0') return;
+    }
+
+    while (len > start && (tmp[len - 1] == '/' || tmp[len - 1] == '\\')) tmp[--len] = 0;
+    for (char *p = tmp + start; *p; p++) {
         if (*p == '/' || *p == '\\') {
             char saved = *p;
             *p = 0;
@@ -1652,7 +1669,7 @@ static void ini_store_save(const Ai6Runtime *rt) {
     int ok = (fflush(fp) == 0 && !ferror(fp));
     if (fclose(fp) != 0) ok = 0;
     if (ok) {
-        if (rename(tmp_p, p) != 0) remove(tmp_p);
+        if (ai6_replace_file(tmp_p, p) != 0) remove(tmp_p);
     } else {
         remove(tmp_p);
     }
@@ -1753,7 +1770,7 @@ void ai6_runtime_save_config(const Ai6Runtime *rt) {
     int ok = (fflush(fp) == 0 && !ferror(fp));
     if (fclose(fp) != 0) ok = 0;
     if (ok) {
-        if (rename(tmp_p, p) != 0) remove(tmp_p);
+        if (ai6_replace_file(tmp_p, p) != 0) remove(tmp_p);
     } else {
         remove(tmp_p);
     }
@@ -7250,13 +7267,30 @@ void ai6_runtime_return_title(Ai6Runtime *rt) {
 }
 
 int ai6_runtime_save_bmp(const Ai6Runtime *rt, const char *path) {
-    if (!rt || !rt->screen.bgra || !path || rt->screen.w <= 0 || rt->screen.h <= 0) return -1;
+    if (!rt || !rt->screen.bgra || !path || !path[0] || rt->screen.w <= 0 || rt->screen.h <= 0) return -1;
     int w = rt->screen.w, h = rt->screen.h;
     size_t stride = ((size_t)w * 3u + 3u) & ~3u;
+    size_t plen = strlen(path);
+    char *tmp_path = (char *)malloc(plen + 5u);
+    if (!tmp_path) return -1;
+    memcpy(tmp_path, path, plen);
+    memcpy(tmp_path + plen, ".tmp", 5u);
+
+    const char *slash = strrchr(path, '/');
+    if (slash && slash > path) {
+        size_t dlen = (size_t)(slash - path);
+        if (dlen < 768u) {
+            char dir[768];
+            memcpy(dir, path, dlen);
+            dir[dlen] = '\0';
+            ensure_dir_rt(dir);
+        }
+    }
+
     uint8_t *row = (uint8_t *)calloc(1, stride);
-    if (!row) return -1;
-    FILE *fp = fopen(path, "wb");
-    if (!fp) { free(row); return -1; }
+    if (!row) { free(tmp_path); return -1; }
+    FILE *fp = fopen(tmp_path, "wb");
+    if (!fp) { free(row); free(tmp_path); return -1; }
 
     uint32_t img_sz = (uint32_t)(stride * (size_t)h);
     uint32_t file_sz = 54u + img_sz;
@@ -7287,6 +7321,13 @@ int ai6_runtime_save_bmp(const Ai6Runtime *rt, const char *path) {
         if (fwrite(row, 1, stride, fp) != stride) ok = 0;
     }
     free(row);
+    if (ok && (fflush(fp) != 0 || ferror(fp))) ok = 0;
     if (fclose(fp) != 0) ok = 0;
-    return ok ? 0 : -1;
+    if (!ok || ai6_replace_file(tmp_path, path) != 0) {
+        remove(tmp_path);
+        free(tmp_path);
+        return -1;
+    }
+    free(tmp_path);
+    return 0;
 }

@@ -25,14 +25,22 @@ fi
 
 if [[ -z "$device" ]]; then
   device="$(xcrun simctl list devices available -j | python3 -c '
-import json, sys
+import json, re, sys
 devices = json.load(sys.stdin)["devices"]
-for runtime, entries in reversed(list(devices.items())):
-    if ".iOS-" in runtime:
-        iphone = next((d["udid"] for d in entries if d["name"].startswith("iPhone")), None)
-        if iphone:
-            print(iphone)
-            break
+runtimes = []
+for runtime, entries in devices.items():
+    m = re.search(r"\.iOS-(\d+)-(\d+)(?:-(\d+))?$", runtime)
+    if m:
+        ver = (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
+        runtimes.append((ver, entries))
+for _, entries in sorted(runtimes, key=lambda x: x[0], reverse=True):
+    iphone = next(
+        (d["udid"] for d in entries if d.get("isAvailable", True) and d["name"].startswith("iPhone")),
+        None,
+    )
+    if iphone:
+        print(iphone)
+        break
 else:
     sys.exit("No available iPhone simulator")
 ')"

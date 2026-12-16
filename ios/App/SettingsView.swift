@@ -7,14 +7,16 @@ struct LicenseEntry: Codable, Identifiable {
 
     var id: String { fileName }
 
-    static func loadAll() -> [LicenseEntry] {
+    static let all: [LicenseEntry] = {
         guard let url = Bundle.main.url(forResource: "manifest", withExtension: "json", subdirectory: "licenses"),
               let data = try? Data(contentsOf: url),
               let items = try? JSONDecoder().decode([LicenseEntry].self, from: data) else {
             return []
         }
         return items
-    }
+    }()
+
+    static func loadAll() -> [LicenseEntry] { all }
 
     func loadText() -> String {
         guard let url = Bundle.main.url(forResource: fileName, withExtension: nil, subdirectory: "licenses"),
@@ -35,10 +37,21 @@ struct SettingsView: View {
     @AppStorage(GameSettingsStore.saveScreenshotToPhotosKey) private var saveToPhotos = false
     @AppStorage(OnlineCatalogStore.enabledStorageKey) private var onlineEnabled = false
 
-    @State private var showDisclaimer = false
+    private enum ActiveSheet: Identifiable {
+        case disclaimer
+        case release(GitHubReleaseInfo)
+
+        var id: String {
+            switch self {
+            case .disclaimer: return "disclaimer"
+            case .release(let rel): return "release:\(rel.tag)"
+            }
+        }
+    }
+
+    @State private var activeSheet: ActiveSheet?
     @State private var hexInput = HubPalette.currentCustomHex
     @State private var updateState: UpdateCheckResult = .idle
-    @State private var releaseToShow: GitHubReleaseInfo?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -124,7 +137,7 @@ struct SettingsView: View {
                         get: { onlineEnabled },
                         set: { newValue in
                             if newValue {
-                                showDisclaimer = true
+                                activeSheet = .disclaimer
                             } else {
                                 onlineEnabled = false
                                 onlineCatalog.setEnabled(false)
@@ -199,14 +212,14 @@ struct SettingsView: View {
                     Button(hubText("common.done")) { dismiss() }
                 }
             }
-            .sheet(isPresented: $showDisclaimer) {
-                OnlineDisclaimerSheet {
-                    onlineEnabled = true
-                    onlineCatalog.setEnabled(true)
-                }
-            }
-            .sheet(isPresented: Binding(get: { releaseToShow != nil }, set: { if !$0 { releaseToShow = nil } })) {
-                if let rel = releaseToShow {
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .disclaimer:
+                    OnlineDisclaimerSheet {
+                        onlineEnabled = true
+                        onlineCatalog.setEnabled(true)
+                    }
+                case .release(let rel):
                     UpdateReleaseSheet(release: rel)
                 }
             }
@@ -221,7 +234,7 @@ struct SettingsView: View {
             await MainActor.run {
                 updateState = res
                 if case .updateAvailable(let rel) = res {
-                    releaseToShow = rel
+                    activeSheet = .release(rel)
                 }
             }
         }
@@ -229,20 +242,12 @@ struct SettingsView: View {
 }
 
 struct LicensesListView: View {
-    private let licenses = LicenseEntry.loadAll()
+    private let licenses = LicenseEntry.all
 
     var body: some View {
         List(licenses) { entry in
             NavigationLink {
-                ScrollView {
-                    Text(entry.loadText())
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                }
-                .background(HubTheme.background.ignoresSafeArea())
-                .navigationTitle(entry.displayName)
-                .navigationBarTitleDisplayMode(.inline)
+                LicenseDetailView(entry: entry)
             } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(entry.displayName).font(.headline)
@@ -251,5 +256,37 @@ struct LicensesListView: View {
             }
         }
         .navigationTitle(hubText("about.licenses"))
+    }
+}
+
+private struct LicenseDetailView: View {
+    let entry: LicenseEntry
+    @State private var text: String?
+
+    var body: some View {
+        Group {
+            if let text {
+                ScrollView {
+                    Text(text)
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(HubTheme.background.ignoresSafeArea())
+        .navigationTitle(entry.displayName)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: entry.id) {
+            let loaded = await Task.detached(priority: .userInitiated) {
+                entry.loadText()
+            }.value
+            if !Task.isCancelled {
+                text = loaded
+            }
+        }
     }
 }

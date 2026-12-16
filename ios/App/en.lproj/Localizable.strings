@@ -206,6 +206,9 @@
 "pad.remove_control" = "Remove Selected Control";
 "pad.control_label" = "Label";
 "pad.control_shape" = "Shape";
+"pad.shape_round" = "Round";
+"pad.shape_square" = "Square";
+"pad.shape_pill" = "Pill";
 "pad.axis_mode" = "Axis Mode";
 "pad.section_controller" = "Physical Controller";
 "pad.enable_controller" = "Enable External Controller";

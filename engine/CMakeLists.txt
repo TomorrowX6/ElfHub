@@ -38,6 +38,7 @@ if(ELFHUB_IOS)
     target_compile_definitions(ai6_engine PRIVATE
         ELFHUB_IOS=1
         SDL_MAIN_HANDLED
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
     )
     target_include_directories(ai6_engine
         PUBLIC
@@ -48,7 +49,9 @@ if(ELFHUB_IOS)
             ${STAGE_DIR}/include/freetype2
     )
     target_compile_options(ai6_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -fno-common
         -Wall
         -Wextra
@@ -65,6 +68,7 @@ elseif(ELFHUB_SWITCH)
     target_compile_definitions(ai6_engine PRIVATE
         ELFHUB_SWITCH=1
         SDL_MAIN_HANDLED
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
     )
     target_include_directories(ai6_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
     if(SDL2_INCLUDE_DIRS)
@@ -81,7 +85,7 @@ elseif(ELFHUB_SWITCH)
         )
     endif()
     target_compile_options(ai6_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
         -ffunction-sections
         -fdata-sections
         -Wall
@@ -112,7 +116,22 @@ elseif(ANDROID)
         ${STAGE_DIR}/include/SDL2
         ${STAGE_DIR}/include/freetype2
     )
-    target_compile_options(ai6_engine PRIVATE -O3 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)
+    target_compile_definitions(ai6_engine PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+    )
+    target_compile_options(ai6_engine PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
+        -Wall
+        -Wextra
+        -Wno-unused-function
+        -Wno-unused-parameter
+    )
+    target_link_options(ai6_engine PRIVATE
+        -Wl,--no-undefined
+        -Wl,-z,max-page-size=16384
+    )
     target_link_libraries(ai6_engine PRIVATE
         ${STAGE_DIR}/lib/libSDL2.so
         ${STAGE_DIR}/lib/libfreetype.a
@@ -141,7 +160,18 @@ else()
         ${FT_INCLUDE_DIRS}
         ${VORBISFILE_INCLUDE_DIRS}
     )
-    target_compile_options(ai6_host_test PRIVATE -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)
+    target_compile_definitions(ai6_host_test PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+    )
+    target_compile_options(ai6_host_test PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
+        -Wall
+        -Wextra
+        -Wno-unused-function
+        -Wno-unused-parameter
+    )
     target_link_libraries(ai6_host_test PRIVATE
         ${SDL2_LIBRARIES}
         ${FT_LIBRARIES}
@@ -156,7 +186,18 @@ else()
         ${FT_INCLUDE_DIRS}
         ${VORBISFILE_INCLUDE_DIRS}
     )
-    target_compile_options(ai6_player PRIVATE -O2 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter)
+    target_compile_definitions(ai6_player PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+    )
+    target_compile_options(ai6_player PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
+        -Wall
+        -Wextra
+        -Wno-unused-function
+        -Wno-unused-parameter
+    )
     target_link_libraries(ai6_player PRIVATE
         ${SDL2_LIBRARIES}
         ${FT_LIBRARIES}

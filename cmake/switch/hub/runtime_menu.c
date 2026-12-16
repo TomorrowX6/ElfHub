@@ -18,7 +18,9 @@ enum {
     PANEL_H = 380,
     VISIBLE_ROWS = 7,
     MAX_ROWS = 16,
-    GLYPH_CACHE_SLOTS = 256,
+    GLYPH_CACHE_SETS = 256,
+    GLYPH_CACHE_WAYS = 4,
+    GLYPH_CACHE_SLOTS = GLYPH_CACHE_SETS * GLYPH_CACHE_WAYS,
     MAX_FACES = 6,
 };
 
@@ -32,6 +34,7 @@ typedef struct {
     unsigned h;
     unsigned char *bmp;
     size_t cap;
+    uint32_t stamp;
     bool valid;
 } MenuGlyph;
 
@@ -69,13 +72,18 @@ static struct {
     bool pl_open;
 #endif
     MenuGlyph *glyphs;
+    uint32_t glyph_clock;
 
     SDL_Surface *panel;
     SDL_Surface *toast_surf;
     SDL_Renderer *cached_ren;
     SDL_Texture *panel_tex;
     SDL_Texture *toast_tex;
+    bool panel_tex_dirty;
     bool toast_dirty;
+    bool toast_tex_dirty;
+    bool last_presented_open;
+    bool last_presented_toast;
 } g_menu;
 
 static uint64_t now_ms(void)
@@ -125,15 +133,17 @@ static void ensure_fonts(void)
                 add_face(face);
         }
     }
-    static const char *const sd_fonts[] = {
-        "sdmc:/switch/elfhub/assets/fonts/NotoSansCJK-Regular.ttc",
-        "sdmc:/switch/elfhub/assets/fonts/Kosugi-Regular.ttf",
-        "sdmc:/switch/elfhub/assets/fonts/DotGothic16-Regular.ttf",
-    };
-    for (size_t i = 0; i < sizeof(sd_fonts) / sizeof(*sd_fonts); ++i) {
-        FT_Face face = NULL;
-        if (FT_New_Face(g_menu.ft_lib, sd_fonts[i], 0, &face) == 0)
-            add_face(face);
+    if (g_menu.face_count == 0) {
+        static const char *const sd_fonts[] = {
+            "sdmc:/switch/elfhub/assets/fonts/NotoSansCJK-Regular.ttc",
+            "sdmc:/switch/elfhub/assets/fonts/Kosugi-Regular.ttf",
+            "sdmc:/switch/elfhub/assets/fonts/DotGothic16-Regular.ttf",
+        };
+        for (size_t i = 0; i < sizeof(sd_fonts) / sizeof(*sd_fonts); ++i) {
+            FT_Face face = NULL;
+            if (FT_New_Face(g_menu.ft_lib, sd_fonts[i], 0, &face) == 0)
+                add_face(face);
+        }
     }
 #else
     static const char *const host_fonts[] = {
@@ -174,10 +184,25 @@ static const MenuGlyph *get_glyph(uint32_t cp, int size)
 {
     if (!g_menu.ft_lib || g_menu.face_count == 0 || !g_menu.glyphs)
         return NULL;
-    size_t idx = (((size_t)cp * 2654435761u) ^ ((size_t)size * 40503u)) & (GLYPH_CACHE_SLOTS - 1);
-    MenuGlyph *g = &g_menu.glyphs[idx];
-    if (g->valid && g->cp == cp && g->size == size)
-        return g;
+    size_t set = (((size_t)cp * 2654435761u) ^ ((size_t)size * 40503u)) & (GLYPH_CACHE_SETS - 1);
+    size_t base = set * GLYPH_CACHE_WAYS;
+    MenuGlyph *victim = &g_menu.glyphs[base];
+    uint32_t oldest = UINT32_MAX;
+    for (size_t w_idx = 0; w_idx < GLYPH_CACHE_WAYS; ++w_idx) {
+        MenuGlyph *cand = &g_menu.glyphs[base + w_idx];
+        if (cand->valid && cand->cp == cp && cand->size == size) {
+            cand->stamp = ++g_menu.glyph_clock;
+            return cand;
+        }
+        if (!cand->valid) {
+            victim = cand;
+            oldest = 0;
+        } else if (oldest != 0 && cand->stamp < oldest) {
+            oldest = cand->stamp;
+            victim = cand;
+        }
+    }
+    MenuGlyph *g = victim;
 
     size_t chosen = 0;
     for (size_t i = 0; i < g_menu.face_count; ++i) {
@@ -191,12 +216,17 @@ static const MenuGlyph *get_glyph(uint32_t cp, int size)
         FT_Set_Pixel_Sizes(face, 0, (FT_UInt)size);
         g_menu.face_sizes[chosen] = size;
     }
-    if (FT_Load_Char(face, cp, FT_LOAD_RENDER) != 0)
+    if (FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) != 0)
         return NULL;
     FT_GlyphSlot slot = face->glyph;
     FT_Bitmap *bmp = &slot->bitmap;
-    unsigned w = (bmp->buffer && bmp->pitch >= 0) ? bmp->width : 0;
-    unsigned h = (bmp->buffer && bmp->pitch >= 0) ? bmp->rows : 0;
+    unsigned w = 0, h = 0;
+    if (bmp->pixel_mode == FT_PIXEL_MODE_GRAY && bmp->buffer &&
+        bmp->pitch >= 0 && (unsigned)bmp->pitch >= bmp->width &&
+        bmp->width <= 0xffffu && bmp->rows <= 0xffffu) {
+        w = bmp->width;
+        h = bmp->rows;
+    }
     size_t need = (size_t)w * (size_t)h;
     if (need > g->cap) {
         unsigned char *buf = realloc(g->bmp, need);
@@ -216,6 +246,7 @@ static const MenuGlyph *get_glyph(uint32_t cp, int size)
     g->top = slot->bitmap_top;
     g->w = w;
     g->h = h;
+    g->stamp = ++g_menu.glyph_clock;
     g->valid = true;
     return g;
 }
@@ -368,6 +399,24 @@ bool runtime_menu_is_open(void)
     return g_menu.open;
 }
 
+bool runtime_menu_overlay_dirty(void)
+{
+    if (!g_menu.initialized)
+        return false;
+    if (g_menu.open != g_menu.last_presented_open)
+        return true;
+    if (g_menu.open)
+        return g_menu.dirty || g_menu.panel_tex_dirty || !g_menu.panel || !g_menu.panel_tex;
+    bool toast_vis = g_menu.toast[0] != '\0' && now_ms() < g_menu.toast_until_ms;
+    if (toast_vis != g_menu.last_presented_toast)
+        return true;
+    if (toast_vis)
+        return g_menu.toast_dirty || g_menu.toast_tex_dirty || !g_menu.toast_surf || !g_menu.toast_tex;
+    if (g_menu.toast[0] != '\0')
+        return true;
+    return false;
+}
+
 void runtime_menu_show_toast(const char *message)
 {
     if (!message || !*message)
@@ -375,6 +424,7 @@ void runtime_menu_show_toast(const char *message)
     snprintf(g_menu.toast, sizeof(g_menu.toast), "%s", message);
     g_menu.toast_until_ms = now_ms() + 2400u;
     g_menu.toast_dirty = true;
+    g_menu.toast_tex_dirty = true;
 }
 
 bool runtime_menu_step(unsigned held_mask, unsigned edge_mask, const RuntimeMenuHost *host)
@@ -388,7 +438,7 @@ bool runtime_menu_step(unsigned held_mask, unsigned edge_mask, const RuntimeMenu
     }
 
     uint64_t t = now_ms();
-    unsigned dir = held_mask & (RT_INPUT_UP | RT_INPUT_DOWN);
+    unsigned dir = held_mask & (RT_INPUT_UP | RT_INPUT_DOWN | RT_INPUT_LEFT | RT_INPUT_RIGHT);
     unsigned nav = edge_mask;
     if (dir && dir == g_menu.repeat_dir) {
         if (t >= g_menu.repeat_next_ms) {
@@ -526,6 +576,7 @@ static void render_panel(const RuntimeMenuHost *host)
                      "A 決定  B 戻る  十字キー 選択/変更  L+R 閉じる",
                      "A Confirm   B Close   D-Pad Select/Adjust   L+R Toggle"));
     g_menu.dirty = false;
+    g_menu.panel_tex_dirty = true;
 }
 
 void runtime_menu_present(SDL_Renderer *renderer, const RuntimeMenuHost *host)
@@ -537,7 +588,9 @@ void runtime_menu_present(SDL_Renderer *renderer, const RuntimeMenuHost *host)
         if (g_menu.toast_tex) { SDL_DestroyTexture(g_menu.toast_tex); g_menu.toast_tex = NULL; }
         g_menu.cached_ren = renderer;
         g_menu.dirty = true;
+        g_menu.panel_tex_dirty = true;
         g_menu.toast_dirty = true;
+        g_menu.toast_tex_dirty = true;
     }
 
     int rw = 0, rh = 0;
@@ -546,18 +599,26 @@ void runtime_menu_present(SDL_Renderer *renderer, const RuntimeMenuHost *host)
         SDL_GetRendererOutputSize(renderer, &rw, &rh);
     if (rw <= 0 || rh <= 0) { rw = 800; rh = 600; }
 
+    g_menu.last_presented_open = g_menu.open;
+
     if (g_menu.open) {
+        g_menu.last_presented_toast = false;
         if (g_menu.dirty || !g_menu.panel)
             render_panel(host);
         if (g_menu.panel) {
             if (!g_menu.panel_tex) {
                 g_menu.panel_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
                                                      SDL_TEXTUREACCESS_STREAMING, PANEL_W, PANEL_H);
-                if (g_menu.panel_tex)
+                if (g_menu.panel_tex) {
                     SDL_SetTextureBlendMode(g_menu.panel_tex, SDL_BLENDMODE_BLEND);
+                    g_menu.panel_tex_dirty = true;
+                }
             }
             if (g_menu.panel_tex) {
-                SDL_UpdateTexture(g_menu.panel_tex, NULL, g_menu.panel->pixels, g_menu.panel->pitch);
+                if (g_menu.panel_tex_dirty) {
+                    SDL_UpdateTexture(g_menu.panel_tex, NULL, g_menu.panel->pixels, g_menu.panel->pitch);
+                    g_menu.panel_tex_dirty = false;
+                }
                 /* Dim background behind menu */
                 SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
                 SDL_SetRenderDrawColor(renderer, 0, 0, 0, 130);
@@ -581,6 +642,7 @@ void runtime_menu_present(SDL_Renderer *renderer, const RuntimeMenuHost *host)
     uint64_t t = now_ms();
     if (g_menu.toast[0] && t < g_menu.toast_until_ms) {
         enum { TOAST_W = 420, TOAST_H = 38 };
+        g_menu.last_presented_toast = true;
         if (g_menu.toast_dirty || !g_menu.toast_surf) {
             if (!g_menu.toast_surf)
                 g_menu.toast_surf = SDL_CreateRGBSurfaceWithFormat(0, TOAST_W, TOAST_H, 32, SDL_PIXELFORMAT_RGBA32);
@@ -590,23 +652,31 @@ void runtime_menu_present(SDL_Renderer *renderer, const RuntimeMenuHost *host)
                 surf_text(g_menu.toast_surf, 16, 25, TOAST_W - 16, 17, 0xF4F7FFu, g_menu.toast);
             }
             g_menu.toast_dirty = false;
+            g_menu.toast_tex_dirty = true;
         }
         if (g_menu.toast_surf) {
             if (!g_menu.toast_tex) {
                 g_menu.toast_tex = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA32,
                                                      SDL_TEXTUREACCESS_STREAMING, TOAST_W, TOAST_H);
-                if (g_menu.toast_tex)
+                if (g_menu.toast_tex) {
                     SDL_SetTextureBlendMode(g_menu.toast_tex, SDL_BLENDMODE_BLEND);
+                    g_menu.toast_tex_dirty = true;
+                }
             }
             if (g_menu.toast_tex) {
-                SDL_UpdateTexture(g_menu.toast_tex, NULL, g_menu.toast_surf->pixels, g_menu.toast_surf->pitch);
+                if (g_menu.toast_tex_dirty) {
+                    SDL_UpdateTexture(g_menu.toast_tex, NULL, g_menu.toast_surf->pixels, g_menu.toast_surf->pitch);
+                    g_menu.toast_tex_dirty = false;
+                }
                 int tw = (rw * 46) / 100;
                 int th = (tw * TOAST_H) / TOAST_W;
                 SDL_Rect dst = {(rw - tw) / 2, 14, tw, th};
                 SDL_RenderCopy(renderer, g_menu.toast_tex, NULL, &dst);
             }
         }
-    } else if (g_menu.toast[0]) {
-        g_menu.toast[0] = '\0';
+    } else {
+        g_menu.last_presented_toast = false;
+        if (g_menu.toast[0])
+            g_menu.toast[0] = '\0';
     }
 }

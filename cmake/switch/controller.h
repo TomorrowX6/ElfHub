@@ -12,13 +12,27 @@ static inline SDL_GameControllerButton elfhub_switch_face_button(
     SDL_GameControllerButton button)
 {
 #ifdef __SWITCH__
-    if ((button != SDL_CONTROLLER_BUTTON_A && button != SDL_CONTROLLER_BUTTON_B) ||
-        joystick < HidNpadIdType_No1 || joystick > HidNpadIdType_No8)
+    (void)joystick;
+    if (button != SDL_CONTROLLER_BUTTON_A && button != SDL_CONTROLLER_BUTTON_B)
         return button;
 
+    /* Map SDL player index to libnx HidNpadIdType (never cast SDL_JoystickInstanceID). */
+    HidNpadIdType id = HidNpadIdType_No1;
+    int player = controller ? SDL_GameControllerGetPlayerIndex(controller) : -1;
+    if (player >= 0 && player <= 7) {
+        if (player == 0 &&
+            (hidGetNpadStyleSet(HidNpadIdType_Handheld) & HidNpadStyleTag_NpadHandheld)) {
+            id = HidNpadIdType_Handheld;
+        } else {
+            id = (HidNpadIdType)(HidNpadIdType_No1 + player);
+        }
+    } else if (hidGetNpadStyleSet(HidNpadIdType_Handheld) & HidNpadStyleTag_NpadHandheld) {
+        id = HidNpadIdType_Handheld;
+    }
+
     /* Match devkitPro SDL's sideways Joy-Con mapping for single Joy-Con slots. */
-    HidNpadIdType id = (HidNpadIdType)joystick;
-    if (!(hidGetNpadStyleSet(id) & HidNpadStyleTag_NpadJoyDual) &&
+    if (id != HidNpadIdType_Handheld &&
+        !(hidGetNpadStyleSet(id) & HidNpadStyleTag_NpadJoyDual) &&
         (hidGetNpadDeviceType(id) & (HidDeviceTypeBits_JoyLeft | HidDeviceTypeBits_JoyRight)))
         return button;
 

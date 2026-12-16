@@ -1,6 +1,7 @@
 #include "local_import.h"
 #include "fs_util.h"
 #include "install_transaction.h"
+#include "platform.h"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -37,7 +38,12 @@ static bool is_valid_utf8(const unsigned char *s)
     return true;
 }
 
-/* Normalize archive entry path to safe UTF-8 relative path (strips leading ./ and / and converts \). */
+static bool is_fat32_illegal(char c)
+{
+    return c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|';
+}
+
+/* Normalize archive entry path to safe FAT32-compatible UTF-8 relative path. */
 static bool sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE])
 {
     if (!raw || !*raw)
@@ -74,18 +80,47 @@ static bool sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE])
     while (*start == '/' || (start[0] == '.' && start[1] == '/'))
         start += (*start == '/') ? 1 : 2;
 
-    size_t slen = strlen(start);
-    while (slen > 0 && start[slen - 1] == '/')
-        --slen;
-    if (slen == 0 || slen >= HUB_PATH_SIZE)
+    /* Sanitize each path segment for FAT32 illegal characters & trailing dots/spaces */
+    size_t out_len = 0;
+    const char *p = start;
+    while (*p) {
+        while (*p == '/')
+            ++p;
+        if (!*p)
+            break;
+        const char *seg_end = strchr(p, '/');
+        size_t slen = seg_end ? (size_t)(seg_end - p) : strlen(p);
+        char seg[HUB_PATH_SIZE];
+        if (slen == 0 || slen >= sizeof(seg))
+            return false;
+        for (size_t i = 0; i < slen; ++i)
+            seg[i] = is_fat32_illegal(p[i]) ? '_' : p[i];
+        seg[slen] = '\0';
+        if (!strcmp(seg, ".") || !strcmp(seg, ".."))
+            return false;
+        while (slen > 0 && (seg[slen - 1] == '.' || seg[slen - 1] == ' '))
+            seg[--slen] = '\0';
+        if (slen == 0 || !strcmp(seg, ".") || !strcmp(seg, ".."))
+            return false;
+        if (out_len > 0) {
+            if (out_len + 1 >= HUB_PATH_SIZE)
+                return false;
+            out[out_len++] = '/';
+        }
+        if (out_len + slen >= HUB_PATH_SIZE)
+            return false;
+        memcpy(out + out_len, seg, slen);
+        out_len += slen;
+        p = seg_end ? seg_end + 1 : p + strlen(p);
+    }
+    if (out_len == 0)
         return false;
-    memcpy(out, start, slen);
-    out[slen] = '\0';
+    out[out_len] = '\0';
 
     /* Reject macOS resource forks / hidden junk and path traversal */
     const char *slash = strchr(out, '/');
     char first_seg[128];
-    size_t flen = slash ? (size_t)(slash - out) : slen;
+    size_t flen = slash ? (size_t)(slash - out) : out_len;
     if (flen < sizeof(first_seg)) {
         memcpy(first_seg, out, flen);
         first_seg[flen] = '\0';
@@ -133,7 +168,14 @@ bool import_archive_extract(const char *archive_path, const char *dest_dir, cons
         return false;
     }
 
+    uint64_t last_progress_ns = 0;
+    unsigned last_permille = (unsigned)-1;
+
     for (;;) {
+        if (cb && cb->cancelled && cb->cancelled(cb->ctx)) {
+            ok = false;
+            break;
+        }
         int r = archive_read_next_header(a, &entry);
         if (r == ARCHIVE_EOF)
             break;
@@ -176,6 +218,10 @@ bool import_archive_extract(const char *archive_path, const char *dest_dir, cons
             break;
         }
         for (;;) {
+            if (cb && cb->cancelled && cb->cancelled(cb->ctx)) {
+                ok = false;
+                break;
+            }
             la_ssize_t n = archive_read_data(a, buf, 65536);
             if (n < 0) {
                 ok = false;
@@ -187,9 +233,16 @@ bool import_archive_extract(const char *archive_path, const char *dest_dir, cons
                 ok = false;
                 break;
             }
-            if (!import_update(cb, rel, (uint64_t)archive_filter_bytes(a, -1), archive_bytes)) {
-                ok = false;
-                break;
+            uint64_t done = (uint64_t)archive_filter_bytes(a, -1);
+            unsigned pm = archive_bytes > 0 ? (unsigned)((done * 1000u) / archive_bytes) : 0u;
+            uint64_t now = hub_monotonic_ns();
+            if (pm != last_permille || now - last_progress_ns >= UINT64_C(66000000)) {
+                last_permille = pm;
+                last_progress_ns = now;
+                if (!import_update(cb, rel, done, archive_bytes)) {
+                    ok = false;
+                    break;
+                }
             }
         }
         if (fclose(out) != 0)

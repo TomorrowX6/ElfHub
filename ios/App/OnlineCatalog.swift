@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import SwiftUI
 
@@ -7,14 +8,19 @@ struct OnlineTerms: Codable {
     let msg: String
     let agree: String
 
+    private static let cachedMap: [String: OnlineTerms] = {
+        guard let url = Bundle.main.url(forResource: "online-terms", withExtension: "json", subdirectory: "Catalog"),
+              let data = try? Data(contentsOf: url),
+              let map = try? JSONDecoder().decode([String: OnlineTerms].self, from: data) else {
+            return [:]
+        }
+        return map
+    }()
+
     static func load(for language: HubLanguage = HubLanguage.current) -> OnlineTerms {
-        if let url = Bundle.main.url(forResource: "online-terms", withExtension: "json", subdirectory: "Catalog"),
-           let data = try? Data(contentsOf: url),
-           let map = try? JSONDecoder().decode([String: OnlineTerms].self, from: data) {
-            let key = language.resolved().rawValue
-            if let hit = map[key] ?? map["en"] ?? map.values.first {
-                return hit
-            }
+        let key = language.resolved().rawValue
+        if let hit = cachedMap[key] ?? cachedMap["en"] ?? cachedMap.values.first {
+            return hit
         }
         return OnlineTerms(
             title: hubText("online.disclaimer_title"),
@@ -104,26 +110,30 @@ final class OnlineCatalogStore: ObservableObject {
     nonisolated static let cdnRoot = "https://elf.000.moe"
     static let enabledStorageKey = "hub.onlineInstallEnabled"
 
+    @Published var isEnabled: Bool
     @Published var items: [String: OnlineCatalogItem] = [:]
     @Published var isRefreshing = false
     @Published var lastError: String?
     @Published var activeGameID: String?
     @Published var phase: OnlineInstallPhase = .idle
 
+    var isInstallInFlight: Bool {
+        activeTask != nil
+    }
+
     private var activeTask: Task<Void, Never>?
+    private var activeDownloadHandle: ActiveDownloadHandle?
     private var pauseRequested = false
     private var cancelRequested = false
 
     init() {
+        self.isEnabled = UserDefaults.standard.bool(forKey: Self.enabledStorageKey)
         seedFromBuiltInCatalog()
-    }
-
-    var isEnabled: Bool {
-        UserDefaults.standard.bool(forKey: Self.enabledStorageKey)
     }
 
     func setEnabled(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: Self.enabledStorageKey)
+        isEnabled = enabled
         if enabled {
             refreshCatalog()
         }
@@ -181,14 +191,18 @@ final class OnlineCatalogStore: ObservableObject {
     func startInstall(gameID: String, onCompleted: @escaping () -> Void) {
         guard activeTask == nil else { return }
         let slug = gameID.lowercased()
+        let manifestURLString = item(for: slug)?.manifestUrl
         activeGameID = slug
         pauseRequested = false
         cancelRequested = false
         phase = .fetchingManifest
 
         activeTask = Task {
+            defer {
+                self.activeDownloadHandle = nil
+            }
             do {
-                let manifest = try await Self.fetchManifest(for: slug)
+                let manifest = try await Self.fetchManifest(for: slug, manifestURL: manifestURLString)
                 let entries = manifest.baseEntries
                 guard !entries.isEmpty else { throw OnlineInstallerError.invalidManifest }
                 let totalBytes = entries.reduce(Int64(0)) { $0 + max(0, $1.size) }
@@ -202,7 +216,9 @@ final class OnlineCatalogStore: ObservableObject {
                 let fm = FileManager.default
                 try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
 
+                let baseCdnRoot = Self.downloadBaseURL(for: slug, manifestURL: manifestURLString)
                 var doneBeforeCurrent: Int64 = 0
+                var sessionBytesPriorFiles: Int64 = 0
                 let startTime = Date()
                 var downloadedZips: [URL] = []
 
@@ -212,29 +228,38 @@ final class OnlineCatalogStore: ObservableObject {
                     let finalURL = stagingDir.appendingPathComponent(entry.path)
                     try fm.createDirectory(at: finalURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-                    if fm.fileExists(atPath: finalURL.path),
-                       let existingSha = try? Self.sha256File(finalURL),
-                       existingSha.caseInsensitiveCompare(entry.sha256) == .orderedSame {
-                        doneBeforeCurrent += entry.size
-                        if entry.extract { downloadedZips.append(finalURL) }
-                        continue
+                    if fm.fileExists(atPath: finalURL.path) {
+                        let existingSha = try? await Task.detached(priority: .userInitiated) {
+                            try Self.sha256File(finalURL)
+                        }.value
+                        if let existingSha, existingSha.caseInsensitiveCompare(entry.sha256) == .orderedSame {
+                            doneBeforeCurrent += entry.size
+                            if entry.extract { downloadedZips.append(finalURL) }
+                            continue
+                        }
                     }
 
                     let partURL = finalURL.appendingPathExtension("part")
-                    try await Self.downloadWithResume(
-                        cdnRoot: "\(Self.cdnRoot)/\(slug)",
+                    let handle = ActiveDownloadHandle()
+                    self.activeDownloadHandle = handle
+                    if pauseRequested { handle.stop(reason: .paused) }
+                    if cancelRequested { handle.stop(reason: .cancelled) }
+
+                    let baseDone = doneBeforeCurrent
+                    let baseSessionDone = sessionBytesPriorFiles
+                    let fileSessionBytes = try await Self.downloadWithResume(
+                        cdnRoot: baseCdnRoot,
                         entry: entry,
                         partURL: partURL,
-                        checkControl: { [weak self] in
-                            guard let self else { throw OnlineInstallerError.cancelled }
-                            try await self.checkControlAsync()
-                        },
-                        onProgress: { [weak self] fileDone in
-                            let overall = doneBeforeCurrent + fileDone
+                        handle: handle,
+                        onProgress: { [weak self] fileTotalDone, fileSessionDone in
+                            let overall = baseDone + fileTotalDone
+                            let sessionTotal = baseSessionDone + fileSessionDone
                             let elapsed = max(0.2, Date().timeIntervalSince(startTime))
-                            let speed = Int64(Double(overall) / elapsed)
+                            let speed = Int64(Double(sessionTotal) / elapsed)
                             Task { @MainActor in
-                                self?.phase = .downloading(
+                                guard let self, !self.pauseRequested, !self.cancelRequested else { return }
+                                self.phase = .downloading(
                                     fileIndex: idx + 1,
                                     fileCount: entries.count,
                                     currentFile: (entry.path as NSString).lastPathComponent,
@@ -245,6 +270,8 @@ final class OnlineCatalogStore: ObservableObject {
                             }
                         }
                     )
+                    self.activeDownloadHandle = nil
+                    sessionBytesPriorFiles += fileSessionBytes
 
                     try checkControl()
                     phase = .verifying(currentFile: (entry.path as NSString).lastPathComponent)
@@ -293,6 +320,7 @@ final class OnlineCatalogStore: ObservableObject {
                 }
 
                 phase = .completed
+                activeGameID = nil
                 activeTask = nil
                 onCompleted()
             } catch OnlineInstallerError.paused {
@@ -317,10 +345,12 @@ final class OnlineCatalogStore: ObservableObject {
 
     func pauseInstall() {
         pauseRequested = true
+        activeDownloadHandle?.stop(reason: .paused)
     }
 
     func cancelInstall() {
         cancelRequested = true
+        activeDownloadHandle?.stop(reason: .cancelled)
         activeTask?.cancel()
         if let slug = activeGameID, activeTask == nil {
             let stagingDir = HubPaths.gamesDir.appendingPathComponent(".staging_\(slug)", isDirectory: true)
@@ -335,20 +365,17 @@ final class OnlineCatalogStore: ObservableObject {
         if pauseRequested { throw OnlineInstallerError.paused }
     }
 
-    private func checkControlAsync() async throws {
-        try checkControl()
-    }
-
     // MARK: - Online CN Patch Download
 
-    static func downloadAndApplyOnlineCnPatch(
+    nonisolated static func downloadAndApplyOnlineCnPatch(
         gameID: String,
+        manifestURL: String? = nil,
         gameRoot: URL,
         onStatus: @escaping (String) -> Void
     ) async throws -> Int {
         let slug = gameID.lowercased()
         onStatus(hubText("mod.online_fetching"))
-        let manifest = try await fetchManifest(for: slug)
+        let manifest = try await fetchManifest(for: slug, manifestURL: manifestURL)
         guard let patchEntry = manifest.cnPatchEntries.first else {
             throw OnlineInstallerError.noCnPatchAvailable
         }
@@ -358,26 +385,56 @@ final class OnlineCatalogStore: ObservableObject {
 
         let partURL = tempDir.appendingPathComponent("patch.zip.part")
         let zipURL = tempDir.appendingPathComponent("patch.zip")
-        try await downloadWithResume(
-            cdnRoot: "\(cdnRoot)/\(slug)",
+        let baseCdnRoot = downloadBaseURL(for: slug, manifestURL: manifestURL)
+        _ = try await downloadWithResume(
+            cdnRoot: baseCdnRoot,
             entry: patchEntry,
             partURL: partURL,
-            checkControl: {},
-            onProgress: { done in
+            handle: nil,
+            onProgress: { done, _ in
                 onStatus(hubText("mod.online_downloading", HubPaths.formatBytes(done), HubPaths.formatBytes(patchEntry.size)))
             }
         )
         onStatus(hubText("mod.online_verifying"))
-        let actualSha = try sha256File(partURL)
+        let actualSha = try await Task.detached(priority: .userInitiated) {
+            try Self.sha256File(partURL)
+        }.value
         guard actualSha.caseInsensitiveCompare(patchEntry.sha256) == .orderedSame else {
             throw OnlineInstallerError.checksumMismatch(patchEntry.path)
         }
         try FileManager.default.moveItem(at: partURL, to: zipURL)
         onStatus(hubText("mod.online_applying"))
-        return try ModManager.applyPatchArchive(zipURL, to: gameRoot)
+        return try await Task.detached(priority: .userInitiated) {
+            try ModManager.applyPatchArchive(zipURL, to: gameRoot)
+        }.value
     }
 
     // MARK: - Network Helpers
+
+    nonisolated static let rfc3986Unreserved = CharacterSet(
+        charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
+    )
+
+    nonisolated static func encodePathSegments(_ path: String) -> String {
+        path.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: rfc3986Unreserved) ?? String($0) }
+            .joined(separator: "/")
+    }
+
+    nonisolated private static func isValidSha256(_ value: String) -> Bool {
+        guard value.count == 64 else { return false }
+        return value.utf8.allSatisfy {
+            ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 70) || ($0 >= 97 && $0 <= 102)
+        }
+    }
+
+    nonisolated private static func downloadBaseURL(for slug: String, manifestURL: String?) -> String {
+        if let manifestURL, !manifestURL.isEmpty, let parsed = URL(string: manifestURL) {
+            let base = parsed.deletingLastPathComponent().absoluteString
+            return base.hasSuffix("/") ? String(base.dropLast()) : base
+        }
+        return "\(cdnRoot)/\(encodePathSegments(slug))"
+    }
 
     private static func isSafeRelPath(_ p: String) -> Bool {
         guard !p.isEmpty, !p.hasPrefix("/"), !p.hasSuffix("/"), !p.contains("\\"), !p.contains("\0") else {
@@ -429,8 +486,14 @@ final class OnlineCatalogStore: ObservableObject {
         return out
     }
 
-    nonisolated static func fetchManifest(for slug: String) async throws -> OnlineManifest {
-        guard let url = URL(string: "\(cdnRoot)/\(slug)/manifest.json") else {
+    nonisolated static func fetchManifest(for slug: String, manifestURL: String? = nil) async throws -> OnlineManifest {
+        let resolvedURL: URL?
+        if let manifestURL, !manifestURL.isEmpty {
+            resolvedURL = URL(string: manifestURL)
+        } else {
+            resolvedURL = URL(string: "\(cdnRoot)/\(encodePathSegments(slug))/manifest.json")
+        }
+        guard let url = resolvedURL else {
             throw OnlineInstallerError.invalidManifest
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
@@ -443,13 +506,18 @@ final class OnlineCatalogStore: ObservableObject {
               let rawFiles = root["files"] as? [[String: Any]] else {
             throw OnlineInstallerError.invalidManifest
         }
-        let files: [OnlineManifestEntry] = rawFiles.compactMap { obj in
+        var files: [OnlineManifestEntry] = []
+        files.reserveCapacity(rawFiles.count)
+        for obj in rawFiles {
             guard let path = obj["path"] as? String,
-                  let sha = obj["sha256"] as? String else { return nil }
+                  let sha = obj["sha256"] as? String,
+                  isValidSha256(sha) else {
+                throw OnlineInstallerError.invalidManifest
+            }
             let key = (obj["key"] as? String) ?? path
             let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
             let extract = (obj["extract"] as? Bool) ?? false
-            return OnlineManifestEntry(path: path, key: key, size: size, sha256: sha, extract: extract)
+            files.append(OnlineManifestEntry(path: path, key: key, size: size, sha256: sha, extract: extract))
         }
         return OnlineManifest(
             gameName: (root["gameName"] as? String) ?? slug,
@@ -459,17 +527,15 @@ final class OnlineCatalogStore: ObservableObject {
         )
     }
 
+    @discardableResult
     nonisolated static func downloadWithResume(
         cdnRoot: String,
         entry: OnlineManifestEntry,
         partURL: URL,
-        checkControl: @escaping () async throws -> Void,
-        onProgress: @escaping (Int64) -> Void
-    ) async throws {
-        let encodedKey = entry.key
-            .split(separator: "/")
-            .map { $0.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
-            .joined(separator: "/")
+        handle: ActiveDownloadHandle?,
+        onProgress: @escaping (Int64, Int64) -> Void
+    ) async throws -> Int64 {
+        let encodedKey = encodePathSegments(entry.key)
         guard let url = URL(string: "\(cdnRoot)/files/\(encodedKey)") else {
             throw OnlineInstallerError.invalidManifest
         }
@@ -486,8 +552,8 @@ final class OnlineCatalogStore: ObservableObject {
             existingSize = 0
         }
         if entry.size > 0 && existingSize == entry.size {
-            onProgress(existingSize)
-            return
+            onProgress(existingSize, 0)
+            return 0
         }
 
         var req = URLRequest(url: url, timeoutInterval: 60)
@@ -496,46 +562,32 @@ final class OnlineCatalogStore: ObservableObject {
             req.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
         }
 
-        let (bytesStream, resp) = try await URLSession.shared.bytes(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if existingSize > 0 && code == 200 {
-            // Server ignored Range header; restart cleanly.
-            try? fm.removeItem(at: partURL)
-            existingSize = 0
-        } else if code != 200 && code != 206 {
-            throw OnlineInstallerError.httpError(code)
-        }
-
-        if !fm.fileExists(atPath: partURL.path) {
-            fm.createFile(atPath: partURL.path, contents: nil)
-        }
-        let fh = try FileHandle(forWritingTo: partURL)
-        defer { try? fh.close() }
-        _ = try fh.seekToEnd()
-
-        var buffer = Data()
-        buffer.reserveCapacity(256 * 1024)
-        var written = existingSize
-        var lastReported = existingSize
-
-        for try await byte in bytesStream {
-            buffer.append(byte)
-            if buffer.count >= 65536 {
-                try await checkControl()
-                try fh.write(contentsOf: buffer)
-                written += Int64(buffer.count)
-                buffer.removeAll(keepingCapacity: true)
-                if written - lastReported >= 256 * 1024 {
-                    lastReported = written
-                    onProgress(written)
-                }
+        let effectiveHandle = handle ?? ActiveDownloadHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let delegate = ChunkedFileDownloader(
+                    partURL: partURL,
+                    existingSize: existingSize,
+                    handle: effectiveHandle,
+                    onProgress: onProgress,
+                    completion: { result in
+                        continuation.resume(with: result)
+                    }
+                )
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 60
+                config.timeoutIntervalForResource = 3600
+                let queue = OperationQueue()
+                queue.maxConcurrentOperationCount = 1
+                queue.qualityOfService = .userInitiated
+                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: queue)
+                let task = session.dataTask(with: req)
+                effectiveHandle.attach(task)
+                task.resume()
             }
+        } onCancel: {
+            effectiveHandle.stop(reason: .cancelled)
         }
-        if !buffer.isEmpty {
-            try fh.write(contentsOf: buffer)
-            written += Int64(buffer.count)
-        }
-        onProgress(written)
     }
 
     nonisolated static func sha256File(_ url: URL) throws -> String {
@@ -543,10 +595,223 @@ final class OnlineCatalogStore: ObservableObject {
         defer { try? fh.close() }
         var hasher = SHA256()
         while true {
-            let chunk = try fh.read(upToCount: 512 * 1024) ?? Data()
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
+            let done: Bool = try autoreleasepool {
+                let chunk = try fh.read(upToCount: 512 * 1024) ?? Data()
+                if chunk.isEmpty { return true }
+                hasher.update(data: chunk)
+                return false
+            }
+            if done { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+final class ActiveDownloadHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var stopReason: OnlineInstallerError?
+
+    func attach(_ task: URLSessionDataTask) {
+        lock.lock()
+        let reason = stopReason
+        self.task = task
+        lock.unlock()
+        if reason != nil {
+            task.cancel()
+        }
+    }
+
+    func stop(reason: OnlineInstallerError) {
+        lock.lock()
+        if stopReason == nil { stopReason = reason }
+        let t = task
+        lock.unlock()
+        t?.cancel()
+    }
+
+    var currentStopReason: OnlineInstallerError? {
+        lock.lock()
+        defer { lock.unlock() }
+        return stopReason
+    }
+}
+
+private final class ChunkedFileDownloader: NSObject, URLSessionDataDelegate {
+    private let partURL: URL
+    private var written: Int64
+    private var sessionWritten: Int64 = 0
+    private var lastReported: Int64
+    private var lastReportTime: CFAbsoluteTime = 0
+    private let handle: ActiveDownloadHandle
+    private let onProgress: (Int64, Int64) -> Void
+    private var completion: ((Result<Int64, Error>) -> Void)?
+
+    private var outFd: Int32 = -1
+    private var writeBuffer = Data()
+    private let flushThreshold = 128 * 1024
+    private var streamError: Error?
+
+    init(
+        partURL: URL,
+        existingSize: Int64,
+        handle: ActiveDownloadHandle,
+        onProgress: @escaping (Int64, Int64) -> Void,
+        completion: @escaping (Result<Int64, Error>) -> Void
+    ) {
+        self.partURL = partURL
+        self.written = existingSize
+        self.lastReported = existingSize
+        self.handle = handle
+        self.onProgress = onProgress
+        self.completion = completion
+        super.init()
+        self.writeBuffer.reserveCapacity(256 * 1024)
+    }
+
+    deinit {
+        if outFd >= 0 {
+            close(outFd)
+            outFd = -1
+        }
+    }
+
+    private func writeAll(_ data: Data) -> Bool {
+        guard outFd >= 0, !data.isEmpty else { return true }
+        return data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return true }
+            var offset = 0
+            let total = rawBuf.count
+            while offset < total {
+                let n = Darwin.write(outFd, base.advanced(by: offset), total - offset)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    if errno == ENOSPC {
+                        streamError = OnlineInstallerError.insufficientSpace
+                    } else {
+                        streamError = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                    }
+                    return false
+                }
+                if n == 0 {
+                    streamError = NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
+                    return false
+                }
+                offset += n
+            }
+            return true
+        }
+    }
+
+    private func flushBuffer() -> Bool {
+        guard !writeBuffer.isEmpty else { return true }
+        let ok = writeAll(writeBuffer)
+        writeBuffer.removeAll(keepingCapacity: true)
+        return ok
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        if let reason = handle.currentStopReason {
+            streamError = reason
+            completionHandler(.cancel)
+            return
+        }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        var openFlags: Int32 = O_WRONLY | O_CREAT | O_CLOEXEC
+        if written > 0 && code == 200 {
+            // Server ignored Range header; restart cleanly.
+            openFlags |= O_TRUNC
+            written = 0
+            sessionWritten = 0
+            lastReported = 0
+        } else if code != 200 && code != 206 {
+            streamError = OnlineInstallerError.httpError(code)
+            completionHandler(.cancel)
+            return
+        } else if written > 0 {
+            openFlags |= O_APPEND
+        } else {
+            openFlags |= O_TRUNC
+        }
+
+        let fd = Darwin.open(partURL.path, openFlags, 0o644)
+        if fd < 0 {
+            streamError = errno == ENOSPC
+                ? OnlineInstallerError.insufficientSpace
+                : NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            completionHandler(.cancel)
+            return
+        }
+        outFd = fd
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        autoreleasepool {
+            if let reason = handle.currentStopReason {
+                streamError = reason
+                dataTask.cancel()
+                return
+            }
+            guard streamError == nil, outFd >= 0 else { return }
+
+            if writeBuffer.isEmpty && data.count >= flushThreshold {
+                if !writeAll(data) {
+                    dataTask.cancel()
+                    return
+                }
+            } else {
+                writeBuffer.append(data)
+                if writeBuffer.count >= flushThreshold {
+                    if !flushBuffer() {
+                        dataTask.cancel()
+                        return
+                    }
+                }
+            }
+
+            let delta = Int64(data.count)
+            written += delta
+            sessionWritten += delta
+            let now = CFAbsoluteTimeGetCurrent()
+            if written - lastReported >= 256 * 1024 || now - lastReportTime >= 0.15 {
+                lastReported = written
+                lastReportTime = now
+                onProgress(written, sessionWritten)
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        if outFd >= 0 {
+            _ = flushBuffer()
+            close(outFd)
+            outFd = -1
+        }
+        session.finishTasksAndInvalidate()
+
+        guard let finish = completion else { return }
+        completion = nil
+
+        if let reason = handle.currentStopReason {
+            finish(.failure(reason))
+        } else if let streamError {
+            finish(.failure(streamError))
+        } else if let error {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                finish(.failure(handle.currentStopReason ?? OnlineInstallerError.cancelled))
+            } else {
+                finish(.failure(error))
+            }
+        } else {
+            onProgress(written, sessionWritten)
+            finish(.success(sessionWritten))
+        }
     }
 }

@@ -170,6 +170,27 @@ int hub_system_language(void)
 void hub_exit_lock(void) {}
 void hub_exit_unlock(void) {}
 
+bool hub_thread_create(pthread_t *tid, void *(*fn)(void *), void *arg)
+{
+    if (!tid || !fn)
+        return false;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return false;
+    (void)pthread_attr_setstacksize(&attr, 512u * 1024u);
+    int rc = pthread_create(tid, &attr, fn, arg);
+    pthread_attr_destroy(&attr);
+    return rc == 0;
+}
+
+static bool g_romfs_mounted;
+bool hub_romfs_mount(void) { g_romfs_mounted = true; return true; }
+void hub_romfs_unmount(void) { g_romfs_mounted = false; }
+bool hub_romfs_is_mounted(void) { return g_romfs_mounted; }
+
+void hub_lifecycle_init(void) {}
+void hub_lifecycle_fini(void) {}
+
 static pthread_mutex_t g_life_mtx = PTHREAD_MUTEX_INITIALIZER;
 static HubLifecycleNode *g_life_head = NULL;
 

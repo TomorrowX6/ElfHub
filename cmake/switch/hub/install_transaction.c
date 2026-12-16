@@ -22,12 +22,15 @@ bool hub_install_relative_path(const char *rel)
         const char *seg = p;
         while (*p && *p != '/') {
             unsigned char c = (unsigned char)*p;
-            if (c == '\\' || c < 0x20 || c == 0x7f)
+            if (c == '\\' || c < 0x20 || c == 0x7f ||
+                c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|')
                 return false;
             ++p;
         }
         size_t slen = (size_t)(p - seg);
         if (slen == 0 || (slen == 1 && seg[0] == '.') || (slen == 2 && seg[0] == '.' && seg[1] == '.'))
+            return false;
+        if (seg[slen - 1] == '.' || seg[slen - 1] == ' ')
             return false;
         if (*p == '/')
             ++p;
@@ -114,26 +117,54 @@ void hub_install_abort(HubInstallTx *tx)
     tx->active = false;
 }
 
-static bool recover_engine_dir(const char *games_dir)
+static bool collect_matching_paths(const char *games_dir, bool journals, char ***out_paths, size_t *out_count)
 {
+    *out_paths = NULL;
+    *out_count = 0;
     DIR *dir = opendir(games_dir);
     if (!dir)
         return errno == ENOENT;
-    bool ok = true;
+    char **list = NULL;
+    size_t count = 0, cap = 0;
     struct dirent *ent;
-    char paths[32][HUB_PATH_SIZE];
-    size_t count = 0;
-
-    /* Step 1: Roll back any incomplete journaled swap */
-    while ((ent = readdir(dir)) != NULL && count < 32) {
-        if (!strncmp(ent->d_name, ".tx-", 4)) {
-            int n = snprintf(paths[count], HUB_PATH_SIZE, "%s/%s", games_dir, ent->d_name);
-            if (n > 0 && (size_t)n < HUB_PATH_SIZE)
-                ++count;
+    while ((ent = readdir(dir)) != NULL) {
+        bool match = journals
+            ? (!strncmp(ent->d_name, ".tx-", 4))
+            : (!strncmp(ent->d_name, ".staging-", 9) || !strncmp(ent->d_name, ".backup-", 8));
+        if (!match)
+            continue;
+        char full[HUB_PATH_SIZE];
+        int n = snprintf(full, sizeof(full), "%s/%s", games_dir, ent->d_name);
+        if (n <= 0 || (size_t)n >= sizeof(full))
+            continue;
+        if (count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            char **grown = realloc(list, next * sizeof(*grown));
+            if (!grown)
+                break;
+            list = grown;
+            cap = next;
         }
+        char *dup = strdup(full);
+        if (!dup)
+            break;
+        list[count++] = dup;
     }
     closedir(dir);
+    *out_paths = list;
+    *out_count = count;
+    return true;
+}
 
+static bool recover_engine_dir(const char *games_dir)
+{
+    char **paths = NULL;
+    size_t count = 0;
+    if (!collect_matching_paths(games_dir, true, &paths, &count))
+        return false;
+    bool ok = true;
+
+    /* Step 1: Roll back any incomplete journaled swap */
     for (size_t i = 0; i < count; ++i) {
         FILE *fp = fopen(paths[i], "rb");
         if (fp) {
@@ -154,25 +185,20 @@ static bool recover_engine_dir(const char *games_dir)
                 hub_remove_tree(backup);
         }
         unlink(paths[i]);
+        free(paths[i]);
     }
+    free(paths);
+    paths = NULL;
+    count = 0;
 
     /* Step 2: Sweep orphaned .staging-* and .backup-* directories */
-    dir = opendir(games_dir);
-    if (!dir)
-        return ok;
-    count = 0;
-    while ((ent = readdir(dir)) != NULL && count < 32) {
-        if (!strncmp(ent->d_name, ".staging-", 9) || !strncmp(ent->d_name, ".backup-", 8)) {
-            int n = snprintf(paths[count], HUB_PATH_SIZE, "%s/%s", games_dir, ent->d_name);
-            if (n > 0 && (size_t)n < HUB_PATH_SIZE)
-                ++count;
+    if (collect_matching_paths(games_dir, false, &paths, &count)) {
+        for (size_t i = 0; i < count; ++i) {
+            if (!hub_remove_tree(paths[i]))
+                ok = false;
+            free(paths[i]);
         }
-    }
-    closedir(dir);
-
-    for (size_t i = 0; i < count; ++i) {
-        if (!hub_remove_tree(paths[i]))
-            ok = false;
+        free(paths);
     }
     return ok;
 }
@@ -182,6 +208,15 @@ bool hub_install_recover(const char *root)
     if (!root)
         return false;
     bool ok = true;
+    /* Sweep orphaned local import staging workspace if present */
+    char import_work[HUB_PATH_SIZE];
+    if ((size_t)snprintf(import_work, sizeof(import_work), "%s/.import-work", root) < sizeof(import_work)) {
+        struct stat st;
+        if (lstat(import_work, &st) == 0) {
+            if (!hub_remove_tree(import_work))
+                ok = false;
+        }
+    }
     for (unsigned e = 0; e < HUB_ENGINE_COUNT; ++e) {
         char games_dir[HUB_PATH_SIZE];
         int n = snprintf(games_dir, sizeof(games_dir), "%s/%s/games", root, hub_engines[e].id);

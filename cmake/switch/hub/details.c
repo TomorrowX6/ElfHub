@@ -2,8 +2,10 @@
 #include "fs_util.h"
 #include "platform.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 enum {
     ROW_PLAY = 0,
@@ -15,10 +17,16 @@ enum {
 };
 
 static const char *const ai5_editions[] = {
-    "", "yuno", "yuno-eng", "doukyuusei", "doukyuusei2", "doukyuusei2-dl",
-    "kakyuusei", "kakyuusei2", "isaku", "shuusaku", "kisaku", "kisaku-anim",
-    "shangrlia", "shangrlia2", "beyond", "refrain_blue", "hanatohebi",
-    "datsuijan2", "datsuijan3", "aishimai", "dragon_knight4", "words_worth"
+    "",
+    "aishimai", "allstars", "beyond",
+    "datsuijan2", "datsuijan3",
+    "doukyuusei", "doukyuusei-2008", "doukyuusei2", "doukyuusei2-dl", "doushuusei",
+    "dragon_knight4", "elle", "hagesaku", "hanatohebi", "hyakki",
+    "isaku", "kakyuusei", "kakyuusei2", "kawarazakike",
+    "kisaku", "kisaku-anim", "koihime", "nonomura",
+    "raimuiro_ryuukitan_x", "raimuiro_senkitan", "refrain_blue",
+    "shangrlia", "shangrlia2", "shuusaku", "tousaku",
+    "words_worth", "yukinojou", "yukinojou2", "yuno", "yuno-eng"
 };
 #define AI5_EDITION_COUNT (sizeof(ai5_editions) / sizeof(*ai5_editions))
 
@@ -149,23 +157,32 @@ static void draw(HubApp *app, size_t *focus, const HubGame *game)
 
 static bool copy_instance(HubApp *app, const HubGame *game)
 {
-    char src[HUB_PATH_SIZE], dst[HUB_PATH_SIZE], copy_name[HUB_NAME_SIZE];
+    char src[HUB_PATH_SIZE] = {0}, dst[HUB_PATH_SIZE] = {0}, copy_name[HUB_NAME_SIZE] = {0};
     if (!hub_game_path(hub_root(), game, src))
         return false;
     bool found = false;
+    hub_exit_lock();
     for (int i = 2; i < 100; ++i) {
         int cn = snprintf(copy_name, sizeof(copy_name), "%.480s (%d)", game->name, i);
         if (cn <= 0 || (size_t)cn >= sizeof(copy_name))
-            continue;
+            break;
         HubGame cand;
-        if (hub_game_init(&cand, game->engine, copy_name) &&
-            hub_game_path(hub_root(), &cand, dst)) {
-            if (hub_copy_dir(src, dst) == 0) {
-                found = true;
-                break;
-            }
+        if (!hub_game_init(&cand, game->engine, copy_name) ||
+            !hub_game_path(hub_root(), &cand, dst))
+            break;
+        struct stat st;
+        if (lstat(dst, &st) == 0)
+            continue;
+        if (errno != ENOENT)
+            break;
+        if (hub_copy_dir(src, dst) == 0) {
+            found = true;
+            break;
         }
+        if (errno != EEXIST)
+            break;
     }
+    hub_exit_unlock();
     if (!found) {
         hub_dialog(app, hub_tr("复制失败", "複製に失敗しました", "Copy failed"),
                    hub_tr("请检查剩余空间与 SD 卡权限。", "空き容量と書き込み権限を確認してください。", "Check free space and storage permissions."));
@@ -238,7 +255,7 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
             if (!g_delete_armed) {
                 g_delete_armed = true;
             } else {
-                char dir[HUB_PATH_SIZE];
+                char dir[HUB_PATH_SIZE] = {0};
                 hub_exit_lock();
                 bool ok = hub_game_path(hub_root(), game, dir) && hub_remove_tree(dir);
                 hub_exit_unlock();
@@ -247,7 +264,8 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
                     hub_toast(app, hub_tr("已删除游戏（存档已保留）", "削除しました（セーブは保持）", "Deleted game (saves kept)"));
                     hub_pop(app);
                 } else {
-                    hub_dialog(app, hub_tr("删除失败", "削除に失敗しました", "Delete failed"), dir);
+                    hub_dialog(app, hub_tr("删除失败", "削除に失敗しました", "Delete failed"),
+                               dir[0] ? dir : game->name);
                 }
                 g_delete_armed = false;
             }
@@ -276,9 +294,11 @@ static void encoding_draw(HubApp *app, size_t *focus, const HubGame *game)
 
 static bool encoding_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
+    if (*focus >= HUB_ENCODING_COUNT)
+        *focus = (size_t)g_encoding < HUB_ENCODING_COUNT ? (size_t)g_encoding : 0;
     if (event != HUB_CONFIRM)
         return hub_move_focus(focus, HUB_ENCODING_COUNT, 1, 5, event);
-    char dir[HUB_PATH_SIZE];
+    char dir[HUB_PATH_SIZE] = {0};
     HubTextEncoding next = (HubTextEncoding)*focus;
     if (hub_game_path(hub_root(), game, dir) && hub_game_encoding_set(dir, next)) {
         g_encoding = next;
@@ -312,9 +332,11 @@ static void edition_draw(HubApp *app, size_t *focus, const HubGame *game)
 
 static bool edition_input(HubApp *app, size_t *focus, const HubGame *game, HubInput event)
 {
+    if (*focus >= AI5_EDITION_COUNT)
+        *focus = 0;
     if (event != HUB_CONFIRM)
         return hub_move_focus(focus, AI5_EDITION_COUNT, 1, 5, event);
-    char dir[HUB_PATH_SIZE];
+    char dir[HUB_PATH_SIZE] = {0};
     const char *ed = ai5_editions[*focus];
     if (hub_game_path(hub_root(), game, dir) && hub_game_ai5_edition_set(dir, ed)) {
         snprintf(g_edition, sizeof(g_edition), "%s", ed);

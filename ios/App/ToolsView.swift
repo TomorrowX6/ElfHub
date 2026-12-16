@@ -7,8 +7,9 @@ struct ToolsView: View {
     @State private var logsBytes: Int64 = 0
     @State private var cacheBytes: Int64 = 0
     @State private var fonts: [URL] = []
-    @State private var defaultFontPath: String? = GameSettingsStore.defaultFontPath()
+    @State private var defaultFontName: String? = GameSettingsStore.defaultFontName()
     @State private var importingFont = false
+    @State private var isExportingLogs = false
     @State private var shareURL: URL?
     @State private var statusMessage: String?
 
@@ -33,27 +34,27 @@ struct ToolsView: View {
 
                 Button {
                     GameSettingsStore.setDefaultFontPath(nil)
-                    defaultFontPath = nil
+                    defaultFontName = nil
                 } label: {
                     HStack {
                         Text(hubText("tools.system_font"))
                         Spacer()
-                        if defaultFontPath == nil {
+                        if defaultFontName == nil {
                             Image(systemName: "checkmark").foregroundColor(HubTheme.primary)
                         }
                     }
                 }
                 .foregroundColor(HubTheme.primaryText)
 
-                ForEach(fonts, id: \.path) { url in
+                ForEach(fonts, id: \.lastPathComponent) { url in
                     Button {
-                        GameSettingsStore.setDefaultFontPath(url.path)
-                        defaultFontPath = url.path
+                        GameSettingsStore.setDefaultFontPath(url.lastPathComponent)
+                        defaultFontName = url.lastPathComponent
                     } label: {
                         HStack {
                             Text(url.lastPathComponent)
                             Spacer()
-                            if defaultFontPath == url.path {
+                            if defaultFontName == url.lastPathComponent {
                                 Image(systemName: "checkmark").foregroundColor(HubTheme.primary)
                             }
                         }
@@ -61,15 +62,19 @@ struct ToolsView: View {
                     .foregroundColor(HubTheme.primaryText)
                 }
                 .onDelete { offsets in
-                    for idx in offsets {
-                        let url = fonts[idx]
-                        if defaultFontPath == url.path {
-                            GameSettingsStore.setDefaultFontPath(nil)
-                            defaultFontPath = nil
-                        }
-                        try? FileManager.default.removeItem(at: url)
+                    let toDelete = offsets.map { fonts[$0] }
+                    for url in toDelete where defaultFontName == url.lastPathComponent {
+                        GameSettingsStore.setDefaultFontPath(nil)
+                        defaultFontName = nil
                     }
-                    reload()
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        for url in toDelete {
+                            try? FileManager.default.removeItem(at: url)
+                        }
+                        DispatchQueue.main.async {
+                            reload()
+                        }
+                    }
                 }
             }
 
@@ -87,8 +92,13 @@ struct ToolsView: View {
                 Button {
                     exportDiagnosticBundle()
                 } label: {
-                    Label(hubText("tools.share_logs"), systemImage: "square.and.arrow.up")
+                    HStack {
+                        Label(hubText("tools.share_logs"), systemImage: "square.and.arrow.up")
+                        Spacer()
+                        if isExportingLogs { ProgressView() }
+                    }
                 }
+                .disabled(isExportingLogs)
             }
 
             if let statusMessage {
@@ -128,14 +138,15 @@ struct ToolsView: View {
     }
 
     private func reload() {
-        fonts = HubPaths.availableFonts()
-        defaultFontPath = GameSettingsStore.defaultFontPath()
+        defaultFontName = GameSettingsStore.defaultFontName()
         DispatchQueue.global(qos: .utility).async {
+            let f = HubPaths.availableFonts()
             let g = HubPaths.directorySize(at: HubPaths.gamesDir)
             let s = HubPaths.directorySize(at: HubPaths.savesDir)
             let l = HubPaths.directorySize(at: HubPaths.logsDir)
             let c = HubPaths.directorySize(at: HubPaths.tempDir)
             DispatchQueue.main.async {
+                fonts = f
                 gamesBytes = g
                 savesBytes = s
                 logsBytes = l
@@ -145,46 +156,70 @@ struct ToolsView: View {
     }
 
     private func clearTempCache() {
-        try? FileManager.default.removeItem(at: HubPaths.tempDir)
-        URLCache.shared.removeAllCachedResponses()
-        statusMessage = hubText("tools.cache_cleared")
-        reload()
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? FileManager.default.removeItem(at: HubPaths.tempDir)
+            HubPaths.cleanupOrphanStagingDirs()
+            URLCache.shared.removeAllCachedResponses()
+            DispatchQueue.main.async {
+                statusMessage = hubText("tools.cache_cleared")
+                reload()
+            }
+        }
     }
 
     private func importFont(_ url: URL) {
-        let granted = url.startAccessingSecurityScopedResource()
-        defer { if granted { url.stopAccessingSecurityScopedResource() } }
-        HubPaths.ensureBaseDirectories()
-        let dest = HubPaths.fontsDir.appendingPathComponent(url.lastPathComponent)
-        do {
-            if FileManager.default.fileExists(atPath: dest.path) {
-                try FileManager.default.removeItem(at: dest)
+        let fileName = url.lastPathComponent
+        DispatchQueue.global(qos: .userInitiated).async {
+            let granted = url.startAccessingSecurityScopedResource()
+            defer { if granted { url.stopAccessingSecurityScopedResource() } }
+            HubPaths.ensureBaseDirectories()
+            let dest = HubPaths.fontsDir.appendingPathComponent(fileName)
+            do {
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try FileManager.default.removeItem(at: dest)
+                }
+                try FileManager.default.copyItem(at: url, to: dest)
+                DispatchQueue.main.async {
+                    GameSettingsStore.setDefaultFontPath(fileName)
+                    defaultFontName = fileName
+                    statusMessage = hubText("tools.font_imported", fileName)
+                    reload()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    statusMessage = error.localizedDescription
+                }
             }
-            try FileManager.default.copyItem(at: url, to: dest)
-            GameSettingsStore.setDefaultFontPath(dest.path)
-            statusMessage = hubText("tools.font_imported", url.lastPathComponent)
-            reload()
-        } catch {
-            statusMessage = error.localizedDescription
         }
     }
 
     private func exportDiagnosticBundle() {
-        var entries: [SaveZip.Entry] = []
-        for file in [HubPaths.engineLogFile, HubPaths.crashLogFile] {
-            if let data = try? Data(contentsOf: file), !data.isEmpty {
-                entries.append(SaveZip.Entry(name: file.lastPathComponent, data: data))
+        guard !isExportingLogs else { return }
+        isExportingLogs = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            var entries: [SaveZip.Entry] = []
+            for file in [HubPaths.engineLogFile, HubPaths.crashLogFile] {
+                if let data = try? Data(contentsOf: file), !data.isEmpty {
+                    entries.append(SaveZip.Entry(name: file.lastPathComponent, data: data))
+                }
             }
-        }
-        guard !entries.isEmpty else {
-            statusMessage = hubText("tools.no_logs")
-            return
-        }
-        let dir = HubPaths.tempDir.appendingPathComponent("diag", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let out = dir.appendingPathComponent("ElfHub_logs.zip")
-        if (try? SaveZip.write(entries, to: out)) != nil {
-            shareURL = out
+            guard !entries.isEmpty else {
+                DispatchQueue.main.async {
+                    isExportingLogs = false
+                    statusMessage = hubText("tools.no_logs")
+                }
+                return
+            }
+            let dir = HubPaths.tempDir.appendingPathComponent("diag", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let out = dir.appendingPathComponent("ElfHub_logs.zip")
+            let resultURL: URL? = (try? SaveZip.write(entries, to: out)) != nil ? out : nil
+            DispatchQueue.main.async {
+                isExportingLogs = false
+                if let resultURL {
+                    shareURL = resultURL
+                }
+            }
         }
     }
 }
@@ -193,6 +228,7 @@ struct LogViewerScreen: View {
     let title: String
     let url: URL
     @State private var content = ""
+    @State private var logExists = false
     @State private var sharing = false
 
     var body: some View {
@@ -206,18 +242,32 @@ struct LogViewerScreen: View {
         .navigationTitle(title)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if FileManager.default.fileExists(atPath: url.path) {
+                if logExists {
                     Button { sharing = true } label: { Image(systemName: "square.and.arrow.up") }
                     Button(role: .destructive) {
-                        try? FileManager.default.removeItem(at: url)
-                        content = ""
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            try? FileManager.default.removeItem(at: url)
+                            DispatchQueue.main.async {
+                                content = ""
+                                logExists = false
+                            }
+                        }
                     } label: { Image(systemName: "trash") }
                 }
             }
         }
-        .onAppear {
-            if let raw = try? String(contentsOf: url, encoding: .utf8) {
-                content = raw.count > 65_536 ? String(raw.suffix(65_536)) : raw
+        .task(id: url) {
+            let loaded: (String, Bool) = await Task.detached(priority: .userInitiated) {
+                let exists = FileManager.default.fileExists(atPath: url.path)
+                guard exists, let raw = try? String(contentsOf: url, encoding: .utf8) else {
+                    return ("", exists)
+                }
+                let clipped = raw.count > 65_536 ? String(raw.suffix(65_536)) : raw
+                return (clipped, true)
+            }.value
+            if !Task.isCancelled {
+                content = loaded.0
+                logExists = loaded.1
             }
         }
         .sheet(isPresented: $sharing) {

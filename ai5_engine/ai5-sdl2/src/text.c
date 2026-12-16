@@ -45,8 +45,8 @@ extern unsigned char font_noto[];
 extern unsigned int  font_noto_len;
 #endif
 #ifdef EMBED_TAHOMA
-extern unsigned char font_tahoma[];
-extern unsigned int  font_tahoma_len;
+extern const unsigned char font_tahoma[];
+extern const unsigned int  font_tahoma_len;
 #endif
 
 struct font {

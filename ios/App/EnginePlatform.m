@@ -20,6 +20,7 @@
 
 static __weak UIWindow *g_launcher_window = nil;
 static __weak UIWindow *g_game_window = nil;
+static __weak UIWindow *g_closing_window = nil;
 static UIInterfaceOrientationMask g_restore_orientation_mask = UIInterfaceOrientationMaskAllButUpsideDown;
 
 static void (*g_background_hook)(int background) = NULL;
@@ -31,9 +32,12 @@ static ElfHubRuntimeStateBlock g_runtime_state = nil;
 static ElfHubRuntimeDetachBlock g_runtime_detach = nil;
 
 static id g_inactive_observer = nil;
+static id g_background_observer = nil;
+static id g_foreground_observer = nil;
 static id g_active_observer = nil;
 static id g_audio_interrupt_observer = nil;
 static id g_audio_route_observer = nil;
+static id g_audio_reset_observer = nil;
 
 static UIWindow *find_active_key_window(void)
 {
@@ -76,12 +80,32 @@ static UIInterfaceOrientationMask orientation_mask_for(UIInterfaceOrientation or
     }
 }
 
+static void pause_active_sdl_audio(void)
+{
+    if (!SDL_WasInit(SDL_INIT_AUDIO)) {
+        return;
+    }
+    for (SDL_AudioDeviceID dev = 1; dev <= 16; dev++) {
+        if (SDL_GetAudioDeviceStatus(dev) == SDL_AUDIO_PLAYING) {
+            SDL_PauseAudioDevice(dev, 1);
+        }
+    }
+}
+
 static void remove_scene_observers(void)
 {
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     if (g_inactive_observer) {
         [center removeObserver:g_inactive_observer];
         g_inactive_observer = nil;
+    }
+    if (g_background_observer) {
+        [center removeObserver:g_background_observer];
+        g_background_observer = nil;
+    }
+    if (g_foreground_observer) {
+        [center removeObserver:g_foreground_observer];
+        g_foreground_observer = nil;
     }
     if (g_active_observer) {
         [center removeObserver:g_active_observer];
@@ -94,6 +118,10 @@ static void remove_scene_observers(void)
     if (g_audio_route_observer) {
         [center removeObserver:g_audio_route_observer];
         g_audio_route_observer = nil;
+    }
+    if (g_audio_reset_observer) {
+        [center removeObserver:g_audio_reset_observer];
+        g_audio_reset_observer = nil;
     }
 }
 
@@ -218,9 +246,15 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
     if (g_launcher_window.windowScene) {
         native.windowScene = g_launcher_window.windowScene;
     }
+    if (native.windowScene) {
+        native.frame = native.windowScene.coordinateSpace.bounds;
+    }
     g_game_window = native;
+    g_closing_window = native;
     native.windowLevel = UIWindowLevelNormal + 1;
     [native makeKeyAndVisible];
+    [native setNeedsLayout];
+    [native layoutIfNeeded];
     request_landscape(native);
 
     remove_scene_observers();
@@ -232,6 +266,7 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
                                                queue:nil
                                           usingBlock:^(NSNotification *notification) {
         (void)notification;
+        SDL_OnApplicationWillResignActive();
         if (SDL_GL_GetCurrentContext()) {
             glFinish();
         }
@@ -240,11 +275,28 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
         }
     }];
 
+    g_background_observer = [center addObserverForName:UISceneDidEnterBackgroundNotification
+                                                object:targetScene
+                                                 queue:nil
+                                            usingBlock:^(NSNotification *notification) {
+        (void)notification;
+        SDL_OnApplicationDidEnterBackground();
+    }];
+
+    g_foreground_observer = [center addObserverForName:UISceneWillEnterForegroundNotification
+                                                object:targetScene
+                                                 queue:nil
+                                            usingBlock:^(NSNotification *notification) {
+        (void)notification;
+        SDL_OnApplicationWillEnterForeground();
+    }];
+
     g_active_observer = [center addObserverForName:UISceneDidActivateNotification
                                             object:targetScene
                                              queue:nil
                                         usingBlock:^(NSNotification *notification) {
         (void)notification;
+        SDL_OnApplicationDidBecomeActive();
         UIWindow *win = g_game_window;
         if (win) {
             if (@available(iOS 16.0, *)) {
@@ -269,26 +321,56 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
     }];
 
     g_audio_interrupt_observer = [center addObserverForName:AVAudioSessionInterruptionNotification
-                                                     object:nil
+                                                     object:AVAudioSession.sharedInstance
                                                       queue:NSOperationQueue.mainQueue
                                                  usingBlock:^(NSNotification *notification) {
         NSNumber *type = notification.userInfo[AVAudioSessionInterruptionTypeKey];
-        if (type && type.unsignedIntegerValue == AVAudioSessionInterruptionTypeEnded) {
-            NSError *audioErr = nil;
-            [AVAudioSession.sharedInstance setActive:YES error:&audioErr];
-            if (g_audio_retry_hook) {
-                g_audio_retry_hook();
+        if (!type) {
+            return;
+        }
+        AVAudioSessionInterruptionType interruptType = (AVAudioSessionInterruptionType)type.unsignedIntegerValue;
+        if (interruptType == AVAudioSessionInterruptionTypeBegan) {
+            pause_active_sdl_audio();
+        } else if (interruptType == AVAudioSessionInterruptionTypeEnded) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+                NSError *audioErr = nil;
+                [AVAudioSession.sharedInstance setActive:YES error:&audioErr];
+                if (g_audio_retry_hook) {
+                    g_audio_retry_hook();
+                }
             }
         }
     }];
 
     g_audio_route_observer = [center addObserverForName:AVAudioSessionRouteChangeNotification
-                                                 object:nil
+                                                 object:AVAudioSession.sharedInstance
+                                                  queue:NSOperationQueue.mainQueue
+                                             usingBlock:^(NSNotification *notification) {
+        NSNumber *reasonNum = notification.userInfo[AVAudioSessionRouteChangeReasonKey];
+        if (!reasonNum) {
+            return;
+        }
+        AVAudioSessionRouteChangeReason reason = (AVAudioSessionRouteChangeReason)reasonNum.unsignedIntegerValue;
+        if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
+            reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
+            reason == AVAudioSessionRouteChangeReasonRouteConfigurationChange) {
+            if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive && g_audio_retry_hook) {
+                g_audio_retry_hook();
+            }
+        }
+    }];
+
+    g_audio_reset_observer = [center addObserverForName:AVAudioSessionMediaServicesWereResetNotification
+                                                 object:AVAudioSession.sharedInstance
                                                   queue:NSOperationQueue.mainQueue
                                              usingBlock:^(NSNotification *notification) {
         (void)notification;
-        if (g_audio_retry_hook) {
-            g_audio_retry_hook();
+        if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            NSError *audioErr = nil;
+            [AVAudioSession.sharedInstance setActive:YES error:&audioErr];
+            if (g_audio_retry_hook) {
+                g_audio_retry_hook();
+            }
         }
     }];
 
@@ -305,6 +387,7 @@ void elfhub_ios_end_window(struct SDL_Window *window)
     }
     remove_scene_observers();
     if (g_game_window) {
+        g_closing_window = g_game_window;
         g_game_window.hidden = YES;
         g_game_window = nil;
     }
@@ -321,8 +404,15 @@ void elfhub_ios_end_game(void)
     elfhub_ios_set_runtime_callbacks(nil, nil, nil, nil);
 
     if (g_game_window) {
+        g_closing_window = g_game_window;
         g_game_window.hidden = YES;
         g_game_window = nil;
+    }
+    UIWindow *closing = g_closing_window;
+    if (closing) {
+        closing.hidden = YES;
+        closing.windowScene = nil;
+        g_closing_window = nil;
     }
 
     SDL_iPhoneSetEventPump(SDL_FALSE);

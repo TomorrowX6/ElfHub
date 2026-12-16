@@ -119,6 +119,7 @@ set(new_present [=[    /* ElfHub: SDL is hosted by a scene-based SwiftUI applica
 
     [alert dismissViewControllerAnimated:NO completion:nil];
     alertwindow.hidden = YES;
+    alertwindow.windowScene = nil;
     if (previousKeyWindow.windowScene == scene && !previousKeyWindow.hidden) {
         [previousKeyWindow makeKeyWindow];
     }

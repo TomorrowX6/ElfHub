@@ -1,6 +1,8 @@
 #include "hub.h"
+#include "fs_util.h"
 #include "install_transaction.h"
 #include "online_download.h"
+#include "online_install.h"
 #include "platform.h"
 #include "support_files.h"
 #include "update_screen.h"
@@ -243,13 +245,17 @@ static void record_launch_error(HubApp *app, const HubGame *game, const char *ti
 
 void hub_launch(HubApp *app, const HubGame *game)
 {
-    if (hub_online_worker_busy() || hub_webdav_worker_busy()) {
+    if (hub_online_worker_busy() || hub_webdav_worker_busy() ||
+        hub_import_worker_busy() || hub_mods_worker_busy() || hub_update_install_busy()) {
         hub_dialog(app, hub_tr("无法启动游戏", "ゲームを起動できません", "Cannot start game"),
-                   hub_tr("后台在线任务正在运行，请等待完成或取消后再启动游戏。",
-                          "オンライン処理が進行中です。完了またはキャンセルしてから起動してください。",
-                          "An online task is still running. Wait or cancel before launching."));
+                   hub_tr("后台任务正在运行，请等待完成或取消后再启动游戏。",
+                          "バックグラウンド処理が進行中です。完了またはキャンセルしてから起動してください。",
+                          "A background task is still running. Wait or cancel before launching."));
         return;
     }
+    /* Cancel & join lightweight background checks cleanly before handing off to engine NRO. */
+    hub_update_cancel_and_join();
+    hub_online_catalog_cancel_and_join();
     hub_webdav_sync_before_launch(hub_root(), game);
     char error[160] = {0};
     if (!hub_launch_game(app, game, error)) {
@@ -291,8 +297,13 @@ void hub_library_heading(HubApp *app, const char *subtitle, bool online_focused)
     Picker *p = &app->picker;
     picker_panel(p, 64, 122, 1152, 58, 14, online_focused ? PICKER_COL_PRIMARY(p) : PICKER_COL_OUTLINE(p));
     picker_panel(p, 66, 124, 1148, 54, 12, online_focused ? PICKER_COL_CHIP(p) : PICKER_COL_SURFACE(p));
-    picker_label(p, 88, 160, 850, 27, PICKER_COL_INK(p),
-                 hub_tr("在线下载  (44 款 Elf 作品目录)", "オンラインダウンロード (全44作品)", "Online Catalog (44 Elf Titles)"));
+    char catalog_banner[128];
+    snprintf(catalog_banner, sizeof(catalog_banner),
+             hub_tr("在线下载  (%zu 款 Elf 作品目录)",
+                    "オンラインダウンロード (全%zu作品)",
+                    "Online Catalog (%zu Elf Titles)"),
+             hub_online_catalog_count());
+    picker_label(p, 88, 160, 850, 27, PICKER_COL_INK(p), catalog_banner);
     picker_label(p, 938, 159, 1192, 20, PICKER_COL_PRIMARY(p),
                  hub_tr("浏览目录  >", "カタログを見る  >", "Browse catalog  >"));
     picker_label(p, 64, 226, 370, 36, PICKER_COL_INK(p), hub_tr("我的游戏", "ゲーム一覧", "Your games"));
@@ -441,7 +452,7 @@ static void draw_frame(HubApp *app)
     app->loaded_artwork = false;
     Picker *p = &app->picker;
     picker_begin(p, false);
-    for (int y = 0; y < PICKER_HEIGHT; ++y) {
+    for (int y = 107; y < 628; ++y) {
         picker_panel(p, 0, y, PICKER_WIDTH, 1, 0,
                      picker_mix(p->theme.bg_top, p->theme.bg_bottom, (unsigned)(y * 255 / PICKER_HEIGHT)));
     }
@@ -517,25 +528,26 @@ static void sync_async_dirty(HubApp *app)
 
 int main(int argc, char **argv)
 {
+    hub_set_nro_dir_from_argv0(argc > 0 ? argv[0] : NULL);
     elfhub_switch_crash_set_tag("ElfHub");
 #ifndef ELFHUB_LINUX
-    if (R_FAILED(romfsInit())) {
+    if (!hub_romfs_mount()) {
         elfhub_switch_show_fatal_error("ElfHub", "Failed to mount ROMFS.");
         return 1;
     }
 #else
     hub_platform_install_signals();
 #endif
+    hub_lifecycle_init();
     static HubApp app;
     int status = 1;
     if (!picker_open(&app.picker)) {
+        picker_close(&app.picker);
         elfhub_switch_show_fatal_error("ElfHub", "Failed to initialize display or system fonts.");
         goto finish;
     }
 
     g_https_ready = (curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK);
-    if (g_https_ready)
-        atexit(curl_global_cleanup);
 
     char logo_path[HUB_PATH_SIZE];
     app.logo = hub_asset_path(logo_path, "elfhub.png") ? picker_art_load(logo_path, 58, 58) : NULL;
@@ -553,7 +565,7 @@ int main(int argc, char **argv)
                                "Settings reset to defaults"));
     }
 
-    bool root_ok = !mkdir(hub_root(), 0777) || errno == EEXIST;
+    bool root_ok = hub_mkdir_p(hub_root());
 #ifndef ELFHUB_LINUX
     if (root_ok)
         (void)hub_sync_shared_switch_assets();
@@ -591,7 +603,9 @@ int main(int argc, char **argv)
     app.last_redraw_gen = hub_redraw_generation();
 
 #ifndef ELFHUB_LINUX
-    const u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
+    const u64 directions = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right |
+                           HidNpadButton_StickLUp | HidNpadButton_StickLDown |
+                           HidNpadButton_StickLLeft | HidNpadButton_StickLRight;
     const struct { u64 button; HubInput event; } inputs[] = {
         {HidNpadButton_B | HidNpadButton_Plus, HUB_BACK},
         {HidNpadButton_A, HUB_CONFIRM},
@@ -625,15 +639,18 @@ int main(int argc, char **argv)
                 break;
             }
         }
+        bool drew = false;
         if (app.running) {
             sync_async_dirty(&app);
             if (app.dirty || app.artwork_pending) {
                 app.dirty = false;
                 app.artwork_pending = false;
                 draw_frame(&app);
+                drew = true;
             }
         }
-        svcSleepThread(16000000);
+        if (!drew)
+            svcSleepThread(16000000);
     }
 #else
     while (app.running && !hub_platform_quit_requested()) {
@@ -657,29 +674,40 @@ int main(int argc, char **argv)
                 }
             }
         }
+        bool drew = false;
         if (app.running) {
             sync_async_dirty(&app);
             if (app.dirty || app.artwork_pending) {
                 app.dirty = false;
                 app.artwork_pending = false;
                 draw_frame(&app);
+                drew = true;
             }
         }
-        SDL_Delay(16);
+        if (!drew)
+            SDL_Delay(16);
     }
 #endif
-    hub_lifecycle_notify_exit();
     status = 0;
 
 finish:
-    hub_stop_update_check();
+    hub_lifecycle_notify_exit();
+    hub_update_cancel_and_join();
+    online_install_cancel_and_join();
+    hub_online_catalog_cancel_and_join();
+    hub_import_cancel_and_join();
+    hub_webdav_cancel_and_join();
+    hub_mods_cancel_and_join();
     hub_details_invalidate();
     clear_artwork(&app);
     free(app.logo);
     hub_library_free(&app.library);
     picker_close(&app.picker);
-#ifndef ELFHUB_LINUX
-    romfsExit();
-#endif
+    hub_romfs_unmount();
+    hub_lifecycle_fini();
+    if (g_https_ready) {
+        curl_global_cleanup();
+        g_https_ready = false;
+    }
     return status;
 }

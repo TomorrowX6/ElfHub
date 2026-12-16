@@ -10,6 +10,7 @@ final class RuntimeGameSession {
 
     private weak var gameWindow: UIWindow?
     private weak var overlay: RuntimeGamepadView?
+    private var detached = false
     private var skipActive = false
     private var autoActive = false
     private var speedMult = 1
@@ -21,9 +22,12 @@ final class RuntimeGameSession {
     }
 
     func attach(to window: UIWindow) {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let root = window.rootViewController, let hostView = root.view else { return }
+        let install = { [weak self] in
+            guard let self, !self.detached,
+                  let root = window.rootViewController,
+                  let hostView = root.view else { return }
             self.gameWindow = window
+            self.overlay?.teardown()
             self.overlay?.removeFromSuperview()
 
             let view = RuntimeGamepadView(
@@ -44,14 +48,26 @@ final class RuntimeGameSession {
             hostView.addSubview(view)
             self.overlay = view
         }
+        if Thread.isMainThread {
+            install()
+        } else {
+            DispatchQueue.main.async(execute: install)
+        }
     }
 
     func detach() {
-        DispatchQueue.main.async { [weak self] in
-            self?.overlay?.teardown()
-            self?.overlay?.removeFromSuperview()
-            self?.overlay = nil
-            self?.gameWindow = nil
+        detached = true
+        let overlayToClean = overlay
+        overlay = nil
+        gameWindow = nil
+        let cleanup = {
+            overlayToClean?.teardown()
+            overlayToClean?.removeFromSuperview()
+        }
+        if Thread.isMainThread {
+            cleanup()
+        } else {
+            DispatchQueue.main.async(execute: cleanup)
         }
     }
 
@@ -105,6 +121,9 @@ final class RuntimeGamepadView: UIView {
     private var lastTickTime = CACurrentMediaTime()
     private var lastWheelTime = 0.0
     private var menuPresented = false
+    private var isTornDown = false
+    private var isExiting = false
+    private var menuDismissDelegate: MenuDismissDelegate?
 
     init(
         host: UIViewController,
@@ -162,15 +181,34 @@ final class RuntimeGamepadView: UIView {
             name: UIApplication.willResignActiveNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
     }
 
     required init?(coder: NSCoder) { nil }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+        hapticEngine?.stop(completionHandler: nil)
+        hapticEngine = nil
+    }
+
     func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
+        menuPresented = false
+        menuDismissDelegate = nil
         NotificationCenter.default.removeObserver(self)
         releaseAllInputs()
         hapticEngine?.stop(completionHandler: nil)
         hapticEngine = nil
+        if let presented = host?.presentedViewController {
+            presented.dismiss(animated: false, completion: nil)
+        }
     }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
@@ -232,7 +270,8 @@ final class RuntimeGamepadView: UIView {
 
     func toggleVirtualPad() {
         profile.touchEnabled.toggle()
-        GamepadProfiles.save(profile, for: record.id)
+        let targetID: String? = GamepadProfiles.hasOverride(for: record.id) ? record.id : nil
+        GamepadProfiles.save(profile, for: targetID)
         rebuildControls()
     }
 
@@ -544,36 +583,56 @@ final class RuntimeGamepadView: UIView {
         }
     }
 
+    @objc private func appDidBecomeActive() {
+        guard !isTornDown, profile.rumbleEnabled else { return }
+        if let engine = hapticEngine {
+            try? engine.start()
+        } else {
+            prepareHaptics()
+        }
+    }
+
     private func prepareHaptics() {
         hapticEngine?.stop(completionHandler: nil)
         hapticEngine = nil
-        guard profile.rumbleEnabled, let haptics = activeController?.haptics,
+        guard !isTornDown, profile.rumbleEnabled, let haptics = activeController?.haptics,
               let engine = haptics.createEngine(withLocality: .default) else { return }
+        engine.isAutoShutdownEnabled = true
+        engine.resetHandler = { [weak self, weak engine] in
+            guard let self, !self.isTornDown, let engine, self.hapticEngine === engine else { return }
+            try? engine.start()
+        }
         try? engine.start()
         hapticEngine = engine
     }
 
     private func triggerRumble() {
-        guard profile.rumbleEnabled, let hapticEngine else { return }
+        guard !isTornDown, profile.rumbleEnabled, let hapticEngine else { return }
         let intensity = CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.35)
         let sharpness = CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.3)
         let event = CHHapticEvent(eventType: .hapticTransient, parameters: [intensity, sharpness], relativeTime: 0)
         if let pattern = try? CHHapticPattern(events: [event], parameters: []),
            let player = try? hapticEngine.makePlayer(with: pattern) {
-            try? player.start(atTime: CHHapticTimeImmediate)
+            do {
+                try player.start(atTime: CHHapticTimeImmediate)
+            } catch {
+                try? hapticEngine.start()
+                try? player.start(atTime: CHHapticTimeImmediate)
+            }
         }
     }
 
     // MARK: - Quick Menu & Screenshots
 
     @objc private func openQuickMenu() {
-        guard let host, host.presentedViewController == nil else { return }
+        guard !isTornDown, !isExiting, let host, host.presentedViewController == nil else { return }
         releaseAllInputs()
         menuPresented = true
 
         weak var weakPanel: UIViewController?
         let restoreGame: () -> Void = { [weak self, weak window] in
-            self?.menuPresented = false
+            guard let self, !self.isTornDown, !self.isExiting else { return }
+            self.menuPresented = false
             guard let win = window else { return }
             win.makeKeyAndVisible()
             if #available(iOS 16.0, *) {
@@ -593,8 +652,15 @@ final class RuntimeGamepadView: UIView {
             onScreenshot: { [weak self] in
                 self?.takeCleanScreenshot()
             },
-            onDismiss: {
+            onDismiss: { [weak self] in
+                self?.menuDismissDelegate = nil
                 weakPanel?.dismiss(animated: true, completion: restoreGame)
+            },
+            onExitGame: { [weak self] in
+                self?.isExiting = true
+                self?.menuPresented = false
+                self?.menuDismissDelegate = nil
+                weakPanel?.dismiss(animated: false, completion: nil)
             }
         )
         .environment(\.locale, HubLanguage.current.locale)
@@ -602,13 +668,20 @@ final class RuntimeGamepadView: UIView {
         let controller = LandscapeHostingController(rootView: menuView)
         weakPanel = controller
         controller.modalPresentationStyle = .formSheet
+        let dismissDelegate = MenuDismissDelegate { [weak self] in
+            self?.menuDismissDelegate = nil
+            restoreGame()
+        }
+        menuDismissDelegate = dismissDelegate
+        controller.presentationController?.delegate = dismissDelegate
         host.present(controller, animated: true)
     }
 
     func takeCleanScreenshot() {
         HubPaths.ensureBaseDirectories()
         let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd_HHmmss"
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd_HHmmss_SSS"
         let fileName = "\(HubPaths.sanitizeSlug(record.id))_\(fmt.string(from: Date())).bmp"
         let dest = HubPaths.screenshotsDir.appendingPathComponent(fileName)
 
@@ -620,8 +693,23 @@ final class RuntimeGamepadView: UIView {
         showToast(hubText("runtime.screenshot_saved"))
 
         if UserDefaults.standard.bool(forKey: GameSettingsStore.saveScreenshotToPhotosKey) {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
-                guard let img = UIImage(contentsOfFile: dest.path) else { return }
+            DispatchQueue.global(qos: .utility).async {
+                let deadline = Date().addingTimeInterval(3.0)
+                var readyImage: UIImage?
+                while Date() < deadline {
+                    if let data = try? Data(contentsOf: dest), data.count >= 54 {
+                        let declaredSize = Int(data[2])
+                            | (Int(data[3]) << 8)
+                            | (Int(data[4]) << 16)
+                            | (Int(data[5]) << 24)
+                        if declaredSize > 0 && data.count >= declaredSize, let img = UIImage(data: data) {
+                            readyImage = img
+                            break
+                        }
+                    }
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+                guard let img = readyImage else { return }
                 PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
                     guard status == .authorized || status == .limited else { return }
                     PHPhotoLibrary.shared().performChanges {
@@ -655,6 +743,18 @@ final class RuntimeGamepadView: UIView {
                 label.removeFromSuperview()
             }
         }
+    }
+}
+
+private final class MenuDismissDelegate: NSObject, UIAdaptivePresentationControllerDelegate {
+    private let onDismiss: () -> Void
+
+    init(onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+    }
+
+    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        onDismiss()
     }
 }
 

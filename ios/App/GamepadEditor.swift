@@ -8,6 +8,7 @@ struct GamepadEditorView: View {
     @State private var usesOverride = false
     @State private var selectedID: UUID?
     @State private var loaded = false
+    @State private var isDraggingControl = false
 
     var body: some View {
         Form {
@@ -143,11 +144,16 @@ struct GamepadEditorView: View {
         .navigationTitle(hubText("pad.title"))
         .onAppear {
             guard !loaded else { return }
-            loaded = true
             profile = GamepadProfiles.load(for: gameID)
             usesOverride = gameID.map(GamepadProfiles.hasOverride(for:)) ?? false
+            DispatchQueue.main.async {
+                loaded = true
+            }
         }
-        .onChange(of: profile) { _ in persist() }
+        .onChange(of: profile) { _ in
+            guard loaded, !isDraggingControl else { return }
+            persist()
+        }
     }
 
     private func persist() {
@@ -195,9 +201,14 @@ struct GamepadEditorView: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
+                                isDraggingControl = true
                                 selectedID = ctrl.id
                                 ctrl.x = Double(max(0.05, min(0.95, value.location.x / max(1, geo.size.width))))
                                 ctrl.y = Double(max(0.10, min(0.90, value.location.y / max(1, geo.size.height))))
+                            }
+                            .onEnded { _ in
+                                isDraggingControl = false
+                                persist()
                             }
                     )
                 }
@@ -211,9 +222,9 @@ struct GamepadEditorView: View {
     private func controlEditor(control: Binding<PadControl>) -> some View {
         TextField(hubText("pad.control_label"), text: control.title)
         Picker(hubText("pad.control_shape"), selection: control.shape) {
-            Text("Round").tag(PadControl.Shape.round)
-            Text("Square").tag(PadControl.Shape.square)
-            Text("Pill").tag(PadControl.Shape.pill)
+            Text(hubText("pad.shape_round")).tag(PadControl.Shape.round)
+            Text(hubText("pad.shape_square")).tag(PadControl.Shape.square)
+            Text(hubText("pad.shape_pill")).tag(PadControl.Shape.pill)
         }
         if control.wrappedValue.axis != nil {
             Picker(hubText("pad.axis_mode"), selection: Binding(
@@ -260,6 +271,29 @@ private struct ActionPickerFields: View {
         Picker(hubText("pad.action_type"), selection: $action.kind) {
             ForEach(PadAction.Kind.allCases) { kind in
                 Text(hubText(kind.titleKey)).tag(kind)
+            }
+        }
+        .onChange(of: action.kind) { newKind in
+            switch newKind {
+            case .key:
+                if !ElfSdlKey.commonKeys.contains(where: { $0.code == action.code }) {
+                    action.code = ElfSdlKey.returnKey
+                }
+            case .mouse:
+                if action.code != ElfSdlKey.mouseLeft && action.code != ElfSdlKey.mouseRight {
+                    action.code = ElfSdlKey.mouseLeft
+                }
+                action.toggle = false
+            case .wheel:
+                if action.code != 2 && action.code != -2 {
+                    action.code = 2
+                }
+                action.toggle = false
+            case .skip:
+                action.code = 0
+            default:
+                action.code = 0
+                action.toggle = false
             }
         }
         if action.kind == .key {

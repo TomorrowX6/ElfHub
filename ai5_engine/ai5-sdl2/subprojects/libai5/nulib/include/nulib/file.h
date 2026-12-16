@@ -67,6 +67,10 @@ bool file_write(const char *path, const uint8_t *data, size_t data_size)
 	attr_warn_unused_result
 	attr_nonnull;
 
+bool file_replace(const char *src, const char *dst)
+	attr_warn_unused_result
+	attr_nonnull;
+
 bool file_copy(const char *src, const char *dst)
 	attr_warn_unused_result
 	attr_nonnull;

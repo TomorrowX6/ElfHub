@@ -48,6 +48,7 @@ void runtime_menu_fini(void);
 void runtime_menu_open(void);
 void runtime_menu_close(void);
 bool runtime_menu_is_open(void);
+bool runtime_menu_overlay_dirty(void);
 void runtime_menu_show_toast(const char *message);
 
 /* Step menu navigation/actions using edge+repeat input bitmask. Returns true if exit-to-Hub requested. */

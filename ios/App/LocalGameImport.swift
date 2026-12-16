@@ -44,10 +44,10 @@ final class LocalImportCancellation {
 }
 
 enum LocalGameImporter {
-    static let archiveExtensions: Set<String> = ["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "bz2", "iso", "mdf"]
+    static let archiveExtensions: Set<String> = ["zip", "7z", "rar", "tar", "gz", "tgz", "xz", "txz", "iso", "mdf"]
 
     static var supportedArchiveTypes: [UTType] {
-        var types: [UTType] = [.archive, .zip, .gzip, .bz2, .diskImage]
+        var types: [UTType] = [.archive, .zip, .gzip, .diskImage]
         for ext in ["7z", "rar", "tar", "iso", "mdf"] {
             if let t = UTType(filenameExtension: ext) {
                 types.append(t)
@@ -65,11 +65,23 @@ enum LocalGameImporter {
         let cancellation: LocalImportCancellation
         let onProgress: (Int64, String) -> Void
         var currentFileName: String = ""
+        var entryError: Error?
+        var lastProgressBytes: Int64 = 0
+        var lastProgressTime: CFAbsoluteTime = 0
 
         init(destRoot: URL, cancellation: LocalImportCancellation, onProgress: @escaping (Int64, String) -> Void) {
             self.destRoot = destRoot
             self.cancellation = cancellation
             self.onProgress = onProgress
+        }
+
+        func reportProgress(_ bytes: Int64, force: Bool = false) {
+            let now = CFAbsoluteTimeGetCurrent()
+            if force || lastProgressTime == 0 || bytes - lastProgressBytes >= 512 * 1024 || now - lastProgressTime >= 0.15 {
+                lastProgressBytes = bytes
+                lastProgressTime = now
+                onProgress(bytes, currentFileName)
+            }
         }
     }
 
@@ -82,11 +94,12 @@ enum LocalGameImporter {
     ) throws -> Int {
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        let resolvedDest = destinationDir.resolvingSymlinksInPath()
 
         if IsoExtractor.isDiscImage(sourceURL) {
             return try IsoExtractor.extract(
                 sourceURL,
-                to: destinationDir,
+                to: resolvedDest,
                 isCancelled: { cancellation.isCancelled },
                 onProgress: { done, _, name in onProgress(done, name) }
             )
@@ -98,7 +111,7 @@ enum LocalGameImporter {
         }
         defer { close(fd) }
 
-        let ctx = ExtractCallbackContext(destRoot: destinationDir, cancellation: cancellation, onProgress: onProgress)
+        let ctx = ExtractCallbackContext(destRoot: resolvedDest, cancellation: cancellation, onProgress: onProgress)
         let opaque = Unmanaged.passUnretained(ctx).toOpaque()
 
         let entryCallback: ElfArchiveEntryCallback = { rawCtx, rawName, rawLen, isDir, _, outPath in
@@ -114,14 +127,20 @@ enum LocalGameImporter {
 
             let target = box.destRoot.appendingPathComponent(rel)
             if isDir != 0 {
-                try? FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                do {
+                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                } catch {
+                    box.entryError = error
+                    return -1
+                }
                 return 0
             }
 
             do {
                 try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             } catch {
-                return 0
+                box.entryError = error
+                return -1
             }
 
             box.currentFileName = rel
@@ -135,14 +154,14 @@ enum LocalGameImporter {
             guard let rawCtx else { return 1 }
             let box = Unmanaged<ExtractCallbackContext>.fromOpaque(rawCtx).takeUnretainedValue()
             if box.cancellation.isCancelled { return 0 }
-            box.onProgress(bytes, box.currentFileName)
+            box.reportProgress(bytes)
             return 1
         }
 
         var errBuf = [CChar](repeating: 0, count: 512)
         let rc = elfhub_extract_archive_fd(
             fd,
-            destinationDir.path,
+            resolvedDest.path,
             password,
             opaque,
             entryCallback,
@@ -152,6 +171,14 @@ enum LocalGameImporter {
             errBuf.count
         )
 
+        if let entryError = ctx.entryError {
+            let nsErr = entryError as NSError
+            if (nsErr.domain == NSCocoaErrorDomain && nsErr.code == NSFileWriteOutOfSpaceError) ||
+               (nsErr.domain == NSPOSIXErrorDomain && nsErr.code == Int(ENOSPC)) {
+                throw LocalImportError.insufficientSpace
+            }
+            throw LocalImportError.extractionFailed(entryError.localizedDescription)
+        }
         if rc == ELFHUB_ARCHIVE_ERR_PASSWORD_REQUIRED {
             throw LocalImportError.passwordRequired
         }
@@ -165,6 +192,7 @@ enum LocalGameImporter {
             let msg = String(cString: errBuf)
             throw LocalImportError.extractionFailed(msg.isEmpty ? hubText("error.archive_extract_failed") : msg)
         }
+        ctx.reportProgress(ctx.lastProgressBytes, force: true)
         return Int(rc)
     }
 
@@ -221,6 +249,7 @@ enum LocalGameImporter {
         let hints = [sourceName, detected.root.lastPathComponent]
         let matchedEntry: ElfCatalogEntry
         let targetSlug: String
+        var customTitleToPersist: String?
         if let preferredGameID, let entry = ElfCatalog.byID[preferredGameID] {
             matchedEntry = entry
             targetSlug = entry.id
@@ -229,12 +258,16 @@ enum LocalGameImporter {
             targetSlug = entry.id
         } else {
             let cleanName = ((sourceName as NSString).deletingPathExtension.isEmpty ? sourceName : (sourceName as NSString).deletingPathExtension)
-            let slug = "custom_" + HubPaths.sanitizeSlug(cleanName)
+            let slug = HubPaths.customGameSlug(for: cleanName)
             matchedEntry = ElfCatalog.customEntry(id: slug, name: cleanName, engine: detected.engine)
             targetSlug = slug
+            customTitleToPersist = cleanName
         }
 
         ElfCatalog.preserveLocalAi5Edition(in: detected.root, entry: ElfCatalog.byID[targetSlug], sourceHints: hints)
+        if let customTitleToPersist {
+            HubPaths.writeCustomGameMetadata(title: customTitleToPersist, in: detected.root)
+        }
 
         let destination = HubPaths.gameContainerDir(for: targetSlug)
         let backupOld = HubPaths.gamesDir.appendingPathComponent(".replace_\(UUID().uuidString)", isDirectory: true)
@@ -275,6 +308,9 @@ enum LocalGameImporter {
 
         let basePath = src.standardizedFileURL.path
         var doneBytes: Int64 = 0
+        var lastProgressBytes: Int64 = 0
+        var lastProgressTime = CFAbsoluteTimeGetCurrent()
+        var lastRel = ""
 
         for case let itemURL as URL in enumerator {
             if cancellation.isCancelled { throw LocalImportError.cancelled }
@@ -295,8 +331,15 @@ enum LocalGameImporter {
                 }
                 try fm.copyItem(at: itemURL, to: target)
                 doneBytes += Int64(vals.fileSize ?? 0)
-                onProgress(ImportProgress(phase: hubText("import.phase_copying"), detail: rel, bytesDone: doneBytes, bytesTotal: max(totalBytes, doneBytes)))
+                lastRel = rel
+                let now = CFAbsoluteTimeGetCurrent()
+                if doneBytes - lastProgressBytes >= 512 * 1024 || now - lastProgressTime >= 0.15 {
+                    lastProgressBytes = doneBytes
+                    lastProgressTime = now
+                    onProgress(ImportProgress(phase: hubText("import.phase_copying"), detail: rel, bytesDone: doneBytes, bytesTotal: max(totalBytes, doneBytes)))
+                }
             }
         }
+        onProgress(ImportProgress(phase: hubText("import.phase_copying"), detail: lastRel, bytesDone: doneBytes, bytesTotal: max(totalBytes, doneBytes)))
     }
 }

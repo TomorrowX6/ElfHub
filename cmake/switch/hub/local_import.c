@@ -1,6 +1,7 @@
 #include "local_import.h"
 #include "fs_util.h"
 #include "install_transaction.h"
+#include "platform.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -133,6 +134,177 @@ static bool find_game_root_rec(const char *dir, unsigned depth, char out_dir[HUB
     return false;
 }
 
+enum { FOLDER_COPY_MAX_DEPTH = 32 };
+
+typedef struct {
+    char src[HUB_PATH_SIZE];
+    char dst[HUB_PATH_SIZE];
+} CopyFrame;
+
+typedef struct {
+    CopyFrame *frames;
+    unsigned char *buf;
+    const ImportCallbacks *cb;
+    uint64_t total_bytes;
+    uint64_t done_bytes;
+    uint64_t last_progress_ns;
+    unsigned last_permille;
+} FolderCopyCtx;
+
+static bool count_folder_bytes(const char *dir, unsigned depth, const ImportCallbacks *cb, uint64_t *total)
+{
+    if (depth > FOLDER_COPY_MAX_DEPTH)
+        return true;
+    if (cb && cb->cancelled && cb->cancelled(cb->ctx))
+        return false;
+    DIR *d = opendir(dir);
+    if (!d)
+        return false;
+    char *child = malloc(HUB_PATH_SIZE);
+    if (!child) {
+        closedir(d);
+        return false;
+    }
+    bool ok = true;
+    struct dirent *ent;
+    while (ok && (ent = readdir(d)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (cb && cb->cancelled && cb->cancelled(cb->ctx)) {
+            ok = false;
+            break;
+        }
+        if ((size_t)snprintf(child, HUB_PATH_SIZE, "%s/%s", dir, ent->d_name) >= HUB_PATH_SIZE)
+            continue;
+        struct stat st;
+        if (lstat(child, &st) != 0)
+            continue;
+        if (S_ISDIR(st.st_mode))
+            ok = count_folder_bytes(child, depth + 1, cb, total);
+        else if (S_ISREG(st.st_mode) && st.st_size > 0)
+            *total += (uint64_t)st.st_size;
+    }
+    free(child);
+    closedir(d);
+    return ok;
+}
+
+static bool copy_folder_rec(FolderCopyCtx *ctx, const char *src_dir, const char *dst_dir, unsigned depth)
+{
+    if (depth > FOLDER_COPY_MAX_DEPTH)
+        return false;
+    if (ctx->cb && ctx->cb->cancelled && ctx->cb->cancelled(ctx->cb->ctx))
+        return false;
+    if (!hub_mkdir_p(dst_dir))
+        return false;
+    DIR *d = opendir(src_dir);
+    if (!d)
+        return false;
+    CopyFrame *f = &ctx->frames[depth];
+    bool ok = true;
+    struct dirent *ent;
+    while (ok && (ent = readdir(d)) != NULL) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (ctx->cb && ctx->cb->cancelled && ctx->cb->cancelled(ctx->cb->ctx)) {
+            ok = false;
+            break;
+        }
+        if ((size_t)snprintf(f->src, sizeof(f->src), "%s/%s", src_dir, ent->d_name) >= sizeof(f->src) ||
+            (size_t)snprintf(f->dst, sizeof(f->dst), "%s/%s", dst_dir, ent->d_name) >= sizeof(f->dst)) {
+            ok = false;
+            break;
+        }
+        struct stat st;
+        if (lstat(f->src, &st) != 0) {
+            ok = false;
+            break;
+        }
+        if (S_ISDIR(st.st_mode)) {
+            ok = copy_folder_rec(ctx, f->src, f->dst, depth + 1);
+        } else if (S_ISREG(st.st_mode)) {
+            FILE *in = fopen(f->src, "rb");
+            FILE *out = in ? fopen(f->dst, "wb") : NULL;
+            if (!in || !out) {
+                if (in) fclose(in);
+                if (out) fclose(out);
+                ok = false;
+                break;
+            }
+            for (;;) {
+                if (ctx->cb && ctx->cb->cancelled && ctx->cb->cancelled(ctx->cb->ctx)) {
+                    ok = false;
+                    break;
+                }
+                size_t n = fread(ctx->buf, 1, 65536, in);
+                if (n > 0) {
+                    if (fwrite(ctx->buf, 1, n, out) != n) {
+                        ok = false;
+                        break;
+                    }
+                    ctx->done_bytes += n;
+                    unsigned pm = ctx->total_bytes > 0 ? (unsigned)((ctx->done_bytes * 1000u) / ctx->total_bytes) : 0u;
+                    uint64_t now = hub_monotonic_ns();
+                    if (pm != ctx->last_permille || now - ctx->last_progress_ns >= UINT64_C(66000000)) {
+                        ctx->last_permille = pm;
+                        ctx->last_progress_ns = now;
+                        if (!import_update(ctx->cb, ent->d_name, ctx->done_bytes, ctx->total_bytes)) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (n < 65536) {
+                    if (ferror(in))
+                        ok = false;
+                    break;
+                }
+            }
+            fclose(in);
+            if (fclose(out) != 0)
+                ok = false;
+        }
+    }
+    closedir(d);
+    return ok;
+}
+
+static bool copy_folder_with_cb(const char *src_dir, const char *dst_dir, const ImportCallbacks *cb)
+{
+    /* Guard against copying a directory into itself */
+    size_t slen = strlen(src_dir);
+    while (slen > 1 && src_dir[slen - 1] == '/')
+        --slen;
+    if (slen > 0 && !strncmp(src_dir, dst_dir, slen) &&
+        (dst_dir[slen] == '/' || dst_dir[slen] == '\0'))
+        return false;
+
+    uint64_t total = 0;
+    if (!count_folder_bytes(src_dir, 0, cb, &total))
+        return false;
+
+    FolderCopyCtx ctx = {
+        .frames = calloc(FOLDER_COPY_MAX_DEPTH + 1, sizeof(*ctx.frames)),
+        .buf = malloc(65536),
+        .cb = cb,
+        .total_bytes = total,
+        .done_bytes = 0,
+        .last_progress_ns = 0,
+        .last_permille = (unsigned)-1,
+    };
+    if (!ctx.frames || !ctx.buf) {
+        free(ctx.frames);
+        free(ctx.buf);
+        return false;
+    }
+    bool ok = copy_folder_rec(&ctx, src_dir, dst_dir, 0);
+    free(ctx.frames);
+    free(ctx.buf);
+    if (!ok)
+        hub_remove_tree(dst_dir);
+    return ok;
+}
+
 static void derive_clean_name(const char *source_path, char out[HUB_NAME_SIZE])
 {
     const char *base = strrchr(source_path, '/');
@@ -147,6 +319,10 @@ static void derive_clean_name(const char *source_path, char out[HUB_NAME_SIZE])
             out[strlen(out) - strlen(exts[i])] = '\0';
             break;
         }
+    }
+    for (char *p = out; *p; ++p) {
+        if (*p == ':' || *p == '*' || *p == '?' || *p == '"' || *p == '<' || *p == '>' || *p == '|')
+            *p = '_';
     }
     while (out[0] == '.' || out[0] == ' ')
         memmove(out, out + 1, strlen(out));
@@ -187,7 +363,7 @@ bool local_import_install(const char *root, const char *source_path,
             if (out) snprintf(out->error, sizeof(out->error), "Import cancelled");
             return false;
         }
-        staged = (hub_copy_dir(source_path, tmp_root) == 0);
+        staged = copy_folder_with_cb(source_path, tmp_root, cb);
     } else {
         if (!hub_mkdir_p(tmp_root)) {
             if (out) snprintf(out->error, sizeof(out->error), "Cannot create extract directory");

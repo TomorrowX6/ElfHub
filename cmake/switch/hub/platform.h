@@ -3,6 +3,7 @@
 
 #include "model.h"
 
+#include <pthread.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -52,18 +53,25 @@ int hub_system_language(void);
 void hub_exit_lock(void);
 void hub_exit_unlock(void);
 
+/* Create a joinable worker thread with a 512 KiB stack (avoids 128 KiB Switch stack overflow). */
+bool hub_thread_create(pthread_t *tid, void *(*fn)(void *), void *arg);
+
+/* Safe tracked ROMFS lifecycle (main thread only on Switch; no-op on Linux host). */
+bool hub_romfs_mount(void);
+void hub_romfs_unmount(void);
+bool hub_romfs_is_mounted(void);
+
 typedef void (*HubLifecycleCallback)(bool exiting, void *userdata);
 
 typedef struct HubLifecycleNode {
-#ifdef __SWITCH__
-    AppletHookCookie cookie;
-#endif
     HubLifecycleCallback callback;
     void *userdata;
     struct HubLifecycleNode *next;
     bool registered;
 } HubLifecycleNode;
 
+void hub_lifecycle_init(void);
+void hub_lifecycle_fini(void);
 void hub_lifecycle_register(HubLifecycleNode *node, HubLifecycleCallback cb, void *userdata);
 void hub_lifecycle_unregister(HubLifecycleNode *node);
 void hub_lifecycle_notify_exit(void);

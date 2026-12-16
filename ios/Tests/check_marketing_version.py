@@ -11,6 +11,11 @@ REQUIRED_PATTERNS = {
     "project/app/build.gradle": r'"(\d+\.\d+\.\d+)-"\s*\+\s*readGitCommit',
     "ios/build-app.sh": r'\bMARKETING_VERSION="\$\{IOS_MARKETING_VERSION:-(\d+\.\d+\.\d+)\}"',
     "ios/project.yml": r"^\s*MARKETING_VERSION:\s*['\"](\d+\.\d+\.\d+)['\"]\s*$",
+    "ios/App/UpdateCheck.swift": r'CFBundleShortVersionString"\]\s+as\?\s+String\)\s*\?\?\s*"(\d+\.\d+\.\d+)"',
+    "cmake/switch/CMakeLists.txt": r'set\(ELFHUB_APP_VERSION\s+"(\d+\.\d+\.\d+)"',
+    "cmake/switch/hub/model.h": r'^\s*#define\s+ELFHUB_APP_VERSION\s+"(\d+\.\d+\.\d+)"\s*$',
+    "cmake/switch/hub/update_check.h": r'^\s*#define\s+ELFHUB_APP_VERSION\s+"(\d+\.\d+\.\d+)"\s*$',
+    "cmake/switch/hub/support_ui.c": r'^\s*#define\s+ELFHUB_APP_VERSION\s+"(\d+\.\d+\.\d+)"\s*$',
 }
 
 OPTIONAL_WORKFLOW_PATTERNS = [

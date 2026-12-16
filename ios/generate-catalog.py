@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ElfHub iOS catalog, PNG cover art, AppIcon asset catalog, and OSS licenses."""
+"""Generate ElfHub iOS catalog, WebP cover art, AppIcon asset catalog, and OSS licenses."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -128,7 +129,7 @@ def parse_default_online_games(online_installer_src: str) -> dict[str, int]:
     open_idx = online_installer_src.find("(", anchor)
     body, _ = _extract_balanced_parens(online_installer_src, open_idx)
     sizes: dict[str, int] = {}
-    for m in re.finditer(r'"([a-z0-9_]+)"\s+to\s+([0-9_]+)L?', body):
+    for m in re.finditer(r'"([a-z0-9_-]+)"\s+to\s+([0-9_]+)L?', body):
         sizes[m.group(1)] = int(m.group(2).replace("_", ""))
     return sizes
 
@@ -191,7 +192,7 @@ def parse_catalog(catalog_src: str, default_online_sizes: dict[str, int]) -> lis
             "width": int(fields.get("width", "800")),
             "height": int(fields.get("height", "600")),
             "coverResName": _parse_kotlin_string(fields.get("coverResName", '""')),
-            "coverFile": f"covers/{game_id}.png",
+            "coverFile": f"covers/{game_id}.webp",
             "summaryZh": _parse_kotlin_string(fields.get("summaryZh", '""')),
             "tags": _parse_kotlin_string_list(fields.get("tags", "emptyList()")),
             "matchKeywords": _parse_kotlin_string_list(fields.get("matchKeywords", "emptyList()")),
@@ -206,48 +207,6 @@ def parse_catalog(catalog_src: str, default_online_sizes: dict[str, int]) -> lis
     if len({e["id"] for e in entries}) != len(entries):
         raise ValueError("Duplicate game IDs detected in GameCatalog.kt")
     return entries
-
-
-def convert_webp_to_png(src: Path, dst: Path) -> None:
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if Image is not None:
-        with Image.open(src) as img:
-            img.convert("RGBA").save(dst, format="PNG", optimize=True)
-        return
-
-    if shutil.which("sips"):
-        subprocess.run(
-            ["sips", "-s", "format", "png", str(src), "--out", str(dst)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        return
-
-    if shutil.which("dwebp"):
-        subprocess.run(
-            ["dwebp", str(src), "-o", str(dst)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
-        return
-
-    if shutil.which("ffmpeg"):
-        subprocess.run(
-            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), str(dst)],
-            check=True,
-        )
-        return
-
-    for tool in ("magick", "convert"):
-        if shutil.which(tool):
-            subprocess.run([tool, str(src), str(dst)], check=True)
-            return
-
-    raise RuntimeError(
-        f"Cannot convert {src.name} to PNG: install Pillow, sips, dwebp, ffmpeg, or ImageMagick"
-    )
 
 
 def generate_app_icon(src_png: Path, appicon_dir: Path) -> None:
@@ -270,13 +229,34 @@ def generate_app_icon(src_png: Path, appicon_dir: Path) -> None:
             resized = flattened.resize((1024, 1024), Image.Resampling.LANCZOS)
             resized.save(out_png, format="PNG", optimize=True)
     elif shutil.which("sips"):
-        shutil.copyfile(src_png, out_png)
-        subprocess.run(
-            ["sips", "-z", "1024", "1024", "-s", "format", "png", str(out_png), "--out", str(out_png)],
-            check=True,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-        )
+        # Flatten RGBA alpha channel cleanly on macOS without Pillow via an intermediate JPEG.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            flat_jpg = Path(tmpdir) / "AppIcon_flat.jpg"
+            subprocess.run(
+                [
+                    "sips",
+                    "--padColor",
+                    "26316C",
+                    "-s",
+                    "format",
+                    "jpeg",
+                    "-s",
+                    "formatOptions",
+                    "100",
+                    str(src_png),
+                    "--out",
+                    str(flat_jpg),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
+            subprocess.run(
+                ["sips", "-z", "1024", "1024", "-s", "format", "png", str(flat_jpg), "--out", str(out_png)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+            )
     else:
         shutil.copyfile(src_png, out_png)
 
@@ -337,45 +317,67 @@ def main() -> int:
     parser.add_argument("--catalog-dir", type=Path, default=ios_dir / "build/Catalog")
     parser.add_argument("--appicon-dir", type=Path, default=ios_dir / "build/AppIcon")
     parser.add_argument("--licenses-dir", type=Path, default=ios_dir / "build/licenses")
+    parser.add_argument("--check", action="store_true", help="Generate into a temporary directory and validate outputs")
     args = parser.parse_args()
 
     catalog_kt = android_main / "java/io/github/elfhub/GameCatalog.kt"
     online_kt = android_main / "java/io/github/elfhub/OnlineInstaller.kt"
     drawable_nodpi = android_main / "res/drawable-nodpi"
-    launcher_icon = android_main / "res/mipmap-xxxhdpi/ic_launcher.png"
+    docs_icon = repo_root / "docs/elfhub_icon_512.png"
+    launcher_icon = docs_icon if docs_icon.is_file() else (android_main / "res/mipmap-xxxhdpi/ic_launcher.png")
     assets_licenses = android_main / "assets/licenses"
 
-    default_sizes = parse_default_online_games(online_kt.read_text(encoding="utf-8"))
-    entries = parse_catalog(catalog_kt.read_text(encoding="utf-8"), default_sizes)
+    def run_generation(catalog_dir: Path, appicon_dir: Path, licenses_dir: Path) -> None:
+        default_sizes = parse_default_online_games(online_kt.read_text(encoding="utf-8"))
+        entries = parse_catalog(catalog_kt.read_text(encoding="utf-8"), default_sizes)
 
-    args.catalog_dir.mkdir(parents=True, exist_ok=True)
-    covers_dir = args.catalog_dir / "covers"
-    covers_dir.mkdir(parents=True, exist_ok=True)
+        catalog_dir.mkdir(parents=True, exist_ok=True)
+        covers_dir = catalog_dir / "covers"
+        if covers_dir.exists():
+            shutil.rmtree(covers_dir)
+        covers_dir.mkdir(parents=True, exist_ok=True)
 
-    for entry in entries:
-        src_webp = drawable_nodpi / f"{entry['coverResName']}.webp"
-        if not src_webp.is_file():
-            raise FileNotFoundError(f"Missing cover artwork for {entry['id']}: {src_webp}")
-        convert_webp_to_png(src_webp, covers_dir / f"{entry['id']}.png")
+        for entry in entries:
+            src_webp = drawable_nodpi / f"{entry['coverResName']}.webp"
+            if not src_webp.is_file():
+                raise FileNotFoundError(f"Missing cover artwork for {entry['id']}: {src_webp}")
+            shutil.copyfile(src_webp, covers_dir / f"{entry['id']}.webp")
 
-    (args.catalog_dir / "catalog.json").write_text(
-        json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+        (catalog_dir / "catalog.json").write_text(
+            json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
-    terms = collect_online_terms(android_main / "res")
-    (args.catalog_dir / "online-terms.json").write_text(
-        json.dumps(terms, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+        terms = collect_online_terms(android_main / "res")
+        (catalog_dir / "online-terms.json").write_text(
+            json.dumps(terms, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
 
-    if not launcher_icon.is_file():
-        raise FileNotFoundError(f"Missing launcher icon: {launcher_icon}")
-    generate_app_icon(launcher_icon, args.appicon_dir)
-    collect_licenses(assets_licenses, args.licenses_dir)
+        if not launcher_icon.is_file():
+            raise FileNotFoundError(f"Missing launcher icon: {launcher_icon}")
+        generate_app_icon(launcher_icon, appicon_dir)
+        collect_licenses(assets_licenses, licenses_dir)
 
-    print(
-        f"Generated {len(entries)} catalog entries, {len(entries)} PNG covers, "
-        f"AppIcon.appiconset, online-terms ({len(terms)} locales), and {len(LICENSES_METADATA)} OSS licenses."
-    )
+        print(
+            f"Generated {len(entries)} catalog entries, {len(entries)} WebP covers, "
+            f"AppIcon.appiconset, online-terms ({len(terms)} locales), and {len(LICENSES_METADATA)} OSS licenses."
+        )
+
+    if args.check:
+        with tempfile.TemporaryDirectory(prefix="elfhub-ios-catalog-check-") as tmp:
+            tmp_path = Path(tmp)
+            run_generation(tmp_path / "Catalog", tmp_path / "AppIcon", tmp_path / "licenses")
+            icon_png = tmp_path / "AppIcon/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+            if not icon_png.is_file():
+                raise RuntimeError("Missing generated AppIcon.png")
+            if Image is not None:
+                with Image.open(icon_png) as img:
+                    if img.mode != "RGB" or img.size != (1024, 1024):
+                        raise RuntimeError(f"AppIcon.png must be opaque 1024x1024 RGB, got {img.mode} {img.size}")
+            covers = sorted((tmp_path / "Catalog/covers").glob("*.webp"))
+            if len(covers) != 44:
+                raise RuntimeError(f"Expected 44 WebP covers, found {len(covers)}")
+    else:
+        run_generation(args.catalog_dir, args.appicon_dir, args.licenses_dir)
     return 0
 
 

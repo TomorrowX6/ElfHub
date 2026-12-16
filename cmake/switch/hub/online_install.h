@@ -32,6 +32,7 @@ typedef struct {
 bool online_install_start(const char *slug, const char *display_title, HubEngine expected_engine);
 void online_install_pause(void);
 void online_install_cancel(void);
+void online_install_cancel_and_join(void);
 void online_install_status(OnlineJobStatus *out);
 bool online_install_consume_finished(OnlineJobStatus *out);
 
