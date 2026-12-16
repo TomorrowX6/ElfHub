@@ -42,7 +42,8 @@ typedef struct {
 
 struct Ai6Audio {
     int headless;
-    SDL_AudioDeviceID dev;
+    _Atomic SDL_AudioDeviceID dev;
+    _Atomic int paused;
     Ai6Archive *music_arc;
     Ai6Archive *effect_arc;
     Ai6Archive *voice_arc;
@@ -581,12 +582,18 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
     }
 }
 
-static void lock_audio(Ai6Audio *a) { if (a->dev) SDL_LockAudioDevice(a->dev); }
-static void unlock_audio(Ai6Audio *a) { if (a->dev) SDL_UnlockAudioDevice(a->dev); }
+static SDL_AudioDeviceID lock_audio(Ai6Audio *a) {
+    SDL_AudioDeviceID dev = atomic_load(&a->dev);
+    if (dev) SDL_LockAudioDevice(dev);
+    return dev;
+}
+static void unlock_audio(SDL_AudioDeviceID dev) {
+    if (dev) SDL_UnlockAudioDevice(dev);
+}
 
 /* Takes ownership of caller's reference to buf. Releases any previous buffer outside audio lock. */
 static void chan_set(Ai6Audio *a, AudioChannel *ch, AudioPcmBuf *buf, int loop) {
-    if (a->dev == 0) {
+    if (atomic_load(&a->dev) == 0) {
         AudioPcmBuf *old = ch->buf;
         ch->buf = NULL;
         ch->pos = 0;
@@ -596,7 +603,7 @@ static void chan_set(Ai6Audio *a, AudioChannel *ch, AudioPcmBuf *buf, int loop) 
         pcm_buf_release(old);
         return;
     }
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     AudioPcmBuf *old = ch->buf;
     ch->buf = buf;
     ch->pos = 0;
@@ -604,21 +611,21 @@ static void chan_set(Ai6Audio *a, AudioChannel *ch, AudioPcmBuf *buf, int loop) 
     atomic_store(&ch->playing, (buf && buf->pcm && buf->frames > 0) ? 1 : 0);
     ch->fade_vol = 1.0f;
     ch->fade_step = 0.0f;
-    unlock_audio(a);
+    unlock_audio(dev);
     /* Release outside audio mutex so real-time callback thread is never blocked on munmap/free */
     pcm_buf_release(old);
 }
 
 static void chan_stop(Ai6Audio *a, AudioChannel *ch) {
     AudioPcmBuf *old = NULL;
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     atomic_store(&ch->playing, 0);
     ch->fade_step = 0.0f;
     old = ch->buf;
     ch->buf = NULL;
     ch->pos = 0;
     ch->loop = 0;
-    unlock_audio(a);
+    unlock_audio(dev);
     pcm_buf_release(old);
 }
 
@@ -626,7 +633,7 @@ void ai6_audio_reap_stopped(Ai6Audio *a) {
     if (!a) return;
     AudioPcmBuf *to_release[AI6_SE_CHANNELS + 2];
     int n = 0;
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     if (!atomic_load(&a->bgm.playing) && a->bgm.buf) {
         to_release[n++] = a->bgm.buf;
         a->bgm.buf = NULL;
@@ -644,20 +651,20 @@ void ai6_audio_reap_stopped(Ai6Audio *a) {
         a->voice.buf = NULL;
         a->voice.pos = 0;
     }
-    unlock_audio(a);
+    unlock_audio(dev);
     for (int i = 0; i < n; i++) pcm_buf_release(to_release[i]);
 }
 
 static void chan_fade(Ai6Audio *a, AudioChannel *ch, int frames_60hz) {
     if (frames_60hz <= 0) { chan_stop(a, ch); return; }
     float dur_samples = ((float)frames_60hz / 60.0f) * (float)MIX_RATE;
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     if (atomic_load(&ch->playing)) ch->fade_step = -ch->fade_vol / (dur_samples > 1.0f ? dur_samples : 1.0f);
-    unlock_audio(a);
+    unlock_audio(dev);
 }
 
 static void chan_fade_in(Ai6Audio *a, AudioChannel *ch, int frames_60hz) {
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     if (atomic_load(&ch->playing)) {
         if (frames_60hz <= 0) {
             ch->fade_vol = 1.0f;
@@ -668,7 +675,30 @@ static void chan_fade_in(Ai6Audio *a, AudioChannel *ch, int frames_60hz) {
             ch->fade_step = 1.0f / (dur_samples > 1.0f ? dur_samples : 1.0f);
         }
     }
-    unlock_audio(a);
+    unlock_audio(dev);
+}
+
+static void open_audio_device(Ai6Audio *a) {
+    if (!a || a->headless) return;
+    if (atomic_load(&a->dev) != 0) return;
+    if (!SDL_WasInit(SDL_INIT_AUDIO)) {
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+            return;
+        }
+    }
+    SDL_AudioSpec want, have;
+    SDL_zero(want);
+    want.freq = MIX_RATE;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 1024;
+    want.callback = audio_callback;
+    want.userdata = a;
+    SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (dev != 0) {
+        atomic_store(&a->dev, dev);
+        SDL_PauseAudioDevice(dev, atomic_load(&a->paused) ? 1 : 0);
+    }
 }
 
 Ai6Audio *ai6_audio_create(int headless) {
@@ -679,18 +709,11 @@ Ai6Audio *ai6_audio_create(int headless) {
     a->se_vol = 0.90f;
     a->voice_vol = 0.95f;
     a->bgm_on = a->se_on = a->voice_on = 1;
+    atomic_store(&a->dev, 0);
+    atomic_store(&a->paused, 0);
 
     if (!headless && SDL_WasInit(SDL_INIT_AUDIO)) {
-        SDL_AudioSpec want, have;
-        SDL_zero(want);
-        want.freq = MIX_RATE;
-        want.format = AUDIO_S16SYS;
-        want.channels = 2;
-        want.samples = 1024;
-        want.callback = audio_callback;
-        want.userdata = a;
-        a->dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-        if (a->dev) SDL_PauseAudioDevice(a->dev, 0);
+        open_audio_device(a);
     }
     return a;
 }
@@ -775,7 +798,8 @@ static void se_cache_put(Ai6Audio *a, const char *name, AudioPcmBuf *buf) {
 
 void ai6_audio_destroy(Ai6Audio *a) {
     if (!a) return;
-    if (a->dev) SDL_CloseAudioDevice(a->dev);
+    SDL_AudioDeviceID dev = atomic_exchange(&a->dev, 0);
+    if (dev) SDL_CloseAudioDevice(dev);
     se_cache_clear(a);
     pcm_buf_release(a->bgm.buf);
     for (int i = 0; i < AI6_SE_CHANNELS; i++) pcm_buf_release(a->se[i].buf);
@@ -809,20 +833,20 @@ void ai6_audio_set_zip_overlay(Ai6Audio *a, Ai6ZipOverlay *zip) {
 
 void ai6_audio_set_volumes(Ai6Audio *a, int bgm_vol, int se_vol, int voice_vol) {
     if (!a) return;
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     a->bgm_vol   = (bgm_vol < 0 ? 0 : bgm_vol > 127 ? 127 : bgm_vol) / 127.0f;
     a->se_vol    = (se_vol < 0 ? 0 : se_vol > 127 ? 127 : se_vol) / 127.0f;
     a->voice_vol = (voice_vol < 0 ? 0 : voice_vol > 127 ? 127 : voice_vol) / 127.0f;
-    unlock_audio(a);
+    unlock_audio(dev);
 }
 
 void ai6_audio_set_enables(Ai6Audio *a, int bgm_on, int se_on, int voice_on) {
     if (!a) return;
-    lock_audio(a);
+    SDL_AudioDeviceID dev = lock_audio(a);
     a->bgm_on = bgm_on ? 1 : 0;
     a->se_on = se_on ? 1 : 0;
     a->voice_on = voice_on ? 1 : 0;
-    unlock_audio(a);
+    unlock_audio(dev);
 }
 
 static int read_audio_single(Ai6Audio *a, Ai6Archive *primary, const char *name,
@@ -875,7 +899,7 @@ static int read_audio_with_fallback(Ai6Audio *a, Ai6Archive *arc, const char *na
 
 static int play_from_arc(Ai6Audio *a, Ai6Archive *arc, AudioChannel *ch, const char *name, int loop, int use_se_cache) {
     if (!a || !arc || !name || !name[0]) return -1;
-    if (a->dev == 0) {
+    if (atomic_load(&a->dev) == 0) {
         chan_set(a, ch, NULL, 0);
         return 0;
     }
@@ -957,6 +981,30 @@ void ai6_audio_voice_fade(Ai6Audio *a, int frames) { if (a) chan_fade(a, &a->voi
 void ai6_audio_voice_fade_in(Ai6Audio *a, int frames) { if (a) chan_fade_in(a, &a->voice, frames); }
 int  ai6_audio_voice_playing(Ai6Audio *a) { return a ? atomic_load(&a->voice.playing) : 0; }
 
+void ai6_audio_set_paused(Ai6Audio *a, int paused) {
+    if (!a) return;
+    int p = paused ? 1 : 0;
+    atomic_store(&a->paused, p);
+    SDL_AudioDeviceID dev = atomic_load(&a->dev);
+    if (dev != 0) SDL_PauseAudioDevice(dev, p);
+}
+
 void ai6_audio_pause_all(Ai6Audio *a, int paused) {
-    if (a && a->dev) SDL_PauseAudioDevice(a->dev, paused ? 1 : 0);
+    ai6_audio_set_paused(a, paused);
+}
+
+void ai6_audio_retry_device(Ai6Audio *a) {
+    if (!a || a->headless) return;
+    SDL_AudioDeviceID dev = atomic_load(&a->dev);
+    if (dev != 0) {
+        if (SDL_GetAudioDeviceStatus(dev) == SDL_AUDIO_STOPPED) {
+            atomic_store(&a->dev, 0);
+            SDL_CloseAudioDevice(dev);
+            open_audio_device(a);
+        } else if (!atomic_load(&a->paused)) {
+            SDL_PauseAudioDevice(dev, 0);
+        }
+        return;
+    }
+    open_audio_device(a);
 }

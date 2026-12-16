@@ -47,6 +47,8 @@ void input_init(void);
 void handle_events(void);
 void input_key_event(enum input_event_type type, bool down);
 bool input_down(enum input_event_type type);
+bool input_is_physically_down(enum input_event_type type);
+void input_flush_pointer_events(void);
 void _input_wait_until_up(enum input_event_type type);
 void input_wait_until_up(enum input_event_type type);
 int input_wheel_consume(void);

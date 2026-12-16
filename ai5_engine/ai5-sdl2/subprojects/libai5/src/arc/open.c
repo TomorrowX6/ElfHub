@@ -21,9 +21,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-#ifdef _WIN32
-#define mmap(...) (ERROR("mmap not supported on Windows"), NULL)
-#define munmap(...) (ERROR("munmap not supported on Windows"), -1)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+#define mmap(...) (ERROR("mmap not supported on this platform"), NULL)
+#define munmap(...) (ERROR("munmap not supported on this platform"), -1)
 #define MAP_FAILED 0
 #else
 #include <sys/mman.h>
@@ -1073,7 +1073,7 @@ static bool archive_load_index(FILE *fp, struct archive *arc, const char *path)
 
 struct archive *archive_open(const char *path, unsigned flags)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__SWITCH__) || defined(ELFHUB_SWITCH)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp = NULL;

@@ -24,6 +24,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_android.h"
 #include "asset.h"
 #include "audio.h"
 #include "cursor.h"
@@ -2389,7 +2390,19 @@ static void dj3_util_load_face_cg(struct param_list *params, bool is_big)
 
 	struct cg *cg = asset_cg_load(fname);
 	if (!cg) {
+		char lfname[80];
+		snprintf(lfname, sizeof(lfname), "%s", fname);
+		for (size_t i = 0; lfname[i]; i++)
+			lfname[i] = (char)tolower((unsigned char)lfname[i]);
+		cg = asset_cg_load(lfname);
+	}
+	if (!cg) {
 		WARNING("dj3 UTIL[%d]: failed to load face CG \"%s\"", is_big ? 22 : 23, fname);
+		/* Reset cg_w/cg_h so LIBLARY defsub 14 does not blit empty surf[5] over surf[4] */
+		mem_set_sysvar16(mes_sysvar16_cg_x, 0);
+		mem_set_sysvar16(mes_sysvar16_cg_y, 0);
+		mem_set_sysvar16(mes_sysvar16_cg_w, 0);
+		mem_set_sysvar16(mes_sysvar16_cg_h, 0);
 		return;
 	}
 	gfx_draw_cg_at(5, cg, (int)cg->metrics.x, (int)cg->metrics.y);
@@ -2397,6 +2410,46 @@ static void dj3_util_load_face_cg(struct param_list *params, bool is_big)
 	mem_set_sysvar16(mes_sysvar16_cg_y, (uint16_t)cg->metrics.y);
 	mem_set_sysvar16(mes_sysvar16_cg_w, (uint16_t)cg->metrics.w);
 	mem_set_sysvar16(mes_sysvar16_cg_h, (uint16_t)cg->metrics.h);
+	cg_free(cg);
+}
+
+/* UTIL[50](char_idx): load character standing/big CG for current strip stage (AI5WIN.exe 0x40a3e0) */
+static void dj3_util_load_char_cg(struct param_list *params)
+{
+	if (params->nr_params < 2)
+		return;
+	uint32_t idx = vm_expr_param(params, 1);
+	if (idx >= 39)
+		return;
+	char grp = (char)('a' + (idx / 6));
+	char sub = (char)('a' + (idx % 6));
+	unsigned stage = (unsigned)mem_get_var4(idx * 100u + 101u);
+	bool is_big = (mem_get_var4(45) != 0);
+
+	char fname[64];
+	if (is_big)
+		snprintf(fname, sizeof(fname), "big_%c%c%02u.gcc", grp, sub, stage);
+	else
+		snprintf(fname, sizeof(fname), "t_%c%c%02u.gcc", grp, sub, stage);
+
+	struct cg *cg = asset_cg_load(fname);
+	if (!cg) {
+		WARNING("dj3 UTIL[50]: failed to load \"%s\"", fname);
+		return;
+	}
+
+	unsigned dst_i = is_big ? 4u : 3u;
+	if (cg->metrics.has_alpha && gfx.surface[dst_i].alpha && gfx.surface[dst_i].s) {
+		memset(gfx.surface[dst_i].alpha, 0,
+				(size_t)gfx.surface[dst_i].s->w * (size_t)gfx.surface[dst_i].s->h);
+	}
+	gfx_draw_cg_at(dst_i, cg, (int)cg->metrics.x, (int)cg->metrics.y);
+	dj3_cg_cache[dst_i].valid = false;
+	if (is_big) {
+		/* AI5WIN.exe 0x40a8a0..0x40a90c: copy top 800x600 RGB + alpha from surf[4] to surf[3] */
+		gfx_copy_with_alpha(0, 0, DJ3_VIEW_W, DJ3_VIEW_H, 4, 0, 0, 3);
+		dj3_cg_cache[3].valid = false;
+	}
 	cg_free(cg);
 }
 
@@ -2628,6 +2681,12 @@ static void dj3_util_koban(void)
 /* UTIL[12]: CFreeScroll — interactive vertical pan over surf[3] + tall surf[4] (AI5WIN.exe 0x473580) */
 static void dj3_util_free_scroll(void)
 {
+	/* Skip mode (Ctrl toggle) exits free-scroll immediately instead of trapping the player */
+	if (input_down(INPUT_CTRL)) {
+		mem_set_var16(18, 0);
+		return;
+	}
+
 	SDL_Surface *s4 = gfx_get_surface(4);
 	int max_y = (s4 && s4->h > DJ3_VIEW_H) ? (s4->h - DJ3_VIEW_H) : 0;
 	int scroll_y = 0;
@@ -2637,7 +2696,36 @@ static void dj3_util_free_scroll(void)
 	_input_wait_until_up(INPUT_CANCEL);
 	input_wheel_set(0);
 
+	/* Subtle translucent NEXT button on overlay[1] so mobile players never mistake free-scroll for a freeze */
+	const SDL_Rect r_next = { 676, 16, 108, 36 };
+	bool prev_ov0 = gfx.overlay[0].enabled;
+	SDL_Surface *ov = gfx_get_overlay(1);
+	uint32_t clear = SDL_MapRGBA(ov->format, 0, 0, 0, 0);
+	SDL_FillRect(ov, NULL, clear);
+	{
+		SDL_Rect bg = r_next;
+		SDL_FillRect(ov, &bg, SDL_MapRGBA(ov->format, 18, 28, 48, 210));
+		SDL_Rect top_b = { bg.x, bg.y, bg.w, 2 };
+		SDL_Rect bot_b = { bg.x, bg.y + bg.h - 2, bg.w, 2 };
+		SDL_Rect lft_b = { bg.x, bg.y, 2, bg.h };
+		SDL_Rect rgt_b = { bg.x + bg.w - 2, bg.y, 2, bg.h };
+		uint32_t border = SDL_MapRGBA(ov->format, 160, 210, 255, 235);
+		SDL_FillRect(ov, &top_b, border);
+		SDL_FillRect(ov, &bot_b, border);
+		SDL_FillRect(ov, &lft_b, border);
+		SDL_FillRect(ov, &rgt_b, border);
+		ui_draw_text(ov, bg.x + 26, bg.y + 18, "NEXT >", (SDL_Color){ 255, 240, 140, 255 });
+		if (max_y > 0) {
+			SDL_Rect hint_r = { 556, 560, 228, 28 };
+			SDL_FillRect(ov, &hint_r, SDL_MapRGBA(ov->format, 14, 20, 34, 180));
+			ui_draw_text(ov, hint_r.x + 12, hint_r.y + 14, "Drag: Scroll  /  Tap: Next",
+					(SDL_Color){ 230, 235, 245, 255 });
+		}
+		gfx_overlay_enable(1);
+	}
+
 	bool dragging = false;
+	bool started_on_next = false;
 	int drag_start_y = 0;
 	int drag_start_scroll = 0;
 	int drag_max_dist = 0;
@@ -2646,9 +2734,14 @@ static void dj3_util_free_scroll(void)
 
 	while (!vm_restart_requested()) {
 		vm_peek();
+		if (input_down(INPUT_CTRL) || input_down(INPUT_SPACE)) {
+			break;
+		}
 		unsigned ux = 0, uy = 0;
 		cursor_get_pos(&ux, &uy);
-		int my = (int)uy;
+		int mx = (int)ux, my = (int)uy;
+		bool on_next = (mx >= r_next.x && mx < r_next.x + r_next.w
+				&& my >= r_next.y && my < r_next.y + r_next.h);
 		bool lmb = input_down(INPUT_ACTIVATE);
 		bool rmb = input_down(INPUT_CANCEL);
 
@@ -2673,14 +2766,15 @@ static void dj3_util_free_scroll(void)
 
 		if (lmb && !prev_lmb) {
 			dragging = true;
+			started_on_next = on_next;
 			drag_start_y = my;
 			drag_start_scroll = scroll_y;
 			drag_max_dist = 0;
-		} else if (lmb && dragging) {
+		} else if (lmb && dragging && !started_on_next) {
 			int dy = my - drag_start_y;
 			int ady = dy < 0 ? -dy : dy;
 			if (ady > drag_max_dist) drag_max_dist = ady;
-			if (max_y > 0 && drag_max_dist > 12) {
+			if (max_y > 0 && drag_max_dist > 28) {
 				int ny = drag_start_scroll - dy;
 				if (ny < 0) ny = 0;
 				if (ny > max_y) ny = max_y;
@@ -2688,7 +2782,7 @@ static void dj3_util_free_scroll(void)
 			}
 		} else if (!lmb && prev_lmb && dragging) {
 			dragging = false;
-			if (drag_max_dist <= 12)
+			if (started_on_next || drag_max_dist <= 28)
 				break;
 		}
 
@@ -2703,6 +2797,7 @@ static void dj3_util_free_scroll(void)
 			if (s4 && s4->h >= DJ3_VIEW_H) {
 				gfx_copy_alpha(0, scroll_y, DJ3_VIEW_W, DJ3_VIEW_H, 4, 0, 0, 0);
 			}
+			gfx_screen_dirty();
 			gfx_update();
 			prev_y = scroll_y;
 		}
@@ -2712,8 +2807,270 @@ static void dj3_util_free_scroll(void)
 		vm_delay(16);
 	}
 
+	SDL_FillRect(ov, NULL, clear);
+	gfx_overlay_disable(1);
+	if (prev_ov0)
+		gfx_overlay_enable(0);
+	gfx_screen_dirty();
+	gfx_update();
+
 	/* AI5WIN.exe 0x4735c0: v16[18] = 0 if scroll_y == 0 else 1 */
 	mem_set_var16(18, (scroll_y != 0) ? 1u : 0u);
+}
+
+/* UTIL[13]: CPrizeSelect — authentic bottom 6-button panel (part05.gcc + prize_select.a6, AI5WIN.exe 0x490e60) */
+static void dj3_util_prize_select(void)
+{
+	uint32_t item_ids[16];
+	unsigned count = d2008_get_menu_group_items(100, item_ids, 16);
+	if (count == 0) {
+		mem_set_var16(18, 6);
+		return;
+	}
+
+	bool enabled[6] = { false, false, false, false, false, false };
+	int enabled_count = 0;
+	int single_id = -1;
+	for (unsigned i = 0; i < count && i < 16; i++) {
+		if (item_ids[i] < 6 && !enabled[item_ids[i]]) {
+			enabled[item_ids[i]] = true;
+			enabled_count++;
+			single_id = (int)item_ids[i];
+		}
+	}
+	if (enabled_count == 0) {
+		d2008_run_normal_select_group(100);
+		d2008_clear_menu_group(100);
+		return;
+	}
+
+	struct cg *part5 = asset_cg_load("part05.gcc");
+	if (!part5) {
+		/* Partial data fallback: use clean modal choice list */
+		d2008_run_normal_select_group(100);
+		d2008_clear_menu_group(100);
+		return;
+	}
+	struct archive_data *a6 = asset_data_load("prize_select.a6");
+
+	/* Visual 2x3 grid order matches PRIZE_SELECT.A6 & AI5WIN.exe 0x491130..0x4913d6:
+	 *   Row 0: id=0 (0,456), id=1 (268,456), id=3 (536,456)
+	 *   Row 1: id=2 (0,528), id=4 (268,528), id=5 (572,536) */
+	static const int grid_order[6] = { 0, 1, 3, 2, 4, 5 };
+	static const int btn_sx[6]   = {   0, 264,   0, 528, 264, 528 };
+	static const int btn_sy0[6]  = { 148, 148, 436, 148, 436, 436 };
+	static const int btn_step[6] = {  72,  72,  72,  72,  72,  64 };
+	static const int btn_w[6]    = { 264, 264, 264, 264, 264, 192 };
+	static const int btn_h[6]    = {  72,  72,  72,  72,  72,  64 };
+	static const int btn_dx[6]   = {   0, 268,   0, 536, 268, 572 };
+	static const int btn_dy[6]   = { 456, 456, 528, 456, 528, 536 };
+
+	int sel = single_id >= 0 ? single_id : 5;
+	for (int k = 0; k < 6; k++) {
+		if (enabled[grid_order[k]]) {
+			sel = grid_order[k];
+			break;
+		}
+	}
+
+	bool prev_ov0 = gfx.overlay[0].enabled;
+	SDL_Surface *ov = gfx_get_overlay(1);
+	uint32_t clear = SDL_MapRGBA(ov->format, 0, 0, 0, 0);
+	SDL_FillRect(ov, NULL, clear);
+
+	_input_wait_until_up(INPUT_ACTIVATE);
+	_input_wait_until_up(INPUT_CANCEL);
+
+	unsigned prev_mx = 0, prev_my = 0;
+	cursor_get_pos(&prev_mx, &prev_my);
+	uint32_t prev_tap_seq = ai5_touch_get_tap_seq();
+
+	bool pointer_mode = false;
+	bool pending_touch_tap = false;
+	int hover = -1;
+	int prev_hover = -999;
+	int prev_sel = -1;
+	bool dirty = true;
+	bool prev_up = false, prev_down = false, prev_left = false, prev_right = false;
+	uint16_t chosen = (uint16_t)(sel + 1);
+
+	while (!vm_restart_requested()) {
+		vm_peek();
+		bool up = input_down(INPUT_UP);
+		bool dn = input_down(INPUT_DOWN);
+		bool lt = input_down(INPUT_LEFT);
+		bool rt = input_down(INPUT_RIGHT);
+		bool activate = input_down(INPUT_ACTIVATE);
+		bool cancel = input_down(INPUT_CANCEL);
+
+		unsigned mx = 0, my = 0;
+		cursor_get_pos(&mx, &my);
+		uint32_t cur_tap_seq = ai5_touch_get_tap_seq();
+
+		int hit = -1;
+		if (a6) {
+			uint16_t aid = dj3_a6_hit_buf(a6->data, a6->size, (int)mx, (int)my);
+			if (aid < 6)
+				hit = (int)aid;
+		} else {
+			for (int id = 0; id < 6; id++) {
+				if ((int)mx >= btn_dx[id] && (int)mx < btn_dx[id] + btn_w[id]
+						&& (int)my >= btn_dy[id] && (int)my < btn_dy[id] + btn_h[id]) {
+					hit = id;
+					break;
+				}
+			}
+		}
+
+		bool fresh_touch = (cur_tap_seq != prev_tap_seq);
+		if (fresh_touch) {
+			prev_tap_seq = cur_tap_seq;
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = true;
+			hover = (hit >= 0 && enabled[hit]) ? hit : -1;
+			if (hover >= 0) sel = hover;
+		} else if (!activate && (mx != prev_mx || my != prev_my)) {
+			prev_mx = mx;
+			prev_my = my;
+			pointer_mode = true;
+			pending_touch_tap = false;
+			hover = (hit >= 0 && enabled[hit]) ? hit : -1;
+			if (hover >= 0) sel = hover;
+		} else if (pointer_mode) {
+			prev_mx = mx;
+			prev_my = my;
+			hover = (hit >= 0 && enabled[hit]) ? hit : -1;
+		} else {
+			prev_mx = mx;
+			prev_my = my;
+			hover = -1;
+		}
+
+		/* D-pad navigation among enabled buttons in 2x3 grid */
+		int nav_dir = 0;
+		if (lt && !prev_left) nav_dir = -1;
+		else if (rt && !prev_right) nav_dir = 1;
+		else if ((up && !prev_up) || (dn && !prev_down)) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hover = -1;
+			/* Toggle row in same column if enabled, else step */
+			int gpos = 0;
+			for (int k = 0; k < 6; k++) if (grid_order[k] == sel) { gpos = k; break; }
+			int alt = grid_order[(gpos + 3) % 6];
+			if (enabled[alt]) {
+				sel = alt;
+			} else {
+				nav_dir = (dn && !prev_down) ? 1 : -1;
+			}
+		}
+		if (nav_dir != 0) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hover = -1;
+			int gpos = 0;
+			for (int k = 0; k < 6; k++) if (grid_order[k] == sel) { gpos = k; break; }
+			for (int step = 1; step <= 6; step++) {
+				int cand = grid_order[(gpos + nav_dir * step + 6) % 6];
+				if (enabled[cand]) {
+					sel = cand;
+					break;
+				}
+			}
+		}
+		prev_up = up;
+		prev_down = dn;
+		prev_left = lt;
+		prev_right = rt;
+
+		if (dirty || hover != prev_hover || sel != prev_sel) {
+			SDL_Rect panel_r = { 0, 452, DJ3_VIEW_W, 148 };
+			SDL_FillRect(ov, &panel_r, clear);
+			/* Base bar (0, 0, 800, 148) -> (0, 452) */
+			dj3_blit_cg_to_rgba32(part5, 0, 0, DJ3_VIEW_W, 148, ov, 0, 452, true);
+			/* Disabled slots 0..4 (AI5WIN.exe 0x491000..0x4910ee) */
+			for (int i = 0; i < 5; i++) {
+				int row = i / 3, col = i % 3;
+				int sx = col * 264;
+				int sy = row * 288 + 364;
+				if (i == 3 && mem_get_var4(4331) == 1) sy = 724;
+				if (i == 4 && mem_get_var4(4332) == 1) sy = 724;
+				dj3_blit_cg_to_rgba32(part5, sx, sy, 264, 72,
+						ov, col * 268, 452 + row * 72 + 4, false);
+			}
+			/* Enabled buttons (AI5WIN.exe 0x491114..0x4913d6) */
+			int active_hi = (hover >= 0) ? hover : (!pointer_mode ? sel : -1);
+			for (int id = 0; id < 6; id++) {
+				if (!enabled[id])
+					continue;
+				int st = (id == active_hi) ? 1 : 0;
+				dj3_blit_cg_to_rgba32(part5, btn_sx[id], btn_sy0[id] + st * btn_step[id],
+						btn_w[id], btn_h[id], ov, btn_dx[id], btn_dy[id], false);
+				if (!pointer_mode && id == sel) {
+					/* Crisp gold focus frame for D-pad / virtual gamepad visibility */
+					uint32_t gold = SDL_MapRGBA(ov->format, 255, 224, 96, 255);
+					SDL_Rect t = { btn_dx[id] + 2, btn_dy[id] + 2, btn_w[id] - 4, 3 };
+					SDL_Rect b = { btn_dx[id] + 2, btn_dy[id] + btn_h[id] - 5, btn_w[id] - 4, 3 };
+					SDL_Rect l = { btn_dx[id] + 2, btn_dy[id] + 2, 3, btn_h[id] - 4 };
+					SDL_Rect r = { btn_dx[id] + btn_w[id] - 5, btn_dy[id] + 2, 3, btn_h[id] - 4 };
+					SDL_FillRect(ov, &t, gold);
+					SDL_FillRect(ov, &b, gold);
+					SDL_FillRect(ov, &l, gold);
+					SDL_FillRect(ov, &r, gold);
+				}
+			}
+			gfx_overlay_disable(0);
+			gfx_overlay_enable(1);
+			gfx_dirty(gfx.screen, 0, 452, DJ3_VIEW_W, 148);
+			gfx_update();
+			prev_hover = hover;
+			prev_sel = sel;
+			dirty = false;
+		}
+
+		if (activate) {
+			bool touch_activate = fresh_touch || pending_touch_tap;
+			pending_touch_tap = false;
+			_input_wait_until_up(INPUT_ACTIVATE);
+			prev_tap_seq = ai5_touch_get_tap_seq();
+			if (touch_activate) {
+				if (hit >= 0 && enabled[hit]) {
+					chosen = (uint16_t)(hit + 1);
+					break;
+				} else if (enabled_count == 1 && single_id >= 0) {
+					/* Single remaining button ("何もしない"): accept tap anywhere */
+					chosen = (uint16_t)(single_id + 1);
+					break;
+				}
+			} else {
+				int pick = (pointer_mode && hover >= 0) ? hover : sel;
+				if (pick >= 0 && enabled[pick]) {
+					chosen = (uint16_t)(pick + 1);
+					break;
+				}
+			}
+		} else if (cancel && enabled_count == 1 && single_id >= 0) {
+			_input_wait_until_up(INPUT_CANCEL);
+			chosen = (uint16_t)(single_id + 1);
+			break;
+		}
+		vm_delay(16);
+	}
+
+	SDL_Rect panel_r = { 0, 452, DJ3_VIEW_W, 148 };
+	SDL_FillRect(ov, &panel_r, clear);
+	gfx_overlay_disable(1);
+	if (prev_ov0)
+		gfx_overlay_enable(0);
+	gfx_dirty(gfx.screen, 0, 452, DJ3_VIEW_W, 148);
+	gfx_update();
+
+	cg_free(part5);
+	if (a6) archive_data_release(a6);
+	d2008_clear_menu_group(100);
+	mem_set_var16(18, chosen);
 }
 
 /* UTIL[70]: CDressSelect (AI5WIN.exe 0x470ce0 / 0x470f30): unlocked var4[4031..4051] picker -> v16[18] */
@@ -2925,8 +3282,8 @@ bool dj3_handle_util(uint32_t no, struct param_list *params)
 		dj3_util_free_scroll();
 		return true;
 	case 13:
-		/* CPrizeSelect (AI5WIN.exe 0x490e60 / 0x491617): modal menu over group 100 -> param0 + 1 */
-		d2008_run_normal_select_group(100);
+		/* CPrizeSelect (AI5WIN.exe 0x490e60 / 0x491617): authentic bottom panel + fallback */
+		dj3_util_prize_select();
 		return true;
 	case 20:
 		dj3_util_rule_wipe(params);
@@ -2944,7 +3301,7 @@ bool dj3_handle_util(uint32_t no, struct param_list *params)
 		/* Menu bar enable/disable no-op on SDL/Android */
 		return true;
 	case 50:
-		/* Strip effect delay/cut-in (void in AI5WIN.exe 0x40bb88) */
+		dj3_util_load_char_cg(params);
 		return true;
 	case 51:
 		dj3_util_encounter_pick(params);

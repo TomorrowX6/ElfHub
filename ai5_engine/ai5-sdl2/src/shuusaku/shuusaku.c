@@ -21,6 +21,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "anim.h"
@@ -1971,7 +1972,7 @@ void _load_image(const char *name, unsigned i)
 	cg_free(cg);
 }
 
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 static void schedule_window_clicked(void *_)
 {
 	shuusaku_schedule_window_toggle();
@@ -2036,7 +2037,7 @@ static bool shuusaku_handle_event(SDL_Event *e)
 			return true;
 		}
 		break;
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	case SDL_MOUSEBUTTONDOWN:
 		if (e->button.windowID != gfx.window_id)
 			break;

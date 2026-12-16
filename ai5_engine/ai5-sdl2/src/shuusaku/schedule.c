@@ -16,6 +16,7 @@
 
 #include "nulib.h"
 #include "ai5/cg.h"
+#include "ai5_platform.h"
 
 #include "anim.h"
 #include "asset.h"
@@ -387,8 +388,8 @@ void schedule_window_init(void)
 	shuusaku_running_cam_event = false;
 	clicked_cam_event = NULL;
 	shuusaku_init_away_events(away_events);
-#ifdef __ANDROID__
-	/* Android SDL2 does not support multiple SDL_Windows; keep schedule subwindow disabled. */
+#ifdef AI5_EMBEDDED
+	/* Embedded SDL2 platforms do not support multiple SDL_Windows; keep schedule subwindow disabled. */
 	return;
 #else
 	int x, y;

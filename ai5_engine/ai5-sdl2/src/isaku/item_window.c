@@ -17,6 +17,7 @@
 #include <SDL.h>
 #include "nulib.h"
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
 #include "cursor.h"
 #include "gfx_private.h"
@@ -84,8 +85,8 @@ void isaku_item_window_reset(void)
 
 static void item_window_create(void)
 {
-#ifdef __ANDROID__
-	/* Android SDL2 only supports a single window; force overlay mode. */
+#ifdef AI5_EMBEDDED
+	/* Embedded SDL2 platforms only support a single window; force overlay mode. */
 	item_window.use_overlay = true;
 	item_overlay_create();
 	return;
@@ -118,7 +119,7 @@ static void item_overlay_create(void)
 
 void isaku_item_window_create(void)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	item_window.use_overlay = true;
 #endif
 	if (item_window.use_overlay)
@@ -366,9 +367,16 @@ static bool item_overlay_event(SDL_Event *e)
 		return false;
 	case SDL_MOUSEBUTTONDOWN:
 	case SDL_MOUSEBUTTONUP:
-		if (e->button.windowID != gfx.window_id)
+		if (e->button.windowID != 0 && e->button.windowID != gfx.window_id)
 			return false;
-		ai5_touch_clear_active();
+		if (e->button.which == AI5_INJECTED_MOUSE_ID) {
+			int max_x = gfx_view.w > 0 ? (int)gfx_view.w - 1 : 0;
+			int max_y = gfx_view.h > 0 ? (int)gfx_view.h - 1 : 0;
+			ai5_touch_set_pos((unsigned)clamp(0, max_x, e->button.x),
+					(unsigned)clamp(0, max_y, e->button.y));
+		} else {
+			ai5_touch_clear_active();
+		}
 		cursor_mark_dirty();
 		handle_button_event(&e->button);
 		return true;

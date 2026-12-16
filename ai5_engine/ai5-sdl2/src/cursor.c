@@ -26,6 +26,7 @@
 
 #include "ai5.h"
 #include "ai5/cg.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
 #include "cursor.h"
 #include "gfx_private.h"
@@ -621,7 +622,7 @@ static SDL_Cursor *load_color_cursor(struct cursor_data *data, uint8_t *pixels,
 		sprite_out->hot_x = data->hotspot_x;
 		sprite_out->hot_y = data->hotspot_y;
 	}
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	cg_free(cg);
 	return NULL;
 #else
@@ -693,7 +694,7 @@ static SDL_Cursor *load_monochrome_cursor(struct cursor_data *cur, uint8_t *xor_
 		sprite_out->hot_y = cur->hotspot_y;
 	}
 	free(rgba);
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	free(data);
 	free(mask);
 	return NULL;
@@ -865,7 +866,7 @@ static SDL_TimerID cursor_timer_id = 0;
 
 void cursor_mark_dirty(void)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	if (cursor_visible && cursor_loaded && cursor_sprites && nr_cursors > 0)
 		atomic_store(&cursor_dirty, true);
 #endif
@@ -901,7 +902,7 @@ void cursor_invalidate_textures(void)
 
 void cursor_render_software(SDL_Renderer *renderer)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	if (!renderer || !cursor_visible || !cursor_loaded || !cursor_sprites || nr_cursors <= 0)
 		return;
 	unsigned frame = atomic_load(&cursor_frame);
@@ -1090,7 +1091,7 @@ static uint32_t anim_cb(uint32_t interval, void *_)
 
 void cursor_init(const char *exe_path)
 {
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	system_cursor = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_ARROW);
 #endif
 	if (!exe_path || !exe_path[0])
@@ -1168,7 +1169,7 @@ void cursor_init(const char *exe_path)
 		goto error;
 
 	read_cursors(&buf, root);
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	atexit(cursor_fini);
 #endif
 
@@ -1235,7 +1236,7 @@ void cursor_unload(void)
 	CURSOR_LOG("cursor_unload()");
 	cursor_animating = false;
 	cursor_loaded = false;
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	if (system_cursor)
 		SDL_SetCursor(system_cursor);
 #endif
@@ -1258,7 +1259,7 @@ void cursor_show(void)
 	cursor_visible = true;
 	if (cursor_loaded)
 		cursor_animating = true;
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	SDL_ShowCursor(SDL_ENABLE);
 #endif
 	cursor_mark_dirty();
@@ -1270,7 +1271,7 @@ void cursor_hide(void)
 	bool was_visible = cursor_visible;
 	cursor_visible = false;
 	cursor_animating = false;
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	SDL_ShowCursor(SDL_DISABLE);
 #endif
 	if (was_visible)
@@ -1288,11 +1289,13 @@ void cursor_set_pos(unsigned x, unsigned y)
 		y = gfx_view.h - 1;
 	ai5_touch_set_pos(x, y);
 	cursor_mark_dirty();
+#ifndef AI5_EMBEDDED
 	if (gfx.renderer && gfx.window) {
 		int wx, wy;
 		SDL_RenderLogicalToWindow(gfx.renderer, x, y, &wx, &wy);
 		SDL_WarpMouseInWindow(gfx.window, wx, wy);
 	}
+#endif
 }
 
 void cursor_get_pos(unsigned *x_out, unsigned *y_out)
@@ -1320,7 +1323,7 @@ void cursor_swap(void)
 
 	unsigned next = (atomic_load(&cursor_frame) + 1) % nf;
 	atomic_store(&cursor_frame, next);
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	if (cursors && cursors[current_cursor + next])
 		SDL_SetCursor(cursors[current_cursor + next]);
 #endif

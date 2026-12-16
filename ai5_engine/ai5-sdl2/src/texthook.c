@@ -91,3 +91,12 @@ void texthook_set_buffered(bool buffered)
 {
 	texthook_buffered = buffered;
 }
+
+void texthook_reset(void)
+{
+	texthook_buf[0] = '\0';
+	texthook_buf_ptr = 0;
+	texthook_buffered = true;
+	prev_x = 0;
+	prev_y = 0;
+}

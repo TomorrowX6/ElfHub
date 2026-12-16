@@ -1,0 +1,332 @@
+/* Common */
+"common.apply" = "Apply";
+"common.cancel" = "Cancel";
+"common.close" = "Close";
+"common.done" = "Done";
+"common.error" = "Error";
+"common.ok" = "OK";
+"common.working" = "Working...";
+
+/* Languages */
+"language.system" = "Follow System";
+"language.en" = "English";
+"language.ja" = "日本語";
+"language.zh" = "简体中文";
+
+/* Appearance & Palettes */
+"appearance.system" = "System";
+"appearance.light" = "Light";
+"appearance.dark" = "Dark";
+
+"palette.indigo" = "Indigo";
+"palette.sakura" = "Sakura";
+"palette.ocean" = "Ocean";
+"palette.forest" = "Forest";
+"palette.amber" = "Amber";
+"palette.violet" = "Violet";
+"palette.custom" = "Custom";
+
+/* Filters & Sorting */
+"filter.all" = "All";
+"filter.favorites" = "Favorites";
+"filter.installed" = "Installed";
+"filter.ai5win" = "AI5WIN";
+"filter.ai6win" = "AI6WIN";
+
+"sort.title" = "Sort";
+"sort.catalog" = "Catalog Order";
+"sort.name" = "Name";
+"sort.release_date" = "Release Date";
+
+/* Badges */
+"badge.installed" = "Installed";
+"badge.cn_patch" = "CN Patch";
+"badge.cn_short" = "CN";
+
+/* Launcher */
+"launcher.search_placeholder" = "Search games, tags, or keywords...";
+"launcher.empty_filter" = "No games match the current filter.";
+"launcher.no_results" = "No matching games found.";
+"launcher.reset_filters" = "Reset Filters";
+
+/* Onboarding */
+"onboarding.welcome_title" = "Welcome to ElfHub";
+"onboarding.welcome_subtitle" = "Native AI5WIN & AI6WIN visual novel launcher for iOS.";
+"onboarding.dual_engine_title" = "Dual Native Engines";
+"onboarding.dual_engine_desc" = "Runs both classic AI5WIN and modern AI6WIN Elf titles natively with SDL2 & FreeType.";
+"onboarding.import_title" = "Local Folders, Archives & ISOs";
+"onboarding.import_desc" = "Import game folders, ZIP/7z/RAR/TAR archives (including Shift-JIS/GBK names), or ISO/MDF disc images.";
+"onboarding.controls_title" = "Touch & Controller Support";
+"onboarding.controls_desc" = "Customize virtual buttons, use external gamepads with haptics, and access the in-game quick menu.";
+"onboarding.online_intro" = "Optionally enable Online Install to download compatible game data and CN patches with resumable transfers. You can toggle this anytime in Settings.";
+"onboarding.enable_online" = "Review Terms & Enable Online Install";
+"onboarding.get_started" = "Get Started";
+
+/* Import */
+"import.add_game" = "Import Game";
+"import.choose_source" = "Import Game From";
+"import.from_folder" = "Local Folder";
+"import.from_archive" = "Archive or Disc Image (ZIP/7z/RAR/TAR/ISO)";
+"import.phase_preparing" = "Preparing import...";
+"import.phase_copying" = "Copying game files...";
+"import.phase_extracting" = "Extracting archive...";
+"import.phase_detecting" = "Detecting engine and title...";
+"import.password_title" = "Archive Password";
+"import.password_prompt" = "This archive is encrypted. Enter the password to continue.";
+"import.password_placeholder" = "Password";
+"import.success_title" = "Import Complete";
+"import.success_msg" = "Imported \"%@\" successfully.";
+
+/* Game Detail */
+"detail.not_found" = "Game not found.";
+"detail.play" = "Play";
+"detail.import_local" = "Import Local";
+"detail.favorite" = "Favorite";
+"detail.summary" = "Overview";
+"detail.section_runtime" = "Runtime Settings";
+"detail.engine" = "Engine";
+"detail.auto_detect" = "Auto Detect";
+"detail.encoding" = "Text Encoding";
+"detail.use_default" = "Use Default";
+"detail.ai6_speed" = "AI6WIN Text & Frame Speed";
+"detail.font" = "Custom Font";
+"detail.uninstall" = "Uninstall Game";
+"detail.uninstall_title" = "Uninstall Game?";
+"detail.uninstall_msg" = "Game files will be removed. Your save data in Documents/Saves will be kept.";
+
+"encoding.auto" = "Auto";
+
+/* Errors */
+"error.archive_password_required" = "Archive is encrypted or the password is incorrect.";
+"error.archive_extract_failed" = "Failed to extract archive.";
+"error.no_elf_game_found" = "No supported AI5WIN or AI6WIN game files were found.";
+"error.insufficient_storage" = "Not enough free storage space.";
+"error.import_cancelled" = "Import cancelled.";
+"error.source_not_found" = "Selected file or folder could not be accessed.";
+"error.iso_invalid" = "Invalid or unsupported ISO/MDF disc image.";
+"error.zip_corrupt" = "ZIP archive is corrupted or failed verification.";
+"error.zip_unsupported" = "Unsupported ZIP format (only unencrypted standard ZIP files are supported).";
+"error.engine_exit" = "Game exited with error code %d. Check Engine Log or Crash Log in Tools.";
+
+/* Saves */
+"saves.title" = "Save Manager";
+"saves.section_actions" = "Actions";
+"saves.create_backup" = "Create Local Backup";
+"saves.export_zip" = "Export Saves as ZIP";
+"saves.import_zip" = "Import Saves from ZIP";
+"saves.webdav_sync" = "Sync with WebDAV";
+"saves.clear_all" = "Clear All Saves";
+"saves.section_files" = "Save Files";
+"saves.empty" = "No save files yet.";
+"saves.section_backups" = "Local Backups";
+"saves.no_backups" = "No backups created yet.";
+"saves.restore" = "Restore";
+"saves.backup_created" = "Backup created.";
+"saves.imported_count" = "Imported %d save file(s).";
+"saves.restored_count" = "Restored %d save file(s).";
+"saves.cleared" = "All save files cleared (a safety backup was created).";
+"saves.clear_confirm_title" = "Clear All Saves?";
+"saves.clear_confirm_msg" = "A local backup will be created before clearing all active save files.";
+
+/* WebDAV */
+"webdav.title" = "WebDAV Save Sync";
+"webdav.enable" = "Enable WebDAV Sync";
+"webdav.auto_sync" = "Auto Sync";
+"webdav.server_section" = "Server";
+"webdav.server_url_placeholder" = "https://dav.example.com";
+"webdav.username" = "Username";
+"webdav.password" = "Password";
+"webdav.remote_path" = "Remote Path (/ElfHub/Saves)";
+"webdav.test_connection" = "Test Connection";
+"webdav.test_ok" = "Connection succeeded.";
+"webdav.last_sync" = "Last Sync";
+"webdav.sync_done" = "Sync complete: %d pulled, %d pushed, %d conflict(s).";
+"webdav.error_not_configured" = "WebDAV sync is not configured.";
+"webdav.error_invalid_url" = "Invalid WebDAV server URL.";
+
+/* Mod / CN Patch Manager */
+"mod.title" = "Mod & CN Patch Manager";
+"mod.section_status" = "Status";
+"mod.cn_status" = "Chinese Patch";
+"mod.status_installed" = "Detected";
+"mod.status_none" = "Not Detected";
+"mod.game_dir" = "Game Directory";
+"mod.section_actions" = "Actions";
+"mod.install_online_cn" = "Download & Apply Online CN Patch";
+"mod.install_local_archive" = "Apply Local Patch Archive";
+"mod.restore_original" = "Restore Original Files";
+"mod.section_backups" = "Backed-Up Originals";
+"mod.no_backups" = "No modified files backed up yet.";
+"mod.added_files_count" = "%d added patch file(s) tracked for clean removal.";
+"mod.applied_count" = "Applied %d patch file(s).";
+"mod.restored_count" = "Restored %d file(s) cleanly.";
+"mod.restoring" = "Restoring original files...";
+"mod.restore_confirm_title" = "Restore Original Files?";
+"mod.restore_confirm_msg" = "Patch files will be removed and all backed-up originals will be restored.";
+"mod.error_not_installed" = "Game is not installed.";
+"mod.error_empty_archive" = "Patch archive contains no usable game files.";
+"mod.online_fetching" = "Fetching online CN patch manifest...";
+"mod.online_not_found" = "No online CN patch found for this game.";
+"mod.online_downloading" = "Downloading CN patch (%@ / %@)...";
+"mod.online_verifying" = "Verifying patch integrity...";
+"mod.online_applying" = "Extracting and applying patch...";
+
+/* Online Catalog */
+"online.install_title" = "Online Install";
+"online.download_and_install" = "Download & Install";
+"online.fetching_manifest" = "Fetching manifest...";
+"online.verifying" = "Verifying %@...";
+"online.extracting" = "Extracting %@...";
+"online.pause" = "Pause";
+"online.paused" = "Download paused. Resume anytime.";
+"online.resume" = "Resume";
+"online.retry" = "Retry";
+"online.cancelled" = "Download cancelled.";
+"online.completed" = "Installation completed.";
+"online.error_manifest" = "Invalid remote manifest.";
+"online.error_sha256" = "SHA-256 verification failed for %@.";
+"online.disclaimer_title" = "Disclaimer & Terms of Use";
+"online.disclaimer_agree" = "Read & Agree";
+"online.disclaimer_fallback" = "Online Install connects to third-party community mirrors solely for personal compatibility testing of games you lawfully own.";
+
+/* Gamepad & Touch Controls */
+"pad.title" = "Gamepad & Touch Controls";
+"pad.per_game_override" = "Use Per-Game Profile";
+"pad.section_virtual" = "Virtual On-Screen Controls";
+"pad.show_virtual" = "Show Virtual Controls";
+"pad.opacity" = "Opacity";
+"pad.scale" = "Control Scale";
+"pad.presets" = "Layout Presets";
+"pad.preset_vn" = "VN Mouse Layout";
+"pad.preset_rpg" = "RPG Dungeon Layout";
+"pad.preset_empty" = "Empty Layout";
+"pad.drag_hint" = "Drag buttons to reposition";
+"pad.add_button" = "Add Button";
+"pad.add_stick" = "Add Stick / D-Pad";
+"pad.remove_control" = "Remove Selected Control";
+"pad.control_label" = "Label";
+"pad.control_shape" = "Shape";
+"pad.axis_mode" = "Axis Mode";
+"pad.section_controller" = "Physical Controller";
+"pad.enable_controller" = "Enable External Controller";
+"pad.swap_face" = "Swap A/B and X/Y";
+"pad.rumble" = "Controller Haptics / Rumble";
+"pad.left_stick" = "Left Stick";
+"pad.right_stick" = "Right Stick";
+"pad.dpad" = "D-Pad";
+"pad.cursor_speed" = "Cursor Speed";
+"pad.action_type" = "Action";
+"pad.key_select" = "SDL Key";
+"pad.toggle_mode" = "Toggle Latch Mode";
+"pad.mouse_button" = "Mouse Button";
+"pad.mouse_left" = "Left Click";
+"pad.mouse_right" = "Right Click";
+"pad.wheel_dir" = "Scroll Direction";
+"pad.wheel_up" = "Scroll Up (Backlog)";
+"pad.wheel_down" = "Scroll Down";
+
+"pad.action.none" = "None";
+"pad.action.key" = "Keyboard Key";
+"pad.action.mouse" = "Mouse Button";
+"pad.action.wheel" = "Mouse Wheel";
+"pad.action.skip" = "Skip Text";
+"pad.action.auto" = "Auto Mode";
+"pad.action.backlog" = "Open Backlog";
+"pad.action.quicksave" = "Quick Save";
+"pad.action.quickload" = "Quick Load";
+"pad.action.menu" = "In-Game Menu";
+"pad.action.toggle_touch" = "Toggle Virtual Pad";
+"pad.action.toggle_cursor" = "Toggle Virtual Cursor";
+"pad.action.screenshot" = "Take Screenshot";
+
+"pad.axis.none" = "Disabled";
+"pad.axis.cursor" = "Mouse Cursor";
+"pad.axis.arrows" = "Arrow Keys";
+"pad.axis.wasd" = "WASD Keys";
+"pad.axis.wheel" = "Mouse Wheel";
+
+/* Touch Guide */
+"guide.title" = "Touch Controls Guide";
+"guide.touch_section" = "Touch Gestures";
+"guide.single_tap" = "Single Tap";
+"guide.single_tap_desc" = "Left click / advance dialogue / confirm menu choices.";
+"guide.drag" = "Single-Finger Drag";
+"guide.drag_desc" = "Move the in-game cursor smoothly across the screen.";
+"guide.two_finger_tap" = "Two-Finger Tap";
+"guide.two_finger_tap_desc" = "Right click / cancel / open the in-game system menu.";
+"guide.two_finger_scroll" = "Two-Finger Vertical Swipe";
+"guide.two_finger_scroll_desc" = "Scroll mouse wheel to open backlog or navigate lists.";
+"guide.long_press" = "Long Press (Hold)";
+"guide.long_press_desc" = "Hold Ctrl to fast-forward / skip read dialogue.";
+"guide.menu_section" = "Quick Menu & Controllers";
+"guide.quick_menu" = "Floating Menu Button (•••)";
+"guide.quick_menu_desc" = "Drag anywhere along the edge. Tap for Skip, Auto, Backlog, Save/Load, Speed, Screenshot, and Exit.";
+"guide.controller" = "Bluetooth / MFi Gamepads";
+"guide.controller_desc" = "Supported automatically via GameController with customizable bindings and rumble.";
+
+/* Runtime Quick Menu */
+"runtime.menu_title" = "Game Menu";
+"runtime.resume" = "Resume";
+"runtime.section_playback" = "Quick Controls";
+"runtime.skip" = "Skip";
+"runtime.auto" = "Auto";
+"runtime.virtual_pad" = "Virtual Pad";
+"runtime.screenshot" = "Screenshot";
+"runtime.screenshot_saved" = "Screenshot saved";
+"runtime.speed" = "Game Speed";
+"runtime.section_ai6_actions" = "AI6WIN Shortcuts";
+"runtime.backlog" = "Backlog";
+"runtime.quick_save" = "Quick Save";
+"runtime.quick_load" = "Quick Load";
+"runtime.save" = "Save Menu";
+"runtime.load" = "Load Menu";
+"runtime.config" = "In-Game Config";
+"runtime.section_system" = "Session";
+"runtime.return_title" = "Return to Title";
+"runtime.return_title_confirm" = "Return to the game title screen?";
+"runtime.exit_game" = "Exit Game";
+"runtime.exit_confirm" = "Exit the current game and return to ElfHub?";
+
+/* Settings */
+"settings.title" = "Settings";
+"settings.section_appearance" = "Appearance";
+"settings.language" = "Language";
+"settings.appearance" = "Theme Mode";
+"settings.palette" = "Color Palette";
+"settings.section_engine" = "Engine & Controls";
+"settings.default_encoding" = "Default Text Encoding";
+"settings.save_screenshots_photos" = "Also Save Screenshots to Photos";
+"settings.section_online" = "Online & Cloud";
+"settings.online_install" = "Online Install";
+"settings.section_tools" = "Tools & Diagnostics";
+"settings.section_about" = "About";
+
+/* Tools */
+"tools.title" = "Tools & Storage";
+"tools.section_storage" = "Storage Usage";
+"tools.storage_games" = "Games";
+"tools.storage_saves" = "Saves";
+"tools.storage_logs" = "Logs";
+"tools.storage_cache" = "Temporary Cache";
+"tools.clear_cache" = "Clear Temporary Cache";
+"tools.cache_cleared" = "Temporary cache cleared.";
+"tools.section_fonts" = "Custom Fonts (Documents/Fonts)";
+"tools.import_font" = "Import Font (.ttf / .otf / .ttc)";
+"tools.system_font" = "iOS System Default (PingFang / Hiragino)";
+"tools.font_imported" = "Imported font: %@";
+"tools.section_logs" = "Diagnostic Logs";
+"tools.engine_log" = "Engine Log";
+"tools.crash_log" = "Crash Log";
+"tools.share_logs" = "Export & Share Logs";
+"tools.log_empty" = "Log file is empty.";
+"tools.no_logs" = "No log files available to export.";
+
+/* About & Update */
+"about.version" = "Version";
+"about.licenses" = "Open Source Licenses";
+"update.check" = "Check for Updates";
+"update.up_to_date" = "Up to date";
+"update.failed" = "Check failed";
+"update.available_title" = "Update Available";
+"update.open_release" = "Open GitHub Release";
+"update.error_parse" = "Could not parse GitHub release metadata.";

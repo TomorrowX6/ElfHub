@@ -5,6 +5,8 @@ engine/build-host/
 ai5_engine/build-android/
 ai5_engine/build-host/
 archive_jni/build-android/
+ios/build/
+ios/ElfHub.xcodeproj/
 project/build/
 project/.gradle/
 project/app/build/
@@ -15,6 +17,9 @@ project/app/src/main/jniLibs/
 # Compiled binaries & artifacts
 *.apk
 *.aab
+*.ipa
+*.nro
+*.nacp
 *.so
 *.a
 *.o

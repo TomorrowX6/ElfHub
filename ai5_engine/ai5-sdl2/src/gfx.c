@@ -17,8 +17,10 @@
 #include <stdlib.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <math.h>
+#include <pthread.h>
 #include <time.h>
 #include <SDL.h>
 
@@ -27,18 +29,35 @@
 #include "ai5/cg.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
+#include "ai5_bridge.h"
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+#include "elfhub_platform.h"
+#endif
 #include "cursor.h"
 #include "game.h"
 #include "gfx_private.h"
 #include "vm.h"
 
 extern atomic_bool g_app_backgrounded;
+#ifdef ELFHUB_IOS
+static atomic_bool g_gfx_app_paused = false;
+static bool g_ios_hooks_registered = false;
+#endif
+#ifdef ELFHUB_SWITCH
+static bool g_switch_runtime_inited = false;
+#endif
 static atomic_bool g_gfx_needs_texture_rebuild = false;
 static atomic_uint g_gfx_context_epoch = 0;
 static atomic_bool g_gfx_reset_draw_color = false;
 static SDL_mutex *g_gfx_render_mutex = NULL;
 static bool g_gfx_event_watch_registered = false;
+static SDL_threadID g_gfx_thread_id = 0;
+
+static pthread_mutex_t g_shot_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool g_shot_pending = false;
+static char g_shot_path[1024] = "";
 
 #define GFX_MAX_DEFERRED_TEXTURES 16
 static SDL_Texture *g_gfx_deferred_textures[GFX_MAX_DEFERRED_TEXTURES];
@@ -46,8 +65,32 @@ static unsigned g_gfx_deferred_texture_count = 0;
 
 bool gfx_is_backgrounded(void)
 {
+#ifdef ELFHUB_IOS
+	return atomic_load(&g_app_backgrounded) || atomic_load(&g_gfx_app_paused);
+#else
 	return atomic_load(&g_app_backgrounded);
+#endif
 }
+
+#ifdef ELFHUB_IOS
+static void ai5_ios_background_hook(int background)
+{
+	bool bg = (background != 0);
+	atomic_store(&g_gfx_app_paused, bg);
+	atomic_store(&g_app_backgrounded, bg);
+	ai5_audio_set_paused(bg ? 1 : 0);
+	if (bg) {
+		if (g_gfx_render_mutex) {
+			SDL_LockMutex(g_gfx_render_mutex);
+			SDL_UnlockMutex(g_gfx_render_mutex);
+		}
+	} else {
+		atomic_fetch_add(&g_gfx_context_epoch, 1);
+		atomic_store(&g_gfx_needs_texture_rebuild, true);
+		gfx_screen_dirty();
+	}
+}
+#endif
 
 unsigned gfx_context_epoch(void)
 {
@@ -158,7 +201,10 @@ static inline SDL_Color _gfx_decode_direct(uint32_t color, const char *func)
 
 void gfx_error_message(const char *message)
 {
-#ifdef __ANDROID__
+#ifdef ELFHUB_SWITCH
+	elfhub_switch_set_launch_error(message);
+#endif
+#ifdef AI5_EMBEDDED
 	sys_warning("Fatal Error - AI5-SDL2: %s\n", message);
 	const char *log_path = getenv("ELFHUB_CRASH_LOG_PATH");
 	if (log_path && log_path[0] && message && message[0]) {
@@ -181,7 +227,7 @@ void gfx_error_message(const char *message)
 
 void gfx_warning_message(const char *message)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	sys_warning("Warning - AI5-SDL2: %s\n", message);
 #else
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "Warning - AI5-SDL2", message, gfx.window);
@@ -190,7 +236,7 @@ void gfx_warning_message(const char *message)
 
 bool gfx_confirm_quit(void)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	return true;
 #else
 	static const SDL_MessageBoxButtonData buttons[] = {
@@ -461,6 +507,158 @@ void gfx_screenshot(void)
 	NOTICE("Saved screenshot to \"%s\"", name);
 }
 
+static bool gfx_save_screenshot_path(const char *path)
+{
+	if (!path || !path[0]) {
+		gfx_screenshot();
+		return true;
+	}
+	if (!game || gfx.screen >= GFX_NR_SURFACES)
+		return false;
+	SDL_Surface *source = gfx_screen();
+	if (!source)
+		return false;
+
+	const char *slash = strrchr(path, '/');
+	if (slash && slash > path) {
+		size_t dlen = (size_t)(slash - path);
+		if (dlen < 1024) {
+			char dir[1024];
+			memcpy(dir, path, dlen);
+			dir[dlen] = '\0';
+			if (mkdir_p(dir) < 0)
+				WARNING("mkdir_p(\"%s\"): %s", dir, strerror(errno));
+		}
+	}
+
+	SDL_Surface *composed = NULL;
+	if (game->id == GAME_KAWARAZAKIKE) {
+		composed = SDL_ConvertSurface(source, source->format, 0);
+		if (composed) {
+			for (int i = 0; i < GFX_NR_OVERLAYS; i++) {
+				if (gfx.overlay[i].s && gfx.overlay[i].enabled &&
+						SDL_BlitSurface(gfx.overlay[i].s, NULL, composed, NULL) < 0)
+					WARNING("SDL_BlitSurface(overlay %d): %s", i, SDL_GetError());
+			}
+			source = composed;
+		}
+	}
+
+	struct cg *cg = gfx_surface_to_cg(source);
+	if (composed)
+		SDL_FreeSurface(composed);
+	if (!cg)
+		return false;
+
+	char tmp_path[1280];
+	int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+	if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
+		cg_free(cg);
+		return false;
+	}
+
+	bool ok = false;
+	const char *ext = file_extension(path);
+	if (ext && !strcasecmp(ext, "bmp")) {
+		SDL_Surface *bmp_s = SDL_CreateRGBSurfaceWithFormatFrom(
+				cg->pixels, cg->metrics.w, cg->metrics.h,
+				32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
+		if (bmp_s) {
+			ok = (SDL_SaveBMP(bmp_s, tmp_path) == 0);
+			SDL_FreeSurface(bmp_s);
+		}
+	} else {
+		FILE *f = file_open_utf8(tmp_path, "wb");
+		if (f) {
+			cg_write(cg, f, CG_TYPE_PNG);
+			ok = (ferror(f) == 0);
+			if (fclose(f) != 0)
+				ok = false;
+		}
+	}
+	cg_free(cg);
+
+	if (ok) {
+		if (rename(tmp_path, path) != 0) {
+			remove(tmp_path);
+			ok = false;
+		}
+	} else {
+		remove(tmp_path);
+	}
+
+	if (ok)
+		NOTICE("Saved screenshot to \"%s\"", path);
+	else
+		WARNING("Failed to save screenshot to \"%s\"", path);
+	return ok;
+}
+
+void gfx_request_screenshot(const char *path)
+{
+	if (gfx.renderer && g_gfx_thread_id != 0 && SDL_ThreadID() == g_gfx_thread_id) {
+		gfx_save_screenshot_path(path);
+		return;
+	}
+	pthread_mutex_lock(&g_shot_mutex);
+	if (path && path[0]) {
+		snprintf(g_shot_path, sizeof(g_shot_path), "%s", path);
+	} else {
+		g_shot_path[0] = '\0';
+	}
+	atomic_store(&g_shot_pending, true);
+	pthread_mutex_unlock(&g_shot_mutex);
+}
+
+void gfx_process_pending_screenshot(void)
+{
+	if (!atomic_load(&g_shot_pending))
+		return;
+	char local_path[1024];
+	pthread_mutex_lock(&g_shot_mutex);
+	bool pending = atomic_exchange(&g_shot_pending, false);
+	if (pending)
+		snprintf(local_path, sizeof(local_path), "%s", g_shot_path);
+	pthread_mutex_unlock(&g_shot_mutex);
+	if (pending)
+		gfx_save_screenshot_path(local_path);
+}
+
+int ai5_get_canvas_size(int *out_w, int *out_h)
+{
+	if ((!gfx.window && !gfx.renderer) || gfx_view.w == 0 || gfx_view.h == 0)
+		return 0;
+	if (out_w)
+		*out_w = (int)gfx_view.w;
+	if (out_h)
+		*out_h = (int)gfx_view.h;
+	return 1;
+}
+
+void gfx_present_renderer(void)
+{
+	if (!gfx.renderer)
+		return;
+#ifdef ELFHUB_SWITCH
+	elfhub_switch_runtime_present_overlay(gfx.renderer);
+#endif
+	SDL_RenderPresent(gfx.renderer);
+}
+
+#ifdef ELFHUB_SWITCH
+void gfx_present_overlay_frame(void)
+{
+	if (!gfx_render_begin())
+		return;
+	SDL_RenderClear(gfx.renderer);
+	if (gfx.texture)
+		SDL_RenderCopy(gfx.renderer, gfx.texture, NULL, NULL);
+	elfhub_switch_runtime_present_overlay(gfx.renderer);
+	SDL_RenderPresent(gfx.renderer);
+	gfx_render_end();
+}
+#endif
+
 static void gfx_init_window(void)
 {
 	// free old surfaces/texture
@@ -565,6 +763,24 @@ void gfx_recreate_texture(void)
 void gfx_fini(void)
 {
 	gfx_unregister_event_watch();
+	g_gfx_thread_id = 0;
+	atomic_store(&g_shot_pending, false);
+#ifdef ELFHUB_IOS
+	if (g_ios_hooks_registered) {
+		elfhub_ios_set_background_hook(NULL);
+		elfhub_ios_set_audio_retry_hook(NULL);
+		g_ios_hooks_registered = false;
+	}
+	if (gfx.window)
+		elfhub_ios_end_window(gfx.window);
+	atomic_store(&g_gfx_app_paused, false);
+#endif
+#ifdef ELFHUB_SWITCH
+	if (g_switch_runtime_inited) {
+		elfhub_switch_runtime_fini();
+		g_switch_runtime_inited = false;
+	}
+#endif
 	atomic_store(&g_app_backgrounded, false);
 	atomic_store(&g_gfx_needs_texture_rebuild, false);
 	atomic_store(&g_gfx_reset_draw_color, false);
@@ -642,13 +858,18 @@ void gfx_init(const char *name)
 		gfx_view.h = game->surface_sizes[0].h;
 	}
 	atomic_store(&g_app_backgrounded, false);
+#ifdef ELFHUB_IOS
+	atomic_store(&g_gfx_app_paused, false);
+#endif
 	atomic_store(&g_gfx_needs_texture_rebuild, false);
 	atomic_store(&g_gfx_reset_draw_color, false);
 	memset(g_gfx_deferred_textures, 0, sizeof(g_gfx_deferred_textures));
 	g_gfx_deferred_texture_count = 0;
+	g_gfx_thread_id = SDL_ThreadID();
 	SDL_CALL(SDL_Init, SDL_INIT_VIDEO | SDL_INIT_TIMER);
 #ifndef USE_SDL_MIXER
-	SDL_CALL(SDL_InitSubSystem, SDL_INIT_AUDIO);
+	if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0)
+		WARNING("SDL_InitSubSystem(SDL_INIT_AUDIO): %s (continuing silent)", SDL_GetError());
 #endif
 	if (config.controller.enabled)
 		SDL_CALL(SDL_InitSubSystem, SDL_INIT_GAMECONTROLLER);
@@ -659,11 +880,21 @@ void gfx_init(const char *name)
 		g_gfx_event_watch_registered = true;
 	}
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
-#ifdef __ANDROID__
+#ifdef ELFHUB_IOS
+	SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#ifdef SDL_HINT_IOS_HIDE_HOME_INDICATOR
+	SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+#endif
+#endif
+#ifdef AI5_EMBEDDED
 #ifdef SDL_HINT_TOUCH_MOUSE_EVENTS
 	SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
 #endif
+#ifdef ELFHUB_IOS
+	Uint32 win_flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
+#else
 	Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_FULLSCREEN_DESKTOP;
+#endif
 #else
 	Uint32 win_flags = SDL_WINDOW_RESIZABLE;
 #endif
@@ -675,7 +906,18 @@ void gfx_init(const char *name)
 	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
 	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
 	gfx_init_window();
-#ifndef __ANDROID__
+#ifdef ELFHUB_IOS
+	elfhub_ios_set_background_hook(ai5_ios_background_hook);
+	elfhub_ios_set_audio_retry_hook(ai5_audio_retry_device);
+	g_ios_hooks_registered = true;
+	elfhub_ios_begin_window(gfx.window);
+#endif
+#ifdef ELFHUB_SWITCH
+	elfhub_switch_runtime_init("ai5win", name ? name : "AI5WIN",
+			gfx.window, gfx.renderer, (int)gfx_view.w, (int)gfx_view.h);
+	g_switch_runtime_inited = true;
+#endif
+#ifndef AI5_EMBEDDED
 	atexit(gfx_fini);
 #endif
 }
@@ -784,7 +1026,7 @@ void gfx_update(void)
 			ok = false;
 		} else {
 			cursor_render_software(gfx.renderer);
-			SDL_RenderPresent(gfx.renderer);
+			gfx_present_renderer();
 		}
 	}
 
@@ -864,7 +1106,7 @@ static bool gfx_fade_present_step(SDL_Texture **mask_p, uint8_t alpha,
 		ok = false;
 	}
 	if (ok)
-		SDL_RenderPresent(gfx.renderer);
+		gfx_present_renderer();
 	if (g_gfx_render_mutex)
 		SDL_UnlockMutex(g_gfx_render_mutex);
 	return ok;
@@ -1017,7 +1259,7 @@ void _gfx_display_fade_in(unsigned ms, bool(*cb)(void))
 				SDL_SetRenderDrawColor(gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
 			if (SDL_RenderClear(gfx.renderer) == 0
 					&& SDL_RenderCopy(gfx.renderer, gfx.texture, NULL, NULL) == 0)
-				SDL_RenderPresent(gfx.renderer);
+				gfx_present_renderer();
 			else
 				atomic_store(&g_gfx_needs_texture_rebuild, true);
 		}
@@ -1067,7 +1309,7 @@ void gfx_display_hide(uint32_t color)
 			atomic_store(&g_gfx_needs_texture_rebuild, true);
 			atomic_store(&g_gfx_reset_draw_color, true);
 		} else {
-			SDL_RenderPresent(gfx.renderer);
+			gfx_present_renderer();
 			atomic_store(&g_gfx_reset_draw_color, false);
 		}
 	} else {

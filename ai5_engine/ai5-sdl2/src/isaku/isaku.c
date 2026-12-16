@@ -23,6 +23,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_encoding.h"
 #include "anim.h"
 #include "audio.h"
@@ -32,7 +33,7 @@
 #include "game.h"
 #include "gfx_private.h"
 #include "input.h"
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 #include "popup_menu.h"
 #endif
 #include "savedata.h"
@@ -878,7 +879,7 @@ static void util_credits_scroll(struct param_list *params)
 	SDL_CALL(SDL_SetColorKey, src, SDL_FALSE, 0);
 }
 
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 static void item_window_clicked(void *_)
 {
 	isaku_item_window_toggle();
@@ -1000,7 +1001,7 @@ static bool isaku_handle_event(SDL_Event *e)
 	if (isaku_item_window_is_open() && isaku_item_window_event(e))
 		return true;
 
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	switch (e->type) {
 	case SDL_MOUSEBUTTONDOWN:
 		if (e->button.windowID == gfx.window_id && e->button.button == SDL_BUTTON_RIGHT)

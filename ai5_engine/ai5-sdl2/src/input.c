@@ -19,13 +19,42 @@
 #include "nulib.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
+#include "ai5_bridge.h"
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+#include "elfhub_platform.h"
+#endif
 #include "cursor.h"
 #include "debug.h"
 #include "game.h"
 #include "input.h"
 #include "gfx_private.h"
 #include "vm.h"
+
+static const enum input_event_type default_controller_mappings[SDL_CONTROLLER_BUTTON_MAX] = {
+	[SDL_CONTROLLER_BUTTON_A] = INPUT_ACTIVATE,
+	[SDL_CONTROLLER_BUTTON_B] = INPUT_CANCEL,
+	[SDL_CONTROLLER_BUTTON_X] = INPUT_CTRL,
+	[SDL_CONTROLLER_BUTTON_Y] = INPUT_SPACE,
+	[SDL_CONTROLLER_BUTTON_BACK] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_GUIDE] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_START] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_LEFTSTICK] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_RIGHTSTICK] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_LEFTSHOULDER] = INPUT_PAGE_UP,
+	[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER] = INPUT_PAGE_DOWN,
+	[SDL_CONTROLLER_BUTTON_DPAD_UP] = INPUT_UP,
+	[SDL_CONTROLLER_BUTTON_DPAD_DOWN] = INPUT_DOWN,
+	[SDL_CONTROLLER_BUTTON_DPAD_LEFT] = INPUT_LEFT,
+	[SDL_CONTROLLER_BUTTON_DPAD_RIGHT] = INPUT_RIGHT,
+	[SDL_CONTROLLER_BUTTON_MISC1] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_PADDLE1] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_PADDLE2] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_PADDLE3] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_PADDLE4] = INPUT_NONE,
+	[SDL_CONTROLLER_BUTTON_TOUCHPAD] = INPUT_NONE,
+};
 
 static enum input_event_type controller_mappings[SDL_CONTROLLER_BUTTON_MAX] = {
 	[SDL_CONTROLLER_BUTTON_A] = INPUT_ACTIVATE,
@@ -73,6 +102,9 @@ static vm_timer_t controller_poll_timer = 0;
 uint32_t cursor_swap_event = 0;
 
 static SDL_GameController *controller = NULL;
+#ifdef ELFHUB_SWITCH
+static bool sw_was_paused = false;
+#endif
 
 static void input_clear_state(void)
 {
@@ -128,6 +160,15 @@ void input_reset(void)
 		controller = NULL;
 	}
 	controller_poll_timer = 0;
+	memcpy(controller_mappings, default_controller_mappings, sizeof(controller_mappings));
+	memset(controller_mapped_explicitly, 0, sizeof(controller_mapped_explicitly));
+	controller_ltrigger_mapping = INPUT_NONE;
+	controller_rtrigger_mapping = INPUT_NONE;
+	controller_ltrigger_mapped_explicitly = false;
+	controller_rtrigger_mapped_explicitly = false;
+#ifdef ELFHUB_SWITCH
+	sw_was_paused = false;
+#endif
 }
 
 static SDL_GameController *find_controller(void)
@@ -223,6 +264,9 @@ void input_init(void)
 	cursor_swap_event = SDL_RegisterEvents(1);
 	if (cursor_swap_event == (uint32_t)-1)
 		WARNING("Failed to register custom event type");
+	if (config.controller.enabled && !controller
+			&& (SDL_WasInit(SDL_INIT_GAMECONTROLLER) & SDL_INIT_GAMECONTROLLER))
+		controller = find_controller();
 }
 
 static enum input_event_type input_event_from_keycode(SDL_Keycode k)
@@ -352,6 +396,27 @@ static void controller_update_analog(void)
 	}
 
 	// get current cursor position
+#ifdef AI5_EMBEDDED
+	if (stick_x == 0.0f && stick_y == 0.0f)
+		return;
+	unsigned cur_ux = 0, cur_uy = 0;
+	if (!ai5_touch_get_pos(&cur_ux, &cur_uy)) {
+		cur_ux = gfx_view.w / 2;
+		cur_uy = gfx_view.h / 2;
+	}
+	float max_x = gfx_view.w > 0 ? (float)(gfx_view.w - 1) : 0.0f;
+	float max_y = gfx_view.h > 0 ? (float)(gfx_view.h - 1) : 0.0f;
+	float move_fx = clamp(0.0f, max_x,
+			(float)cur_ux + stick_x * config.controller.cursor_speed);
+	float move_fy = clamp(0.0f, max_y,
+			(float)cur_uy + stick_y * config.controller.cursor_speed);
+	unsigned next_ux = (unsigned)(move_fx + 0.5f);
+	unsigned next_uy = (unsigned)(move_fy + 0.5f);
+	if (next_ux != cur_ux || next_uy != cur_uy) {
+		ai5_touch_set_pos(next_ux, next_uy);
+		cursor_mark_dirty();
+	}
+#else
 	int mouse_ix, mouse_iy;
 	float mouse_fx, mouse_fy;
 	SDL_GetMouseState(&mouse_ix, &mouse_iy);
@@ -369,6 +434,7 @@ static void controller_update_analog(void)
 
 	if (mouse_ix != move_ix || mouse_iy != move_iy)
 		SDL_WarpMouseInWindow(gfx.window, move_ix, move_iy);
+#endif
 }
 
 void handle_window_event(struct SDL_WindowEvent *e)
@@ -440,6 +506,11 @@ static bool touch_map_logical(float nx, float ny, unsigned *lx_out, unsigned *ly
 
 void handle_events(void)
 {
+	gfx_process_pending_screenshot();
+#ifdef ELFHUB_IOS
+	elfhub_ios_set_runtime_state(atomic_load(&g_ai5_skip_active) ? 1 : 0, 0, 1, 0);
+	elfhub_ios_tick();
+#endif
 	if (atomic_load(&g_ai5_quit_requested))
 		sys_exit(0);
 
@@ -454,6 +525,9 @@ void handle_events(void)
 			game->handle_event(&bg_notify);
 			notified_bg = true;
 		}
+#ifdef ELFHUB_IOS
+		elfhub_ios_tick();
+#endif
 		if (atomic_load(&g_ai5_quit_requested))
 			sys_exit(0);
 		SDL_Event bg_ev;
@@ -519,6 +593,10 @@ void handle_events(void)
 			atomic_store(&g_ai5_quit_requested, true);
 			sys_exit(0);
 		}
+#ifdef ELFHUB_SWITCH
+		if (elfhub_switch_runtime_handle_event(&e))
+			continue;
+#endif
 		if (e.type == SDL_APP_WILLENTERBACKGROUND
 				|| e.type == SDL_APP_DIDENTERBACKGROUND) {
 			mixer_pause(true);
@@ -574,19 +652,39 @@ void handle_events(void)
 			key_event(&e.key, false);
 			break;
 		case SDL_MOUSEMOTION:
-			ai5_touch_clear_active();
+			if (e.motion.which == AI5_INJECTED_MOUSE_ID) {
+				int max_x = gfx_view.w > 0 ? (int)gfx_view.w - 1 : 0;
+				int max_y = gfx_view.h > 0 ? (int)gfx_view.h - 1 : 0;
+				ai5_touch_set_pos((unsigned)clamp(0, max_x, e.motion.x),
+						(unsigned)clamp(0, max_y, e.motion.y));
+			} else {
+				ai5_touch_clear_active();
+			}
 			cursor_mark_dirty();
 			break;
 		case SDL_MOUSEBUTTONDOWN:
 			if (e.button.windowID != 0 && e.button.windowID != gfx.window_id)
 				break;
-			ai5_touch_clear_active();
+			if (e.button.which == AI5_INJECTED_MOUSE_ID) {
+				int max_x = gfx_view.w > 0 ? (int)gfx_view.w - 1 : 0;
+				int max_y = gfx_view.h > 0 ? (int)gfx_view.h - 1 : 0;
+				ai5_touch_set_pos((unsigned)clamp(0, max_x, e.button.x),
+						(unsigned)clamp(0, max_y, e.button.y));
+			} else {
+				ai5_touch_clear_active();
+			}
 			cursor_mark_dirty();
 			mouse_event(&e.button, true);
 			break;
 		case SDL_MOUSEBUTTONUP:
 			if (e.button.windowID != 0 && e.button.windowID != gfx.window_id)
 				break;
+			if (e.button.which == AI5_INJECTED_MOUSE_ID) {
+				int max_x = gfx_view.w > 0 ? (int)gfx_view.w - 1 : 0;
+				int max_y = gfx_view.h > 0 ? (int)gfx_view.h - 1 : 0;
+				ai5_touch_set_pos((unsigned)clamp(0, max_x, e.button.x),
+						(unsigned)clamp(0, max_y, e.button.y));
+			}
 			mouse_event(&e.button, false);
 			break;
 		case SDL_FINGERDOWN: {
@@ -681,6 +779,60 @@ void handle_events(void)
 		}
 	}
 	controller_update_analog();
+#ifdef ELFHUB_SWITCH
+	{
+		int sw_paused = 0;
+		if (elfhub_switch_runtime_tick(&sw_paused)) {
+			ai5_cmd_quit();
+			sys_exit(0);
+		}
+		if (sw_paused) {
+			if (!sw_was_paused) {
+				sw_was_paused = true;
+				ai5_audio_set_paused(1);
+				input_clear_state();
+			}
+			while (sw_paused) {
+				SDL_Event sw_ev;
+				while (SDL_PollEvent(&sw_ev)) {
+					if (sw_ev.type == SDL_QUIT || sw_ev.type == SDL_APP_TERMINATING) {
+						ai5_cmd_quit();
+						sys_exit(0);
+					}
+					if (elfhub_switch_runtime_handle_event(&sw_ev))
+						continue;
+					if (sw_ev.type == SDL_CONTROLLERDEVICEADDED) {
+						if (!controller)
+							controller = SDL_GameControllerOpen(sw_ev.cdevice.which);
+					} else if (sw_ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+						if (active_controller(sw_ev.cdevice.which)) {
+							SDL_GameControllerClose(controller);
+							controller = find_controller();
+						}
+					} else if (sw_ev.type == SDL_WINDOWEVENT) {
+						handle_window_event(&sw_ev.window);
+					}
+				}
+				gfx_process_pending_screenshot();
+				if (atomic_load(&g_ai5_quit_requested))
+					sys_exit(0);
+				gfx_present_overlay_frame();
+				SDL_Delay(16);
+				if (elfhub_switch_runtime_tick(&sw_paused)) {
+					ai5_cmd_quit();
+					sys_exit(0);
+				}
+			}
+			sw_was_paused = false;
+			ai5_audio_set_paused(0);
+			input_clear_state();
+			gfx_screen_dirty();
+		} else if (sw_was_paused) {
+			sw_was_paused = false;
+			ai5_audio_set_paused(0);
+		}
+	}
+#endif
 }
 
 void vm_delay(int ms)
@@ -774,6 +926,35 @@ bool input_down(enum input_event_type type)
 			return true;
 	}
 	return input_analog_down(type);
+}
+
+bool input_is_physically_down(enum input_event_type type)
+{
+	assert(type >= 0 && type < INPUT_NR_INPUTS);
+	handle_events();
+	if (type == INPUT_CTRL && atomic_load(&g_ai5_skip_active))
+		return true;
+	return key_down[type] || input_analog_down(type);
+}
+
+void input_flush_pointer_events(void)
+{
+	SDL_PumpEvents();
+	SDL_FlushEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP);
+	SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERUP);
+	/* Flushing UP events can drop a release matching an earlier DOWN; clear
+	 * pointer button state so wait-for-release loops never deadlock. */
+	key_down[INPUT_ACTIVATE] = false;
+	key_down_timestamp[INPUT_ACTIVATE] = 0;
+	key_press_pending[INPUT_ACTIVATE] = false;
+	key_pulse_until[INPUT_ACTIVATE] = 0;
+	key_down[INPUT_CANCEL] = false;
+	key_down_timestamp[INPUT_CANCEL] = 0;
+	key_press_pending[INPUT_CANCEL] = false;
+	key_pulse_until[INPUT_CANCEL] = 0;
+	touch_press_deferred = false;
+	touch_two_finger = false;
+	touch_hover_active = false;
 }
 
 static bool input_analog_down(enum input_event_type type)

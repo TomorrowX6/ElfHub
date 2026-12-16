@@ -22,6 +22,7 @@
 #include "nulib.h"
 #include "ai5/arc.h"
 
+#include "ai5_bridge.h"
 #include "asset.h"
 #include "mixer.h"
 
@@ -94,6 +95,7 @@ static int nr_mixers = 0;
 
 static _Atomic SDL_AudioDeviceID audio_device = 0;
 static atomic_bool mixer_paused = false;
+static atomic_bool g_user_audio_paused = false;
 
 static inline void lock_audio(void)
 {
@@ -754,8 +756,47 @@ void mixer_stream_close(struct mixer_stream *ch)
 	free(ch);
 }
 
+static bool mixer_open_audio_device(void)
+{
+	if (!mixers || !master)
+		return false;
+	if (atomic_load(&audio_device) != 0)
+		return true;
+	if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
+		if (SDL_InitSubSystem(SDL_INIT_AUDIO) < 0) {
+			WARNING("SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s (running silent)",
+					SDL_GetError());
+			atomic_store(&audio_device, 0);
+			atomic_store(&mixer_paused, true);
+			return false;
+		}
+	}
+
+	SDL_AudioSpec have;
+	SDL_AudioSpec want = {
+		.format = AUDIO_F32,
+		.freq = 44100,
+		.channels = 2,
+		.samples = CHUNK_SIZE,
+		.callback = audio_callback,
+	};
+	SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+	if (dev) {
+		bool paused = atomic_load(&g_user_audio_paused);
+		atomic_store(&audio_device, dev);
+		atomic_store(&mixer_paused, paused);
+		SDL_PauseAudioDevice(dev, paused ? 1 : 0);
+		return true;
+	}
+	WARNING("SDL_OpenAudioDevice failed: %s (running silent)", SDL_GetError());
+	atomic_store(&audio_device, 0);
+	atomic_store(&mixer_paused, true);
+	return false;
+}
+
 void mixer_init(void)
 {
+	atomic_store(&g_user_audio_paused, false);
 	nr_mixers = 5;
 	mixers = xcalloc(nr_mixers, sizeof(struct mixer));
 	mixers[MIXER_MUSIC].name = strdup("Music");
@@ -788,25 +829,8 @@ void mixer_init(void)
 		mixers[i].voice = sts_mixer_play_stream(&mixers[i].parent->mixer, &mixers[i].stream, 1.0f);
 	}
 
-	// initialize SDL audio
-	SDL_AudioSpec have;
-	SDL_AudioSpec want = {
-		.format = AUDIO_F32,
-		.freq = 44100,
-		.channels = 2,
-		.samples = CHUNK_SIZE,
-		.callback = audio_callback,
-	};
-	SDL_AudioDeviceID dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
-	if (dev) {
-		atomic_store(&mixer_paused, false);
-		atomic_store(&audio_device, dev);
-		SDL_PauseAudioDevice(dev, 0);
-	} else {
-		WARNING("SDL_OpenAudioDevice failed: %s", SDL_GetError());
-		atomic_store(&audio_device, 0);
-		atomic_store(&mixer_paused, true);
-	}
+	// initialize SDL audio (non-fatal if no device is available)
+	mixer_open_audio_device();
 }
 
 int mixer_get_numof(void)
@@ -946,14 +970,41 @@ void mixer_sts_stream_stop(int voice)
 
 void mixer_pause(bool pause)
 {
+	atomic_store(&g_user_audio_paused, pause);
 	atomic_store(&mixer_paused, pause);
 	SDL_AudioDeviceID dev = atomic_load(&audio_device);
 	if (dev)
 		SDL_PauseAudioDevice(dev, pause ? 1 : 0);
 }
 
+void ai5_audio_set_paused(int paused)
+{
+	mixer_pause(paused != 0);
+}
+
+void ai5_audio_retry_device(void)
+{
+	if (!mixers || !master)
+		return;
+	SDL_AudioDeviceID dev = atomic_load(&audio_device);
+	if (dev != 0) {
+		if (SDL_GetAudioDeviceStatus(dev) == SDL_AUDIO_STOPPED) {
+			SDL_AudioDeviceID old = atomic_exchange(&audio_device, 0);
+			if (old)
+				SDL_CloseAudioDevice(old);
+		} else {
+			bool paused = atomic_load(&g_user_audio_paused);
+			atomic_store(&mixer_paused, paused);
+			SDL_PauseAudioDevice(dev, paused ? 1 : 0);
+			return;
+		}
+	}
+	mixer_open_audio_device();
+}
+
 void mixer_fini(void)
 {
+	atomic_store(&g_user_audio_paused, false);
 	atomic_store(&mixer_paused, true);
 	SDL_AudioDeviceID dev = atomic_exchange(&audio_device, 0);
 	if (dev) {

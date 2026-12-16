@@ -29,6 +29,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
 #include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
@@ -104,7 +105,7 @@ static inline bool aiw_list_end(uint8_t b)
 
 static bool vm_allow_missing_call(void)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	return true;
 #else
 	if (!game)

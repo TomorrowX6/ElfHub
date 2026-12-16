@@ -22,6 +22,7 @@
 #include "nulib/queue.h"
 #include "ai5.h"
 #include "ai5/mes.h"
+#include "ai5_platform.h"
 
 #include "asset.h"
 #include "cmdline.h"
@@ -410,7 +411,9 @@ static void dbg_fini(void)
 static void dbg_init(void)
 {
 	dbg_cmdline = cmdline_create(dbg_commands, ARRAY_SIZE(dbg_commands));
+#ifndef AI5_EMBEDDED
 	atexit(dbg_fini);
+#endif
 	dbg_initialized = true;
 }
 

@@ -126,6 +126,15 @@ static struct font *font_insert(int size, TTF_Font *id, TTF_Font *id_outline)
 static const char *find_fallback_font_path(void)
 {
 	static const char *candidates[] = {
+#if defined(ELFHUB_IOS)
+		"/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+		"/System/Library/Fonts/Core/HiraginoSans-W3.ttc",
+		"/System/Library/Fonts/Core/HelveticaNeue.ttc",
+#elif defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+		"sdmc:/switch/elfhub/assets/fonts/HanaMinA.ttf",
+		"sdmc:/switch/elfhub/assets/fonts/VL-Gothic-Regular.ttf",
+		"sdmc:/switch/elfhub/assets/fonts/MTLc3m.ttf",
+#endif
 		"/system/fonts/NotoSansCJK-Regular.ttc",
 		"/system/fonts/NotoSerifCJK-Regular.ttc",
 		"/system/fonts/NotoSansSC-Regular.otf",

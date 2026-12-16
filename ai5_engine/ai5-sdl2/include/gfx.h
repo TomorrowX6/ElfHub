@@ -56,6 +56,8 @@ void gfx_window_toggle_fullscreen(void);
 void gfx_window_increase_integer_size(void);
 void gfx_window_decrease_integer_size(void);
 void gfx_screenshot(void);
+void gfx_request_screenshot(const char *path);
+void gfx_process_pending_screenshot(void);
 
 // display operations
 void gfx_display_hide(uint32_t color);

@@ -28,6 +28,14 @@ struct Ai6Font {
 };
 
 static const char *k_fallback_fonts[] = {
+    /* Nintendo Switch SD fonts */
+    "sdmc:/switch/elfhub/assets/fonts/HanaMinA.ttf",
+    "sdmc:/switch/elfhub/assets/fonts/VL-Gothic-Regular.ttf",
+    "sdmc:/switch/elfhub/assets/fonts/MTLc3m.ttf",
+    /* iOS system CJK & UI fonts */
+    "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+    "/System/Library/Fonts/Core/HiraginoSans-W3.ttc",
+    "/System/Library/Fonts/Core/HelveticaNeue.ttc",
     /* Android system & OEM CJK fonts */
     "/system/fonts/NotoSansCJK-Regular.ttc",
     "/system/fonts/NotoSerifCJK-Regular.ttc",

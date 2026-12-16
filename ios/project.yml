@@ -1,0 +1,65 @@
+name: ElfHub
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: '15.0'
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: '5.0'
+    IPHONEOS_DEPLOYMENT_TARGET: '15.0'
+targets:
+  ElfHub:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+      - path: build/AppIcon/Assets.xcassets
+      - path: build/Catalog
+        type: folder
+        buildPhase: resources
+      - path: build/licenses
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.elfhub
+        INFOPLIST_FILE: App/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: App/ElfHub-Bridging-Header.h
+        CLANG_ENABLE_OBJC_ARC: YES
+        GCC_C_LANGUAGE_STANDARD: c11
+        GCC_PREPROCESSOR_DEFINITIONS: $(inherited) ELFHUB_IOS=1 SDL_MAIN_HANDLED=1
+        HEADER_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/App
+          - $(SRCROOT)/../engine
+          - $(SRCROOT)/../ai5_engine/compat
+          - $(SRCROOT)/build/$(PLATFORM_NAME)/stage/include
+          - $(SRCROOT)/build/$(PLATFORM_NAME)/stage/include/SDL2
+          - $(SRCROOT)/build/$(PLATFORM_NAME)/stage/include/freetype2
+        LIBRARY_SEARCH_PATHS:
+          - $(inherited)
+          - $(SRCROOT)/build/$(PLATFORM_NAME)/stage/lib
+        OTHER_LDFLAGS: >-
+          $(inherited)
+          -Wl,-force_load,$(SRCROOT)/build/$(PLATFORM_NAME)/stage/lib/libai5_engine_isolated.a
+          -Wl,-force_load,$(SRCROOT)/build/$(PLATFORM_NAME)/stage/lib/libai6_engine_isolated.a
+          -lSDL2 -lfreetype $(HVF_LDFLAGS) -lvorbisfile -lvorbis -logg
+          -larchive -llzma -lz -liconv -lc++
+          -framework UIKit -framework OpenGLES -framework QuartzCore
+          -framework AVFoundation -framework AudioToolbox -framework CoreAudio
+          -framework CoreMotion -framework CoreHaptics -framework GameController
+          -framework Metal -framework CoreBluetooth -framework CoreGraphics
+          -framework CoreVideo -framework CoreFoundation -framework Foundation
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: '1,2'
+        SUPPORTS_MACCATALYST: NO
+        CURRENT_PROJECT_VERSION: '1'
+        MARKETING_VERSION: '1.1.25'
+      configs:
+        Release:
+          DEPLOYMENT_POSTPROCESSING: YES
+          STRIP_INSTALLED_PRODUCT: YES
+          STRIP_STYLE: non-global
+          DEAD_CODE_STRIPPING: YES
+    scheme: {}

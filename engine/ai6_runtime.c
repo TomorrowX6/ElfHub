@@ -39,6 +39,12 @@ static void log_msg(const char *fmt, ...) {
 
 static _Atomic int g_crash_log_started = 0;
 
+void ai6_runtime_reset_session_globals(void) {
+    atomic_store(&g_crash_log_started, 0);
+    ai6_ai_capture_reset();
+    ai6_ai_prefetch_reset_dedup();
+}
+
 void ai6_write_crash_log(const char *msg) {
     if (!msg) return;
     const char *crash_path = getenv("ELFHUB_CRASH_LOG_PATH");

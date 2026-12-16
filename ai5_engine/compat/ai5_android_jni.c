@@ -1,7 +1,10 @@
-/* Android lifecycle state, touch cursor bridge, and JNI hooks for ElfHub AI5WIN. */
+/* Embedded lifecycle state, touch/pointer bridge, non-JNI C commands, and Android JNI hooks. */
 
 #include "ai5_android.h"
+#include "ai5_bridge.h"
 #include "ai5_encoding.h"
+#include "cursor.h"
+#include "gfx.h"
 
 #include <SDL.h>
 #include <string.h>
@@ -70,41 +73,53 @@ uint32_t ai5_touch_get_tap_seq(void)
 	return (uint32_t)atomic_load(&g_touch_tap_seq);
 }
 
-#ifdef __ANDROID__
-
-JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5SendKey(
-		JNIEnv *env, jclass clazz, jint sdlKeycode, jboolean down)
+static void ai5_clamp_logical_pos(int logical_x, int logical_y, unsigned *out_x, unsigned *out_y)
 {
-	(void)env;
-	(void)clazz;
+	int max_x = gfx_view.w > 0 ? (int)gfx_view.w - 1 : 0;
+	int max_y = gfx_view.h > 0 ? (int)gfx_view.h - 1 : 0;
+	if (logical_x < 0) logical_x = 0;
+	if (logical_y < 0) logical_y = 0;
+	if (logical_x > max_x) logical_x = max_x;
+	if (logical_y > max_y) logical_y = max_y;
+	*out_x = (unsigned)logical_x;
+	*out_y = (unsigned)logical_y;
+}
+
+void ai5_cmd_send_key(int sdl_keycode, int pressed)
+{
 	SDL_Event ev;
 	memset(&ev, 0, sizeof(ev));
-	ev.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+	ev.type = pressed ? SDL_KEYDOWN : SDL_KEYUP;
 	ev.key.type = ev.type;
-	ev.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+	ev.key.state = pressed ? SDL_PRESSED : SDL_RELEASED;
 	ev.key.windowID = 0;
-	ev.key.keysym.sym = (SDL_Keycode)sdlKeycode;
-	ev.key.keysym.scancode = SDL_GetScancodeFromKey((SDL_Keycode)sdlKeycode);
+	ev.key.keysym.sym = (SDL_Keycode)sdl_keycode;
+	ev.key.keysym.scancode = SDL_GetScancodeFromKey((SDL_Keycode)sdl_keycode);
 	SDL_PushEvent(&ev);
 }
 
-JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5ToggleSkip(
-		JNIEnv *env, jclass clazz)
+void ai5_cmd_toggle_skip(void)
 {
-	(void)env;
-	(void)clazz;
 	bool prev = atomic_load(&g_ai5_skip_active);
 	bool next = !prev;
 	atomic_store(&g_ai5_skip_active, next);
-	ALOGI("nativeAi5ToggleSkip -> %s", next ? "ON" : "OFF");
+	ALOGI("ai5_cmd_toggle_skip -> %s", next ? "ON" : "OFF");
 }
 
-JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5Quit(
-		JNIEnv *env, jclass clazz)
+void ai5_cmd_set_skip(int on)
 {
-	(void)env;
-	(void)clazz;
-	ALOGI("nativeAi5Quit requested");
+	atomic_store(&g_ai5_skip_active, on != 0);
+	ALOGI("ai5_cmd_set_skip -> %s", on ? "ON" : "OFF");
+}
+
+int ai5_cmd_get_skip_state(void)
+{
+	return atomic_load(&g_ai5_skip_active) ? 1 : 0;
+}
+
+void ai5_cmd_quit(void)
+{
+	ALOGI("ai5_cmd_quit requested");
 	atomic_store(&g_ai5_quit_requested, true);
 	SDL_Event ev;
 	memset(&ev, 0, sizeof(ev));
@@ -112,13 +127,108 @@ JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5Quit(
 	SDL_PushEvent(&ev);
 }
 
+void ai5_cmd_set_encoding(const char *enc)
+{
+	enum ai5_encoding parsed = ai5_encoding_parse(enc);
+	ai5_encoding_set(parsed);
+	ALOGI("ai5_cmd_set_encoding -> %d (%s)", (int)parsed, ai5_encoding_name(parsed));
+}
+
+void ai5_cmd_save_screenshot(const char *path)
+{
+	gfx_request_screenshot(path);
+}
+
+void ai5_inject_pointer_move(int logical_x, int logical_y)
+{
+	unsigned lx = 0, ly = 0;
+	ai5_clamp_logical_pos(logical_x, logical_y, &lx, &ly);
+	ai5_touch_set_pos(lx, ly);
+	cursor_mark_dirty();
+
+	SDL_Event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = SDL_MOUSEMOTION;
+	ev.motion.type = SDL_MOUSEMOTION;
+	ev.motion.windowID = 0;
+	ev.motion.which = AI5_INJECTED_MOUSE_ID;
+	ev.motion.x = (Sint32)lx;
+	ev.motion.y = (Sint32)ly;
+	SDL_PushEvent(&ev);
+}
+
+void ai5_inject_mouse_button(int button, int pressed, int logical_x, int logical_y)
+{
+	unsigned lx = 0, ly = 0;
+	if (logical_x >= 0 && logical_y >= 0) {
+		ai5_clamp_logical_pos(logical_x, logical_y, &lx, &ly);
+		ai5_touch_set_pos(lx, ly);
+		cursor_mark_dirty();
+	} else {
+		cursor_get_pos(&lx, &ly);
+	}
+	if (pressed && button == SDL_BUTTON_LEFT)
+		ai5_touch_mark_tap();
+
+	SDL_Event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = pressed ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+	ev.button.type = ev.type;
+	ev.button.windowID = 0;
+	ev.button.which = AI5_INJECTED_MOUSE_ID;
+	ev.button.button = (Uint8)button;
+	ev.button.state = pressed ? SDL_PRESSED : SDL_RELEASED;
+	ev.button.clicks = 1;
+	ev.button.x = (Sint32)lx;
+	ev.button.y = (Sint32)ly;
+	SDL_PushEvent(&ev);
+}
+
+void ai5_inject_mouse_wheel(int delta_y)
+{
+	SDL_Event ev;
+	memset(&ev, 0, sizeof(ev));
+	ev.type = SDL_MOUSEWHEEL;
+	ev.wheel.type = SDL_MOUSEWHEEL;
+	ev.wheel.windowID = 0;
+	ev.wheel.which = AI5_INJECTED_MOUSE_ID;
+	ev.wheel.y = (Sint32)delta_y;
+	ev.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
+	SDL_PushEvent(&ev);
+}
+
+#ifdef __ANDROID__
+
+JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5SendKey(
+		JNIEnv *env, jclass clazz, jint sdlKeycode, jboolean down)
+{
+	(void)env;
+	(void)clazz;
+	ai5_cmd_send_key((int)sdlKeycode, down ? 1 : 0);
+}
+
+JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5ToggleSkip(
+		JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	ai5_cmd_toggle_skip();
+}
+
+JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5Quit(
+		JNIEnv *env, jclass clazz)
+{
+	(void)env;
+	(void)clazz;
+	ai5_cmd_quit();
+}
+
 JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5SetEncoding(
 		JNIEnv *env, jclass clazz, jint enc)
 {
 	(void)env;
 	(void)clazz;
-	ai5_encoding_set((enum ai5_encoding)enc);
-	ALOGI("nativeAi5SetEncoding -> %d (%s)", (int)enc, ai5_encoding_name((enum ai5_encoding)enc));
+	ai5_cmd_set_encoding(ai5_encoding_name((enum ai5_encoding)enc));
 }
 
 #endif /* __ANDROID__ */

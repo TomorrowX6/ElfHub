@@ -1,0 +1,332 @@
+/* 共通 */
+"common.apply" = "適用";
+"common.cancel" = "キャンセル";
+"common.close" = "閉じる";
+"common.done" = "完了";
+"common.error" = "エラー";
+"common.ok" = "OK";
+"common.working" = "処理中...";
+
+/* 言語 */
+"language.system" = "システムに従う";
+"language.en" = "English";
+"language.ja" = "日本語";
+"language.zh" = "简体中文";
+
+/* 外観・テーマ */
+"appearance.system" = "システム";
+"appearance.light" = "ライト";
+"appearance.dark" = "ダーク";
+
+"palette.indigo" = "インディゴ";
+"palette.sakura" = "サクラ";
+"palette.ocean" = "オーシャン";
+"palette.forest" = "フォレスト";
+"palette.amber" = "アンバー";
+"palette.violet" = "バイオレット";
+"palette.custom" = "カスタム";
+
+/* フィルタ・並び替え */
+"filter.all" = "すべて";
+"filter.favorites" = "お気に入り";
+"filter.installed" = "導入済み";
+"filter.ai5win" = "AI5WIN";
+"filter.ai6win" = "AI6WIN";
+
+"sort.title" = "並び替え";
+"sort.catalog" = "カタログ順";
+"sort.name" = "タイトル名";
+"sort.release_date" = "発売年";
+
+/* バッジ */
+"badge.installed" = "導入済み";
+"badge.cn_patch" = "中国語パッチ";
+"badge.cn_short" = "漢化";
+
+/* ランチャー */
+"launcher.search_placeholder" = "タイトル・タグ・キーワードで検索...";
+"launcher.empty_filter" = "該当するゲームがありません。";
+"launcher.no_results" = "一致するゲームが見つかりませんでした。";
+"launcher.reset_filters" = "フィルタをリセット";
+
+/* オンボーディング */
+"onboarding.welcome_title" = "ElfHub へようこそ";
+"onboarding.welcome_subtitle" = "iOS 向け AI5WIN / AI6WIN ネイティブランチャー。";
+"onboarding.dual_engine_title" = "デュアルネイティブエンジン";
+"onboarding.dual_engine_desc" = "AI5WIN と AI6WIN の両エンジンを SDL2 + FreeType でネイティブ実行します。";
+"onboarding.import_title" = "フォルダ・圧縮書庫・ISO 対応";
+"onboarding.import_desc" = "ローカルフォルダ、ZIP/7z/RAR/TAR（Shift-JIS / GBK 文字コード自動判定）、ISO/MDF イメージを取り込めます。";
+"onboarding.controls_title" = "タッチ操作＆コントローラ対応";
+"onboarding.controls_desc" = "仮想ゲームパッド、Bluetooth コントローラ振動、ゲーム内クイックメニューを利用できます。";
+"onboarding.online_intro" = "オンライン導入を有効にすると、対応タイトルやパッチをレジューム対応で取得できます。設定からいつでも切り替え可能です。";
+"onboarding.enable_online" = "利用規約を確認してオンライン導入を有効化";
+"onboarding.get_started" = "はじめる";
+
+/* インポート */
+"import.add_game" = "ゲームを追加";
+"import.choose_source" = "インポート元を選択";
+"import.from_folder" = "ローカルフォルダ";
+"import.from_archive" = "アーカイブ / ディスクイメージ (ZIP/7z/RAR/TAR/ISO)";
+"import.phase_preparing" = "準備中...";
+"import.phase_copying" = "ファイルをコピー中...";
+"import.phase_extracting" = "アーカイブを展開中...";
+"import.phase_detecting" = "エンジンとタイトルを判定中...";
+"import.password_title" = "アーカイブのパスワード";
+"import.password_prompt" = "このアーカイブは暗号化されています。パスワードを入力してください。";
+"import.password_placeholder" = "パスワード";
+"import.success_title" = "インポート完了";
+"import.success_msg" = "「%@」をインポートしました。";
+
+/* ゲーム詳細 */
+"detail.not_found" = "ゲームが見つかりません。";
+"detail.play" = "プレイ";
+"detail.import_local" = "ローカルから追加";
+"detail.favorite" = "お気に入り";
+"detail.summary" = "概要";
+"detail.section_runtime" = "実行設定";
+"detail.engine" = "エンジン";
+"detail.auto_detect" = "自動判定";
+"detail.encoding" = "文字コード";
+"detail.use_default" = "デフォルトを使用";
+"detail.ai6_speed" = "AI6WIN 速度倍率";
+"detail.font" = "カスタムフォント";
+"detail.uninstall" = "ゲームを削除";
+"detail.uninstall_title" = "ゲームを削除しますか？";
+"detail.uninstall_msg" = "ゲームデータのみ削除されます。Documents/Saves のセーブデータは保持されます。";
+
+"encoding.auto" = "自動";
+
+/* エラー */
+"error.archive_password_required" = "パスワードが必要か、パスワードが一致しません。";
+"error.archive_extract_failed" = "アーカイブの展開に失敗しました。";
+"error.no_elf_game_found" = "対応する AI5WIN / AI6WIN ゲームファイルが見つかりませんでした。";
+"error.insufficient_storage" = "ストレージの空き容量が不足しています。";
+"error.import_cancelled" = "インポートをキャンセルしました。";
+"error.source_not_found" = "選択したファイルまたはフォルダにアクセスできません。";
+"error.iso_invalid" = "無効または未対応の ISO/MDF イメージです。";
+"error.zip_corrupt" = "ZIP ファイルが破損しているか検証に失敗しました。";
+"error.zip_unsupported" = "未対応の ZIP 形式です（非暗号化 ZIP のみ対応）。";
+"error.engine_exit" = "エンジンがエラーコード %d で終了しました。ツールのログを確認してください。";
+
+/* セーブ管理 */
+"saves.title" = "セーブ管理";
+"saves.section_actions" = "操作";
+"saves.create_backup" = "ローカルバックアップを作成";
+"saves.export_zip" = "ZIP にエクスポート";
+"saves.import_zip" = "ZIP からインポート";
+"saves.webdav_sync" = "WebDAV と同期";
+"saves.clear_all" = "セーブをすべて消去";
+"saves.section_files" = "セーブファイル";
+"saves.empty" = "セーブファイルはまだありません。";
+"saves.section_backups" = "バックアップ一覧";
+"saves.no_backups" = "バックアップはまだありません。";
+"saves.restore" = "復元";
+"saves.backup_created" = "バックアップを作成しました。";
+"saves.imported_count" = "%d 件のセーブファイルをインポートしました。";
+"saves.restored_count" = "%d 件のセーブファイルを復元しました。";
+"saves.cleared" = "セーブを消去しました（安全バックアップを作成済み）。";
+"saves.clear_confirm_title" = "セーブをすべて消去しますか？";
+"saves.clear_confirm_msg" = "消去前に自動でバックアップを作成します。";
+
+/* WebDAV */
+"webdav.title" = "WebDAV セーブ同期";
+"webdav.enable" = "WebDAV 同期を有効化";
+"webdav.auto_sync" = "自動同期";
+"webdav.server_section" = "サーバー設定";
+"webdav.server_url_placeholder" = "https://dav.example.com";
+"webdav.username" = "ユーザー名";
+"webdav.password" = "パスワード";
+"webdav.remote_path" = "リモートパス (/ElfHub/Saves)";
+"webdav.test_connection" = "接続テスト";
+"webdav.test_ok" = "接続に成功しました。";
+"webdav.last_sync" = "最終同期";
+"webdav.sync_done" = "同期完了: 取得 %d / 送信 %d / 競合 %d";
+"webdav.error_not_configured" = "WebDAV 同期が設定されていません。";
+"webdav.error_invalid_url" = "WebDAV サーバー URL が無効です。";
+
+/* MOD・漢化パッチ */
+"mod.title" = "MOD・漢化パッチ管理";
+"mod.section_status" = "状態";
+"mod.cn_status" = "漢化パッチ";
+"mod.status_installed" = "検出済み";
+"mod.status_none" = "未導入";
+"mod.game_dir" = "ゲームフォルダ";
+"mod.section_actions" = "操作";
+"mod.install_online_cn" = "オンライン漢化パッチを適用";
+"mod.install_local_archive" = "ローカルパッチ書庫を適用";
+"mod.restore_original" = "元ファイルへ復元";
+"mod.section_backups" = "バックアップ済みの元ファイル";
+"mod.no_backups" = "バックアップはありません。";
+"mod.added_files_count" = "追加ファイル %d 件（復元時に自動削除）";
+"mod.applied_count" = "%d 件のパッチファイルを適用しました。";
+"mod.restored_count" = "%d 件のファイルを復元しました。";
+"mod.restoring" = "元のファイルを復元中...";
+"mod.restore_confirm_title" = "元のファイルに戻しますか？";
+"mod.restore_confirm_msg" = "追加ファイルを削除し、バックアップされた元ファイルを復元します。";
+"mod.error_not_installed" = "ゲームが導入されていません。";
+"mod.error_empty_archive" = "パッチアーカイブに適用可能なファイルがありません。";
+"mod.online_fetching" = "オンライン漢化パッチ情報を取得中...";
+"mod.online_not_found" = "このゲームのオンライン漢化パッチはありません。";
+"mod.online_downloading" = "パッチをダウンロード中 (%@ / %@)...";
+"mod.online_verifying" = "整合性を検証中...";
+"mod.online_applying" = "パッチを展開して適用中...";
+
+/* オンライン導入 */
+"online.install_title" = "オンライン導入";
+"online.download_and_install" = "ダウンロードして導入";
+"online.fetching_manifest" = "マニフェストを取得中...";
+"online.verifying" = "%@ を検証中...";
+"online.extracting" = "%@ を展開中...";
+"online.pause" = "一時停止";
+"online.paused" = "一時停止中。いつでも再開できます。";
+"online.resume" = "再開";
+"online.retry" = "再試行";
+"online.cancelled" = "ダウンロードをキャンセルしました。";
+"online.completed" = "導入が完了しました。";
+"online.error_manifest" = "マニフェストの形式が不正です。";
+"online.error_sha256" = "%@ の SHA-256 検証に失敗しました。";
+"online.disclaimer_title" = "免責事項・利用規約";
+"online.disclaimer_agree" = "確認して同意する";
+"online.disclaimer_fallback" = "オンライン導入は、正当に所有するソフトウェアの互換性検証目的でのみご利用ください。";
+
+/* ゲームパッド・タッチ操作 */
+"pad.title" = "ゲームパッド・タッチ操作";
+"pad.per_game_override" = "このゲーム専用プロファイルを使用";
+"pad.section_virtual" = "仮想コントローラ";
+"pad.show_virtual" = "仮想ボタンを表示";
+"pad.opacity" = "不透明度";
+"pad.scale" = "サイズ倍率";
+"pad.presets" = "プリセット";
+"pad.preset_vn" = "ノベル・マウス用";
+"pad.preset_rpg" = "RPG・ダンジョン用";
+"pad.preset_empty" = "空のレイアウト";
+"pad.drag_hint" = "ドラッグでボタン位置を調整";
+"pad.add_button" = "ボタンを追加";
+"pad.add_stick" = "スティック / 十字キーを追加";
+"pad.remove_control" = "選択したボタンを削除";
+"pad.control_label" = "ラベル";
+"pad.control_shape" = "形状";
+"pad.axis_mode" = "軸の動作";
+"pad.section_controller" = "物理コントローラ";
+"pad.enable_controller" = "外部コントローラを有効化";
+"pad.swap_face" = "A/B と X/Y を入れ替え";
+"pad.rumble" = "振動（ハプティクス）";
+"pad.left_stick" = "左スティック";
+"pad.right_stick" = "右スティック";
+"pad.dpad" = "十字キー";
+"pad.cursor_speed" = "カーソル速度";
+"pad.action_type" = "割り当て動作";
+"pad.key_select" = "SDL キー";
+"pad.toggle_mode" = "トグル固定モード";
+"pad.mouse_button" = "マウスボタン";
+"pad.mouse_left" = "左クリック";
+"pad.mouse_right" = "右クリック";
+"pad.wheel_dir" = "ホイール方向";
+"pad.wheel_up" = "上スクロール（バックログ）";
+"pad.wheel_down" = "下スクロール";
+
+"pad.action.none" = "なし";
+"pad.action.key" = "キーボード";
+"pad.action.mouse" = "マウスクリック";
+"pad.action.wheel" = "マウスホイール";
+"pad.action.skip" = "スキップ";
+"pad.action.auto" = "オート進行";
+"pad.action.backlog" = "バックログ";
+"pad.action.quicksave" = "クイックセーブ";
+"pad.action.quickload" = "クイックロード";
+"pad.action.menu" = "クイックメニュー";
+"pad.action.toggle_touch" = "仮想パッド切替";
+"pad.action.toggle_cursor" = "仮想カーソル切替";
+"pad.action.screenshot" = "スクリーンショット";
+
+"pad.axis.none" = "無効";
+"pad.axis.cursor" = "マウスカーソル";
+"pad.axis.arrows" = "方向キー";
+"pad.axis.wasd" = "WASD キー";
+"pad.axis.wheel" = "ホイールスクロール";
+
+/* タッチガイド */
+"guide.title" = "操作ガイド";
+"guide.touch_section" = "タッチジェスチャー";
+"guide.single_tap" = "1本指タップ";
+"guide.single_tap_desc" = "左クリック／メッセージ送り／決定。";
+"guide.drag" = "1本指ドラッグ";
+"guide.drag_desc" = "カーソル移動。";
+"guide.two_finger_tap" = "2本指タップ";
+"guide.two_finger_tap_desc" = "右クリック／キャンセル／メニュー表示。";
+"guide.two_finger_scroll" = "2本指上下スワイプ";
+"guide.two_finger_scroll_desc" = "マウスホイール操作（バックログ等）。";
+"guide.long_press" = "長押し";
+"guide.long_press_desc" = "Ctrl 押下による高速スキップ。";
+"guide.menu_section" = "メニューとコントローラ";
+"guide.quick_menu" = "フローティングメニュー (•••)";
+"guide.quick_menu_desc" = "ドラッグで移動可能。スキップ・オート・セーブ・速度・スクショ・終了にアクセスできます。";
+"guide.controller" = "Bluetooth / MFi コントローラ";
+"guide.controller_desc" = "GameController と CoreHaptics 振動に自動対応します。";
+
+/* ゲーム内クイックメニュー */
+"runtime.menu_title" = "ゲームメニュー";
+"runtime.resume" = "ゲームに戻る";
+"runtime.section_playback" = "クイック操作";
+"runtime.skip" = "スキップ";
+"runtime.auto" = "オート";
+"runtime.virtual_pad" = "仮想パッド";
+"runtime.screenshot" = "スクショ";
+"runtime.screenshot_saved" = "スクリーンショットを保存しました";
+"runtime.speed" = "ゲーム速度";
+"runtime.section_ai6_actions" = "AI6WIN ショートカット";
+"runtime.backlog" = "バックログ";
+"runtime.quick_save" = "クイックセーブ";
+"runtime.quick_load" = "クイックロード";
+"runtime.save" = "セーブ画面";
+"runtime.load" = "ロード画面";
+"runtime.config" = "コンフィグ";
+"runtime.section_system" = "システム";
+"runtime.return_title" = "タイトルへ戻る";
+"runtime.return_title_confirm" = "タイトル画面へ戻りますか？";
+"runtime.exit_game" = "ゲームを終了";
+"runtime.exit_confirm" = "ゲームを終了して ElfHub へ戻りますか？";
+
+/* 設定 */
+"settings.title" = "設定";
+"settings.section_appearance" = "外観";
+"settings.language" = "言語";
+"settings.appearance" = "テーマモード";
+"settings.palette" = "カラーパレット";
+"settings.section_engine" = "エンジンと操作";
+"settings.default_encoding" = "既定の文字コード";
+"settings.save_screenshots_photos" = "スクリーンショットを写真アプリにも保存";
+"settings.section_online" = "オンライン・クラウド";
+"settings.online_install" = "オンライン導入";
+"settings.section_tools" = "ツール・診断";
+"settings.section_about" = "このアプリについて";
+
+/* ツール */
+"tools.title" = "ツールとストレージ";
+"tools.section_storage" = "ストレージ使用量";
+"tools.storage_games" = "ゲーム本体";
+"tools.storage_saves" = "セーブデータ";
+"tools.storage_logs" = "ログ";
+"tools.storage_cache" = "一時キャッシュ";
+"tools.clear_cache" = "一時キャッシュを削除";
+"tools.cache_cleared" = "一時キャッシュを削除しました。";
+"tools.section_fonts" = "カスタムフォント (Documents/Fonts)";
+"tools.import_font" = "フォントを追加 (.ttf / .otf / .ttc)";
+"tools.system_font" = "iOS 標準フォント (PingFang / ヒラギノ)";
+"tools.font_imported" = "フォントを追加しました: %@";
+"tools.section_logs" = "診断ログ";
+"tools.engine_log" = "エンジンログ";
+"tools.crash_log" = "クラッシュログ";
+"tools.share_logs" = "ログを書き出して共有";
+"tools.log_empty" = "ログは空です。";
+"tools.no_logs" = "書き出せるログファイルがありません。";
+
+/* バージョン・更新 */
+"about.version" = "バージョン";
+"about.licenses" = "オープンソースライセンス";
+"update.check" = "アップデートを確認";
+"update.up_to_date" = "最新バージョンです";
+"update.failed" = "確認に失敗しました";
+"update.available_title" = "アップデートがあります";
+"update.open_release" = "GitHub リリースを開く";
+"update.error_parse" = "リリース情報の解析に失敗しました。";

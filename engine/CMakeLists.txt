@@ -4,6 +4,9 @@ project(ai6_engine C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
+option(ELFHUB_IOS "Build AI6WIN engine as static library for iOS" OFF)
+option(ELFHUB_SWITCH "Build AI6WIN engine as static library for Nintendo Switch" OFF)
+
 set(CORE_SOURCES
     ai6_lzss.c
     ai6_arc.c
@@ -25,7 +28,78 @@ set(CORE_SOURCES
     ai6_native_ui.c
 )
 
-if(ANDROID)
+if(ELFHUB_IOS)
+    set(STAGE_DIR "" CACHE PATH "Prebuilt iOS dependency stage directory")
+    if(NOT STAGE_DIR)
+        message(FATAL_ERROR "STAGE_DIR must point to iOS stage dir with include/ and lib/")
+    endif()
+
+    add_library(ai6_engine STATIC ${CORE_SOURCES} ai6_main.c)
+    target_compile_definitions(ai6_engine PRIVATE
+        ELFHUB_IOS=1
+        SDL_MAIN_HANDLED
+    )
+    target_include_directories(ai6_engine
+        PUBLIC
+            ${CMAKE_CURRENT_SOURCE_DIR}
+        PRIVATE
+            ${STAGE_DIR}/include
+            ${STAGE_DIR}/include/SDL2
+            ${STAGE_DIR}/include/freetype2
+    )
+    target_compile_options(ai6_engine PRIVATE
+        -O2
+        -fno-common
+        -Wall
+        -Wextra
+        -Wno-unused-function
+        -Wno-unused-parameter
+    )
+    install(TARGETS ai6_engine ARCHIVE DESTINATION lib)
+elseif(ELFHUB_SWITCH)
+    find_package(SDL2 REQUIRED)
+    find_package(Freetype REQUIRED)
+    find_package(ZLIB REQUIRED)
+
+    add_library(ai6_engine STATIC ${CORE_SOURCES} ai6_main.c)
+    target_compile_definitions(ai6_engine PRIVATE
+        ELFHUB_SWITCH=1
+        SDL_MAIN_HANDLED
+    )
+    target_include_directories(ai6_engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    if(SDL2_INCLUDE_DIRS)
+        target_include_directories(ai6_engine PRIVATE ${SDL2_INCLUDE_DIRS})
+    endif()
+    if(FREETYPE_INCLUDE_DIRS)
+        target_include_directories(ai6_engine PRIVATE ${FREETYPE_INCLUDE_DIRS})
+    endif()
+    if(DEFINED ENV{DEVKITPRO} AND EXISTS "$ENV{DEVKITPRO}/portlibs/switch/include")
+        target_include_directories(ai6_engine PRIVATE
+            "$ENV{DEVKITPRO}/portlibs/switch/include"
+            "$ENV{DEVKITPRO}/portlibs/switch/include/SDL2"
+            "$ENV{DEVKITPRO}/portlibs/switch/include/freetype2"
+        )
+    endif()
+    target_compile_options(ai6_engine PRIVATE
+        -O2
+        -ffunction-sections
+        -fdata-sections
+        -Wall
+        -Wextra
+        -Wno-unused-function
+        -Wno-unused-parameter
+    )
+    target_link_libraries(ai6_engine PUBLIC
+        SDL2::SDL2
+        Freetype::Freetype
+        vorbisfile
+        vorbis
+        ogg
+        ZLIB::ZLIB
+        m
+    )
+    install(TARGETS ai6_engine ARCHIVE DESTINATION lib)
+elseif(ANDROID)
     set(STAGE_DIR "" CACHE PATH "Prebuilt Android arm64-v8a stage directory")
     if(NOT STAGE_DIR)
         message(FATAL_ERROR "STAGE_DIR must point to Android stage dir with include/ and lib/")
