@@ -59,9 +59,14 @@ enum SaveZip {
 
     private static func dos(_ date: Date) -> (UInt16, UInt16) {
         let c = gregorian.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let time = UInt16(((c.hour ?? 0) << 11) | ((c.minute ?? 0) << 5) | ((c.second ?? 0) / 2))
-        let year = min(2107, max(1980, c.year ?? 2024)) - 1980
-        let dosDate = UInt16((year << 9) | ((c.month ?? 1) << 5) | (c.day ?? 1))
+        let hour = UInt16(max(0, min(23, c.hour ?? 0)))
+        let minute = UInt16(max(0, min(59, c.minute ?? 0)))
+        let secondHalf = UInt16(max(0, min(59, c.second ?? 0)) / 2)
+        let time: UInt16 = (hour << 11) | (minute << 5) | secondHalf
+        let year = UInt16(min(2107, max(1980, c.year ?? 2024)) - 1980)
+        let month = UInt16(max(1, min(12, c.month ?? 1)))
+        let day = UInt16(max(1, min(31, c.day ?? 1)))
+        let dosDate: UInt16 = (year << 9) | (month << 5) | day
         return (time, dosDate)
     }
 

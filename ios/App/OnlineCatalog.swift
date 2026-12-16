@@ -101,7 +101,7 @@ enum OnlineInstallerError: LocalizedError {
 
 @MainActor
 final class OnlineCatalogStore: ObservableObject {
-    static let cdnRoot = "https://elf.000.moe"
+    nonisolated static let cdnRoot = "https://elf.000.moe"
     static let enabledStorageKey = "hub.onlineInstallEnabled"
 
     @Published var items: [String: OnlineCatalogItem] = [:]

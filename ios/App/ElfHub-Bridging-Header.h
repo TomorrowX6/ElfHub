@@ -1,4 +1,6 @@
+#ifndef SDL_MAIN_HANDLED
 #define SDL_MAIN_HANDLED
+#endif
 #ifndef ELFHUB_IOS
 #define ELFHUB_IOS 1
 #endif

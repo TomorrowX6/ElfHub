@@ -38,7 +38,7 @@ extern "C" {
 void elfhub_ios_begin_game(void);
 void elfhub_ios_end_game(void);
 
-int elfhub_ios_redirect_stdio(const char *log_path, int *saved_stdout_fd, int *saved_stderr_fd);
+int elfhub_ios_redirect_stdio(const char * _Nullable log_path, int * _Nullable saved_stdout_fd, int * _Nullable saved_stderr_fd);
 void elfhub_ios_restore_stdio(int saved_stdout_fd, int saved_stderr_fd);
 
 #ifdef __cplusplus

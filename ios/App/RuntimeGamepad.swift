@@ -572,10 +572,9 @@ final class RuntimeGamepadView: UIView {
         menuPresented = true
 
         weak var weakPanel: UIViewController?
-        weak var gameWin = window
-        let restoreGame: () -> Void = { [weak self] in
+        let restoreGame: () -> Void = { [weak self, weak window] in
             self?.menuPresented = false
-            guard let win = gameWin else { return }
+            guard let win = window else { return }
             win.makeKeyAndVisible()
             if #available(iOS 16.0, *) {
                 win.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
