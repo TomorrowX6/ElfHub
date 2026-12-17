@@ -5,13 +5,13 @@
 <h1 align="center">ElfHub</h1>
 
 <p align="center">
-  <b>Android 原生双引擎启动器 — 畅玩 elf (エルフ) 全部 44 款经典 Windows 作品</b><br/>
-  AI6WIN + AI5WIN / AIWIN 原生引擎 · AliceHub 风格界面 · <code>arm64-v8a</code> (Android 8.0+ / 16KB 页对齐)
+  <b>跨平台原生双引擎启动器 — 畅玩 elf (エルフ) 全部 44 款经典 Windows 作品</b><br/>
+  AI6WIN + AI5WIN / AIWIN 原生引擎 · AliceHub 风格界面 · Android / iOS / Nintendo Switch
 </p>
 
 <p align="center">
   <a href="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
-  <a href="https://github.com/TomorrowX6/ElfHub/releases"><img src="https://img.shields.io/badge/Platform-Android%20%28arm64--v8a%29-3DDC84.svg" alt="Android arm64-v8a" /></a>
+  <a href="https://github.com/TomorrowX6/ElfHub/releases"><img src="https://img.shields.io/badge/Platform-Android%20%7C%20iOS%20%7C%20Switch-3DDC84.svg" alt="Android | iOS | Switch" /></a>
   <img src="https://img.shields.io/badge/QQ%20%E4%BA%A4%E6%B5%81%E7%BE%A4-383917628-12B7F5.svg" alt="QQ 交流群: 383917628" />
 </p>
 
@@ -19,11 +19,13 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub Android APK](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.25](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.25) 安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.26](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.26) 安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.25-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.25/ElfHub-v1.1.25-arm64-v8a.apk) |
+| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.26-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-arm64-v8a.apk) |
+| **iOS** | iOS 15.0+ · `arm64`（未签名 IPA） | [ElfHub-v1.1.26-ios-unsigned.ipa](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-ios-unsigned.ipa) |
+| **Nintendo Switch** | Atmosphere / hbmenu（解压至 SD 卡根目录） | [ElfHub-v1.1.26-switch.zip](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-switch.zip) |
 
 ## 核心特性
 
