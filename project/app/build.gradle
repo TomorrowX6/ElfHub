@@ -26,7 +26,7 @@ android {
         ndk { abiFilters 'arm64-v8a' }
         def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
-        def resolvedVersionName = configuredVersionName ? configuredVersionName : "1.1.25-" + readGitCommit(true)
+        def resolvedVersionName = configuredVersionName ? configuredVersionName : "1.1.26-" + readGitCommit(true)
         def explicitVersionCode = (project.findProperty('APP_VERSION_CODE')
                 ?: System.getenv('APP_VERSION_CODE'))?.toString()?.trim()
         def semverMatch = (resolvedVersionName =~ /^(\d+)\.(\d+)\.(\d+)/)
@@ -34,7 +34,7 @@ android {
                 ? (semverMatch.group(1).toInteger() * 10000
                         + semverMatch.group(2).toInteger() * 100
                         + semverMatch.group(3).toInteger())
-                : 10125
+                : 10126
         versionCode (explicitVersionCode ? explicitVersionCode.toInteger() : semverVersionCode)
         versionName resolvedVersionName
         buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
