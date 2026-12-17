@@ -224,10 +224,10 @@ void ai6_ui_refresh_save_slot_cache(Ai6Runtime *rt) {
                 time_t tt = (time_t)mtime;
                 struct tm tmv;
                 if (localtime_r(&tt, &tmv) != NULL) {
-                    snprintf(rt->sl_slot_date[s], sizeof(rt->sl_slot_date[s]),
-                             "%04d/%02d/%02d %02d:%02d",
-                             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
-                             tmv.tm_hour, tmv.tm_min);
+                    if (strftime(rt->sl_slot_date[s], sizeof(rt->sl_slot_date[s]),
+                                 "%Y/%m/%d %H:%M", &tmv) == 0) {
+                        rt->sl_slot_date[s][0] = 0;
+                    }
                 } else {
                     rt->sl_slot_date[s][0] = 0;
                 }

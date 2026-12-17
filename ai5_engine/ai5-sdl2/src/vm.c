@@ -29,6 +29,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
 #include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
@@ -62,6 +63,7 @@ static char next_mes[128] = {0};
 static bool load_next_mes = false;
 static uint32_t vm_last_peek_ticks = 0;
 static bool vm_peek_initialized = false;
+static bool vm_in_game_update = false;
 
 static void vm_check_ip(uint32_t n)
 {
@@ -104,7 +106,7 @@ static inline bool aiw_list_end(uint8_t b)
 
 static bool vm_allow_missing_call(void)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	return true;
 #else
 	if (!game)
@@ -203,6 +205,7 @@ void vm_reset_for_restart(void)
 	vm_restart_pending = false;
 	vm_last_peek_ticks = 0;
 	vm_peek_initialized = false;
+	vm_in_game_update = false;
 	vm.stack_ptr = 0;
 	vm.ip.code = memory.file_data;
 	vm.ip.ptr = 0;
@@ -224,6 +227,7 @@ void vm_reset(void)
 	vm_restart_pending = false;
 	vm_last_peek_ticks = 0;
 	vm_peek_initialized = false;
+	vm_in_game_update = false;
 	han_line_breaks = false;
 	vm.ip.code = memory.file_data;
 }
@@ -1853,11 +1857,10 @@ void vm_peek(void)
 	audio_update();
 
 	// XXX: prevent re-entrant update calls
-	static bool in_game_update = false;
-	if (game->update && !in_game_update) {
-		in_game_update = true;
+	if (game->update && !vm_in_game_update) {
+		vm_in_game_update = true;
 		game->update();
-		in_game_update = false;
+		vm_in_game_update = false;
 	}
 
 	gfx_update();

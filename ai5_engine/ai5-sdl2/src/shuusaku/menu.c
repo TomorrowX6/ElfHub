@@ -16,6 +16,7 @@
 
 #include "nulib.h"
 #include "ai5/mes.h"
+#include "ai5_platform.h"
 
 #include "audio.h"
 #include "cursor.h"
@@ -273,7 +274,7 @@ static void menu_draw_selection(struct menu_data *menu, enum menu_button prev,
 
 static enum menu_button menu_get_selected(struct menu_data *menu)
 {
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 	if (SDL_GetMouseFocus() != gfx.window)
 		return MENU_NONE;
 #endif

@@ -1,10 +1,14 @@
 #ifndef AI5_COMPAT_ANDROID_H
 #define AI5_COMPAT_ANDROID_H
 
+#include "ai5_platform.h"
+
 #include <setjmp.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+
+#define AI5_INJECTED_MOUSE_ID 0xE1F00001u
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +31,7 @@ void ai5_touch_mark_tap(void);
 uint32_t ai5_touch_get_tap_seq(void);
 
 void mixer_pause(bool pause);
+void mixer_process_pending_retry(void);
 void mixer_fini(void);
 
 #ifdef __cplusplus

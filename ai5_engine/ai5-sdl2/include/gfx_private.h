@@ -81,6 +81,10 @@ extern struct gfx gfx;
 
 bool gfx_is_backgrounded(void);
 unsigned gfx_context_epoch(void);
+void gfx_present_renderer(void);
+#ifdef ELFHUB_SWITCH
+void gfx_present_overlay_frame(void);
+#endif
 
 SDL_Surface *gfx_get_surface(unsigned i);
 SDL_Surface *gfx_get_overlay(int n);

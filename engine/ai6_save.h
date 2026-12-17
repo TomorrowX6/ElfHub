@@ -165,4 +165,7 @@ int ai6_save_read_thumb(const char *save_dir, int slot, Ai6Image *out_img);
 int ai6_onemes_load(const char *save_dir, uint8_t *bits, size_t bit_bytes);
 int ai6_onemes_save(const char *save_dir, const uint8_t *bits, size_t bit_bytes);
 
+/* Atomically replace dst with tmp (Switch fsdev-safe when dst already exists). Returns 0 on success. */
+int ai6_replace_file(const char *tmp, const char *dst);
+
 #endif /* AI6_SAVE_H */

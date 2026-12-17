@@ -17,13 +17,14 @@
 #include <SDL.h>
 
 #include "nulib/vector.h"
+#include "ai5_platform.h"
 #include "cursor.h"
 #include "input.h"
 #include "gfx_private.h"
 #include "popup_menu.h"
 #include "vm.h"
 
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 static bool wayland = false;
 #endif
 
@@ -199,7 +200,7 @@ SDL_Color popup_menu_border_bright_color = { 250, 249, 248 };
 SDL_Color popup_menu_border_dim_color = { 103, 101, 97 };
 SDL_Color popup_menu_border_dark_color = { 60, 59, 57 };
 
-#ifndef __ANDROID__
+#ifndef AI5_EMBEDDED
 static uint32_t bg_color;
 static uint32_t fg_color;
 static uint32_t sel_bg_color;
@@ -744,8 +745,8 @@ static void map_colors(SDL_PixelFormat *format)
 static void popup_window_init(struct menu_window *w, struct menu *m, int x, int y)
 {
 	memset(w, 0, sizeof(*w));
-#ifdef __ANDROID__
-	/* Android SDL2 does not support creating secondary/popup windows. */
+#ifdef AI5_EMBEDDED
+	/* Embedded SDL2 platforms do not support creating secondary/popup windows. */
 	(void)m;
 	(void)x;
 	(void)y;
@@ -837,15 +838,15 @@ static void run_delayed_close(struct popup_delayed_close *d)
 {
 	popup_window_free(d->window);
 }
-#endif /* !__ANDROID__ */
+#endif /* !AI5_EMBEDDED */
 
 void popup_menu_run(struct menu *m, int x, int y)
 {
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	(void)m;
 	(void)x;
 	(void)y;
-	WARNING("Popup menu is not supported on Android (single-window platform)");
+	WARNING("Popup menu is not supported on embedded single-window platforms");
 	return;
 #else
 	const char *driver = SDL_GetCurrentVideoDriver();

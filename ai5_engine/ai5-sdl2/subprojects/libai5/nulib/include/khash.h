@@ -85,12 +85,19 @@ typedef khint_t khiter_t;
 #define kroundup32(x) (--(x), (x)|=(x)>>1, (x)|=(x)>>2, (x)|=(x)>>4, (x)|=(x)>>8, (x)|=(x)>>16, ++(x))
 #endif
 
+#ifdef AI5_EMBEDDED
+_Noreturn void sys_exit(int code);
+#define __ac_oom_exit() sys_exit(EXIT_FAILURE)
+#else
+#define __ac_oom_exit() exit(EXIT_FAILURE)
+#endif
+
 #ifndef kmalloc
 static void *kmalloc(size_t size)
 {
 	void *p = malloc(size);
 	if (!p)
-		exit(EXIT_FAILURE);
+		__ac_oom_exit();
 	return p;
 }
 #endif
@@ -99,7 +106,7 @@ static void *krealloc(void *p, size_t size)
 {
 	p = realloc(p, size);
 	if (!p)
-		exit(EXIT_FAILURE);
+		__ac_oom_exit();
 	return p;
 }
 #endif

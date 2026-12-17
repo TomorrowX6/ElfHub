@@ -15,6 +15,7 @@
  */
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -28,8 +29,6 @@
 #ifdef _WIN32
 #include <Windows.h>
 #include <direct.h>
-#else
-#include <libgen.h>
 #endif
 
 #include "nulib.h"
@@ -198,20 +197,113 @@ FILE *file_open_utf8(const char *path, const char *mode)
 	return fopen(path, mode);
 }
 
+/* Returns length of "<dev>:" prefix (e.g. 5 for "sdmc:/foo" or "sdmc:") if path
+ * starts with a Switch/libnx device specifier followed by '/' or NUL; else 0. */
+static size_t switch_dev_prefix_len(const char *path)
+{
+	if (!path)
+		return 0;
+	const char *p = path;
+	while (*p && *p != '/' && *p != ':') {
+		if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')
+				|| (*p >= '0' && *p <= '9') || *p == '_' || *p == '-'))
+			return 0;
+		p++;
+	}
+	if (p > path && *p == ':' && (p[1] == '/' || p[1] == '\0'))
+		return (size_t)(p - path + 1);
+	return 0;
+}
+
+static bool is_root_path(const char *path)
+{
+	if (!path || !*path)
+		return false;
+	size_t dev_len = switch_dev_prefix_len(path);
+	const char *rest = path + dev_len;
+	if (dev_len > 0 && (*rest == '\0' || (rest[0] == '/' && rest[1] == '\0')))
+		return true;
+	return rest[0] == '/' && rest[1] == '\0';
+}
+
 char *path_dirname(const char *path)
 {
-	static char buf[PATH_MAX];
+	static char bufs[4][PATH_MAX];
+	static _Atomic unsigned buf_idx = 0;
+	char *buf = bufs[atomic_fetch_add_explicit(&buf_idx, 1u, memory_order_relaxed) & 3u];
+	if (!*path) {
+		strcpy(buf, ".");
+		return buf;
+	}
 	strncpy(buf, path, PATH_MAX-1);
 	buf[PATH_MAX-1] = '\0';
-	return dirname(buf);
+
+	size_t dev_len = switch_dev_prefix_len(buf);
+	char *rest = buf + dev_len;
+	if (dev_len > 0) {
+		if (rest[0] == '\0') {
+			if (dev_len + 1 < PATH_MAX) {
+				rest[0] = '/';
+				rest[1] = '\0';
+			}
+			return buf;
+		}
+		size_t rlen = strlen(rest);
+		while (rlen > 1 && rest[rlen - 1] == '/')
+			rest[--rlen] = '\0';
+		char *slash = strrchr(rest, '/');
+		if (!slash || slash == rest) {
+			rest[0] = '/';
+			rest[1] = '\0';
+			return buf;
+		}
+		while (slash > rest && *slash == '/')
+			*slash-- = '\0';
+		return buf;
+	}
+
+	size_t len = strlen(buf);
+	while (len > 1 && buf[len - 1] == '/')
+		buf[--len] = '\0';
+	char *slash = strrchr(buf, '/');
+	if (!slash) {
+		strcpy(buf, ".");
+		return buf;
+	}
+	if (slash == buf) {
+		buf[1] = '\0';
+		return buf;
+	}
+	while (slash > buf && *slash == '/')
+		*slash-- = '\0';
+	return buf;
 }
 
 char *path_basename(const char *path)
 {
-	static char buf[PATH_MAX];
+	static char bufs[4][PATH_MAX];
+	static _Atomic unsigned buf_idx = 0;
+	char *buf = bufs[atomic_fetch_add_explicit(&buf_idx, 1u, memory_order_relaxed) & 3u];
+	if (!*path) {
+		strcpy(buf, ".");
+		return buf;
+	}
 	strncpy(buf, path, PATH_MAX-1);
 	buf[PATH_MAX-1] = '\0';
-	return basename(buf);
+
+	size_t dev_len = switch_dev_prefix_len(buf);
+	char *rest = buf + dev_len;
+	if (dev_len > 0 && rest[0] == '\0') {
+		strcpy(buf, "/");
+		return buf;
+	}
+	size_t rlen = strlen(rest);
+	while (rlen > 1 && rest[rlen - 1] == '/')
+		rest[--rlen] = '\0';
+	if (rlen == 1 && rest[0] == '/')
+		return rest;
+	char *slash = strrchr(rest, '/');
+	return slash ? slash + 1 : rest;
 }
 #endif
 
@@ -281,9 +373,48 @@ static bool replace_file(const char *src, const char *dst)
 	if (!ok)
 		errno = EACCES;
 	return ok;
+#elif defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+	if (rename(src, dst) == 0)
+		return true;
+	int first_err = errno;
+	/* libnx fsdev rename() fails with EEXIST when dst already exists. */
+	if (!file_exists(dst)) {
+		errno = first_err;
+		return false;
+	}
+	size_t dst_len = strlen(dst);
+	char *bak = malloc(dst_len + sizeof(".bak"));
+	if (!bak) {
+		errno = ENOMEM;
+		return false;
+	}
+	memcpy(bak, dst, dst_len);
+	memcpy(bak + dst_len, ".bak", sizeof(".bak"));
+	remove(bak);
+	if (rename(dst, bak) != 0) {
+		int err = errno;
+		free(bak);
+		errno = err;
+		return false;
+	}
+	if (rename(src, dst) == 0) {
+		remove(bak);
+		free(bak);
+		return true;
+	}
+	int err = errno;
+	(void)rename(bak, dst);
+	free(bak);
+	errno = err;
+	return false;
 #else
 	return rename(src, dst) == 0;
 #endif
+}
+
+bool file_replace(const char *src, const char *dst)
+{
+	return replace_file(src, dst);
 }
 
 static void remove_file(const char *path)
@@ -380,11 +511,19 @@ char *path_get_icase(const char *path)
 
 	char *dir_copy = xstrdup(path_dirname(path));
 	char *base_copy = xstrdup(path_basename(path));
+	if (strcmp(dir_copy, path) == 0 || strcmp(base_copy, "/") == 0) {
+		free(dir_copy);
+		free(base_copy);
+		return NULL;
+	}
 	char *actual_dir = dir_copy;
 	char *resolved_dir = NULL;
 
 	DIR *d = opendir(actual_dir);
 	if (!d && strcmp(dir_copy, ".") != 0 && strcmp(dir_copy, "/") != 0
+#ifndef _WIN32
+			&& !is_root_path(dir_copy)
+#endif
 			&& strcmp(dir_copy, path) != 0) {
 		resolved_dir = path_get_icase(dir_copy);
 		if (resolved_dir) {
@@ -495,6 +634,9 @@ int mkdir_p(const char *path)
 
 	errno = 0;
 
+	if (len == 0)
+		return 0;
+
 	// Copy string so its mutable
 	if (len > sizeof(_path)-1) {
 		errno = ENAMETOOLONG;
@@ -502,8 +644,32 @@ int mkdir_p(const char *path)
 	}
 	strcpy(_path, path);
 
+	size_t start = 1;
+#ifndef _WIN32
+	size_t dev_len = switch_dev_prefix_len(_path);
+	if (dev_len > 0) {
+		if (_path[dev_len] == '\0')
+			return 0;
+		start = dev_len;
+		while (_path[start] == '/')
+			start++;
+		if (_path[start] == '\0')
+			return 0;
+	} else
+#endif
+	{
+		while (_path[start - 1] == '/' && _path[start] == '/')
+			start++;
+		if (_path[0] == '/' && _path[start] == '\0')
+			return 0;
+	}
+
+	size_t cur_len = len;
+	while (cur_len > start && _path[cur_len - 1] == '/')
+		_path[--cur_len] = '\0';
+
 	// Iterate the string
-	for (p = _path + 1; *p; p++) {
+	for (p = _path + start; *p; p++) {
 		if (*p == '/') {
 			// Temporarily truncate
 			*p = '\0';

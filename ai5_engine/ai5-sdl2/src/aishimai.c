@@ -26,6 +26,7 @@
 #include "ai5/cg.h"
 #include "ai5/mes.h"
 
+#include "ai5_platform.h"
 #include "ai5_encoding.h"
 #include "anim.h"
 #include "asset.h"
@@ -1040,7 +1041,7 @@ static void ime_enable(void)
 		ime_direct_commit(ime_unread);
 	else
 		ime_unread[0] = '\0';
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	// keep text events for hardware keyboards, but no soft keyboard over the kana grid
 	SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
 	SDL_StartTextInput();
@@ -1053,8 +1054,8 @@ static void ime_enable(void)
 static void ime_disable(void)
 {
 	IME_LOG("ime_disable()");
-#ifndef __ANDROID__
-	// Android delivers text from its UI thread at any time; stopping here
+#ifndef AI5_EMBEDDED
+	// Embedded platforms deliver text asynchronously; stopping here
 	// would drop keys typed while the scripts briefly reopen the IME
 	SDL_StopTextInput();
 #endif

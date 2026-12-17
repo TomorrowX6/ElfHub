@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>ElfHub</string>
+  <key>CFBundleDevelopmentRegion</key><string>$(DEVELOPMENT_LANGUAGE)</string>
+  <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+  <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+  <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+  <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+  <key>ElfHubGitCommit</key><string>$(ELFHUB_GIT_COMMIT)</string>
+  <key>LSRequiresIPhoneOS</key><true/>
+  <key>UIFileSharingEnabled</key><true/>
+  <key>LSSupportsOpeningDocumentsInPlace</key><true/>
+  <key>NSPhotoLibraryAddUsageDescription</key><string>Save in-game screenshots to your Photos library.</string>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Game Archive or Disk Image</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.archive</string>
+        <string>public.zip-archive</string>
+        <string>org.gnu.gnu-zip-archive</string>
+        <string>public.tar-archive</string>
+        <string>org.7-zip.7-zip-archive</string>
+        <string>com.rarlab.rar-archive</string>
+        <string>public.iso-image</string>
+        <string>public.disk-image</string>
+        <string>io.github.elfhub.mdf-image</string>
+      </array>
+    </dict>
+  </array>
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>com.rarlab.rar-archive</string>
+      <key>UTTypeDescription</key><string>RAR Archive</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.archive</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><string>rar</string>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/vnd.rar</string>
+          <string>application/x-rar-compressed</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.7-zip.7-zip-archive</string>
+      <key>UTTypeDescription</key><string>7-Zip Archive</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.archive</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><string>7z</string>
+        <key>public.mime-type</key>
+        <array>
+          <string>application/x-7z-compressed</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>io.github.elfhub.mdf-image</string>
+      <key>UTTypeDescription</key><string>Media Descriptor Disc Image</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.disk-image</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key><string>mdf</string>
+      </dict>
+    </dict>
+  </array>
+  <key>UIRequiresFullScreen</key><true/>
+  <key>CADisableMinimumFrameDurationOnPhone</key><true/>
+  <key>UIApplicationSupportsIndirectInputEvents</key><true/>
+  <key>UIViewControllerBasedStatusBarAppearance</key><true/>
+  <key>UILaunchScreen</key><dict/>
+  <key>UISupportedInterfaceOrientations</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+  <key>UISupportedInterfaceOrientations~ipad</key>
+  <array>
+    <string>UIInterfaceOrientationPortrait</string>
+    <string>UIInterfaceOrientationPortraitUpsideDown</string>
+    <string>UIInterfaceOrientationLandscapeLeft</string>
+    <string>UIInterfaceOrientationLandscapeRight</string>
+  </array>
+</dict>
+</plist>

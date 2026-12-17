@@ -1,4 +1,4 @@
-name: Build ElfHub Android APK
+name: Build ElfHub
 
 on:
   push:
@@ -14,31 +14,120 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  ELFHUB_RELEASE_VERSION: '1.1.25'
+
 jobs:
   host-build-check:
-    name: Linux Host Engine Build Check
+    name: Linux Host Engine & Scripts Check
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Install native deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev zlib1g-dev
-      - name: Build AI6WIN host harness
+          sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev zlib1g-dev libarchive-dev libcurl4-openssl-dev libpng-dev libjpeg-dev python3-pil
+      - name: Check iOS version consistency & SDL2 patch recipes
+        run: |
+          python3 ios/Tests/check_marketing_version.py
+          python3 ios/Tests/test_lifecycle_patch.py -v
+      - name: Build & self-test AI6WIN host engine
         run: |
           cmake -S engine -B build/host-ai6 -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/host-ai6 -j$(nproc)
-      - name: Build AI5WIN host binary
+          ctest --test-dir build/host-ai6 --output-on-failure
+          ./build/host-ai6/ai6_player --selftest --headless --shot /tmp/ai6_selftest.bmp --max-frames 10
+          file /tmp/ai6_selftest.bmp | grep -F 'PC bitmap'
+      - name: Build & self-test AI5WIN host engine
         run: |
           cmake -S ai5_engine -B build/host-ai5 -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/host-ai5 -j$(nproc)
+          ./build/host-ai5/ai5_engine_host --selftest --headless --shot /tmp/ai5_selftest.bmp --max-frames 10
+          file /tmp/ai5_selftest.bmp | grep -F 'PC bitmap'
+      - name: Run Switch Hub host unit tests
+        run: bash cmake/switch/test-switch-hub.sh
+
+  switch-nro:
+    name: Nintendo Switch Homebrew Package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    container:
+      image: devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install host build tools inside devkitA64 container
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 python3-pil ninja-build zip unzip
+      - name: Build and verify Switch NRO package
+        env:
+          ELFHUB_APP_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
+          ELFHUB_SKIP_TESTS: '1'
+          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: bash cmake/switch/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ElfHub-Switch
+          path: build/switch/ElfHub-Switch.zip
+          if-no-files-found: error
+
+  ios-ipa:
+    name: iOS arm64 Unsigned IPA & Simulator Smoke Test
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      IOS_BUILD_NUMBER: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '^26.0'
+      - name: Install build tools
+        run: brew install cmake ninja xcodegen
+      - name: Check marketing version & SDL2 patches
+        run: |
+          python3 ios/Tests/check_marketing_version.py
+          python3 ios/Tests/test_lifecycle_patch.py -v
+      - name: Compute iOS toolchain cache key
+        id: toolchain
+        run: |
+          id=$({ xcodebuild -version; brew list --versions cmake ninja xcodegen; } | shasum -a 256 | awk '{print $1}')
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+      - name: Cache iOS native dependency stage
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/build/iphoneos/stage
+            ios/build/iphonesimulator/stage
+          key: elfhub-ios-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('ios/CMakeLists.txt', 'ios/patch-sdl-*.cmake') }}
+      - name: Build and verify unsigned iOS IPA
+        env:
+          IOS_MARKETING_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
+        run: |
+          bash ios/build-app.sh ipa
+          python3 ios/Tests/test_engine_isolation.py
+          short_sha=$(git rev-parse --short=7 HEAD)
+          cp ios/build/ElfHub.ipa "ios/build/ElfHub-${short_sha}-ios-unsigned.ipa"
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ElfHub-ios-unsigned
+          path: ios/build/ElfHub-*-ios-unsigned.ipa
+          if-no-files-found: error
+      - name: Run AI5WIN & AI6WIN self-tests on iOS Simulator
+        env:
+          IOS_MARKETING_VERSION: ${{ env.ELFHUB_RELEASE_VERSION }}
+        run: |
+          bash ios/Tests/run-simulator-smoke.sh
+          python3 ios/Tests/test_engine_isolation.py
 
   android-apk:
     name: Android arm64-v8a APK
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-tags: true
       - uses: actions/setup-java@v4
@@ -47,17 +136,21 @@ jobs:
           java-version: '17'
           cache: 'gradle'
       - name: Setup Ninja & verify Android NDK
+        id: ndk
         run: |
           if ! command -v ninja >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y ninja-build
           fi
+          NDK_PATH="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-unknown}}"
+          NDK_ID="$(basename "${NDK_PATH}")"
           echo "ANDROID_HOME=${ANDROID_HOME:-}"
           echo "ANDROID_NDK_LATEST_HOME=${ANDROID_NDK_LATEST_HOME:-}"
+          echo "id=${NDK_ID}" >> "$GITHUB_OUTPUT"
       - name: Cache native dependency stage
         uses: actions/cache@v4
         with:
           path: build/android-arm64-v8a/deps/stage
-          key: elfhub-android-deps-v1-${{ hashFiles('CMakeLists.txt') }}
+          key: elfhub-android-deps-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.ndk.outputs.id }}-${{ hashFiles('CMakeLists.txt') }}
       - name: Build Android native shared libraries
         run: |
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"

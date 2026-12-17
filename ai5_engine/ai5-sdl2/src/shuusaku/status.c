@@ -16,6 +16,7 @@
 
 #include "nulib.h"
 #include "ai5/cg.h"
+#include "ai5_platform.h"
 
 #include "asset.h"
 #include "audio.h"
@@ -216,8 +217,8 @@ void shuusaku_status_init(void)
 {
 	status_window_destroy_handles();
 	memset(&status, 0, sizeof(status));
-#ifdef __ANDROID__
-	/* Android SDL2 does not support multiple SDL_Windows; keep status subwindow disabled. */
+#ifdef AI5_EMBEDDED
+	/* Embedded SDL2 platforms do not support multiple SDL_Windows; keep status subwindow disabled. */
 	return;
 #else
 	int x, y;

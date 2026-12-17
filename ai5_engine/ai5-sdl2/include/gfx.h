@@ -31,8 +31,10 @@ extern struct gfx_view gfx_view;
 void gfx_init(const char *name);
 void gfx_fini(void);
 void gfx_unregister_event_watch(void);
+void gfx_unregister_ios_hooks(void);
 bool gfx_render_begin(void);
 void gfx_render_end(void);
+void gfx_reset_logical_size(void);
 void gfx_recreate_texture(void);
 void gfx_set_icon(void);
 void gfx_update(void);
@@ -56,6 +58,8 @@ void gfx_window_toggle_fullscreen(void);
 void gfx_window_increase_integer_size(void);
 void gfx_window_decrease_integer_size(void);
 void gfx_screenshot(void);
+void gfx_request_screenshot(const char *path);
+void gfx_process_pending_screenshot(void);
 
 // display operations
 void gfx_display_hide(uint32_t color);

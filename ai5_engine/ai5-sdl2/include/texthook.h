@@ -20,5 +20,6 @@
 void texthook_push(const char *text);
 void texthook_commit(void);
 void texthook_set_buffered(bool buffered);
+void texthook_reset(void);
 
 #endif // AI5_SDL2_TEXTHOOK_H

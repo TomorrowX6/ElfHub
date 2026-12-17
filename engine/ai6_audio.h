@@ -39,6 +39,8 @@ void ai6_audio_voice_fade_in(Ai6Audio *a, int frames);
 int  ai6_audio_voice_playing(Ai6Audio *a);
 
 void ai6_audio_pause_all(Ai6Audio *a, int paused);
+void ai6_audio_set_paused(Ai6Audio *a, int paused);
+void ai6_audio_retry_device(Ai6Audio *a);
 void ai6_audio_reap_stopped(Ai6Audio *a);
 
 #endif /* AI6_AUDIO_H */

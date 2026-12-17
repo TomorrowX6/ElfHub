@@ -50,7 +50,7 @@ Ai6Value ai6_val_dup(const Ai6Value *src) {
 }
 
 static int vm_fail(Ai6Vm *v, const char *msg) {
-    snprintf(v->error, sizeof(v->error), "%s @0x%zx op=0x%02x: %s",
+    snprintf(v->error, sizeof(v->error), "%.64s @0x%zx op=0x%02x: %.150s",
              v->module >= 0 ? v->modules[v->module].name : "<none>",
              v->instruction_ip, v->opcode, msg);
     v->status = AI6_VM_ERROR;

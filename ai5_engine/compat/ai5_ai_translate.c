@@ -511,8 +511,7 @@ bool ai5_ai_translate_for_inject(const char *raw_text, enum ai5_encoding src_enc
 	string_free(utf8);
 
 	if (waited_ms >= 20) {
-		SDL_FlushEvents(SDL_MOUSEBUTTONDOWN, SDL_MOUSEBUTTONUP);
-		SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERUP);
+		input_flush_pointer_events();
 	}
 	return ok && out_utf8[0] != '\0';
 }

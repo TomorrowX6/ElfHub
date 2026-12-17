@@ -1339,6 +1339,9 @@ static void draw_utf8_on_rgba32(SDL_Surface *ov, int x, int y, const char *utf8,
 	// or use _gfx_text_draw_glyph on a temporary RGB24 surface? No, ov is RGBA32!
 	// Even cleaner: render each UTF-8 codepoint via gfx_text_draw_glyph on Surface 10? NO, don't clobber Surface 10!
 	// Surface 6 (640x480) is unused during modal dialogs — wait: let's save/restore nothing by rendering directly onto a tiny temp surface!
+	int fs = gfx.text.size > 0 ? gfx.text.size : 16;
+	int full_w = fs;
+	int half_w = (fs + 1) / 2;
 	int cx = x;
 	const char *p = utf8;
 	while (*p) {
@@ -1361,12 +1364,12 @@ static void draw_utf8_on_rgba32(SDL_Surface *ov, int x, int y, const char *utf8,
 			continue;
 		}
 		if (cp == ' ' || cp == 0x3000) {
-			cx += (cp == 0x3000) ? 16 : 8;
+			cx += (cp == 0x3000) ? full_w : half_w;
 			continue;
 		}
 		// _gfx_text_draw_glyph works on ANY 32-bit RGBA surface too via SDL_BlitSurface!
 		_gfx_text_draw_glyph(ov, cx, y, cp);
-		cx += (cp >= 0x80) ? 16 : 8;
+		cx += (cp >= 0x80) ? full_w : half_w;
 	}
 	gfx_text_set_colors(old_bg, old_fg);
 }
@@ -1919,7 +1922,15 @@ static void d2008_sys_voice(struct param_list *params)
 			mem_set_var32(18, dj3_voice_pending[ch] ? 1 : 0);
 			break;
 		}
+		case 10:
+			/* BUILDSEMINAR.MES defproc 2 typo for SYS[7](1, 0): stop voice ch 0 */
+			dj3_voice_pending[0] = false;
+			audio_voice_stop(0);
+			mem_set_var32(18, 0);
+			break;
 		default:
+			/* AI5WIN.exe 0x422d6a: out-of-range sub (e.g. MAJ_ACT00/BUILDSEMINAR SYS[7](40)) returns 0 */
+			mem_set_var32(18, 0);
 			break;
 		}
 		return;
@@ -2482,7 +2493,12 @@ static void d2008_sys_check_input(struct param_list *params)
 	uint32_t expected = vm_expr_param(params, 1);
 	if (idx == 0)
 		texthook_commit();
-	uint32_t actual = d2008_input_state(idx) ? 1u : 0u;
+	/* When waiting for activate release (expected == 0, e.g. LIBLARY call_sub(26)),
+	 * check physical key state so touch_press_deferred doesn't falsely report UP. */
+	bool pressed = (idx == 0 && expected == 0)
+			? input_is_physically_down(INPUT_ACTIVATE)
+			: d2008_input_state(idx);
+	uint32_t actual = pressed ? 1u : 0u;
 	mem_set_var32(18, actual == expected ? 1u : 0u);
 }
 
@@ -2493,7 +2509,14 @@ static void d2008_show_backlog_ui(void)
 		return;
 	bool prev_ov = gfx.overlay[0].enabled;
 	SDL_Surface *ov = gfx_get_overlay(1);
-	int top = (int)d2008_backlog_count - 5;
+	int vw = (int)cai5_view_w();
+	int vh = (int)cai5_view_h();
+	int saved_font_h = gfx.text.size > 0 ? gfx.text.size : 16;
+	int saved_font_w = mem_get_sysvar16(mes_sysvar16_font_weight);
+	gfx_text_set_size(16, 0);
+	int per_page = (vh >= 560) ? 6 : 5;
+	int max_cols = max(24, (vw - 80) / 16);
+	int top = (int)d2008_backlog_count - per_page;
 	if (top < 0) top = 0;
 
 	_input_wait_until_up(INPUT_PAGE_UP);
@@ -2505,25 +2528,25 @@ static void d2008_show_backlog_ui(void)
 	while (!vm_restart_requested()) {
 		if (needs_redraw || top != prev_top) {
 			SDL_FillRect(ov, NULL, SDL_MapRGBA(ov->format, 10, 14, 24, 224));
-			stroke_rgba32_rect(ov, 16, 16, 608, 448, 80, 180, 240, 255);
+			stroke_rgba32_rect(ov, 16, 16, vw - 32, vh - 32, 80, 180, 240, 255);
 			SDL_Color title_c = { 160, 225, 255, 255 };
 			SDL_Color black_c = { 0, 0, 0, 255 };
 			SDL_Color white_c = { 245, 245, 245, 255 };
 			draw_utf8_on_rgba32(ov, 28, 24, "BACKLOG  (Up/Down/Wheel: Scroll, Click/Esc: Close)", title_c, black_c);
 
 			int y = 56;
-			for (int i = top; i < (int)d2008_backlog_count && y < 436; i++) {
-				fill_rgba32_rect(ov, 26, y, 588, 72, 24, 34, 52, 200);
-				stroke_rgba32_rect(ov, 26, y, 588, 72, 60, 120, 180, 220);
-				// Wrap text at ~34 chars per line, up to 3 lines
+			int max_y = vh - 44;
+			for (int i = top; i < (int)d2008_backlog_count && y + 72 <= max_y; i++) {
+				fill_rgba32_rect(ov, 26, y, vw - 52, 72, 24, 34, 52, 200);
+				stroke_rgba32_rect(ov, 26, y, vw - 52, 72, 60, 120, 180, 220);
 				const char *p = d2008_backlog[i].text;
 				const char *end = p + strlen(p);
 				int ly = y + 8;
 				for (int line = 0; line < 3 && p < end && *p; line++, ly += 20) {
-					char lbuf[128];
+					char lbuf[160];
 					size_t li = 0;
 					int cols = 0;
-					while (p < end && *p && cols < 34) {
+					while (p < end && *p && cols < max_cols) {
 						unsigned clen = ai5_encoding_char_len(p);
 						if (clen == 0)
 							clen = 1;
@@ -2555,7 +2578,7 @@ static void d2008_show_backlog_ui(void)
 			if (top > 0) top--;
 			vm_delay(100);
 		} else if (wh < 0 || input_down(INPUT_DOWN) || input_down(INPUT_PAGE_DOWN)) {
-			if (top + 5 < (int)d2008_backlog_count) top++;
+			if (top + per_page < (int)d2008_backlog_count) top++;
 			vm_delay(100);
 		} else if (input_down(INPUT_CANCEL) || input_down(INPUT_ACTIVATE)) {
 			_input_wait_until_up(INPUT_CANCEL);
@@ -2564,6 +2587,7 @@ static void d2008_show_backlog_ui(void)
 		}
 		vm_delay(16);
 	}
+	gfx_text_set_size(saved_font_h, saved_font_w);
 	gfx_overlay_disable(1);
 	if (prev_ov)
 		gfx_overlay_enable(0);
@@ -3506,6 +3530,26 @@ static void cai5_sys_42(struct param_list *params)
 	cai5_sys_noop(params);
 }
 
+unsigned d2008_get_menu_group_items(unsigned group, uint32_t *out_param0, unsigned max_items)
+{
+	if (group >= D2008_MAX_MENUGROUPS)
+		return 0;
+	struct d2008_menu_group *g = &d2008_menu_groups[group];
+	unsigned n = g->count;
+	if (out_param0 && max_items > 0) {
+		unsigned copy_n = min(n, max_items);
+		for (unsigned i = 0; i < copy_n; i++)
+			out_param0[i] = g->items[i].param0;
+	}
+	return n;
+}
+
+void d2008_clear_menu_group(unsigned group)
+{
+	if (group < D2008_MAX_MENUGROUPS)
+		d2008_menu_groups[group].count = 0;
+}
+
 void d2008_run_normal_select_group(unsigned group)
 {
 	if (group >= D2008_MAX_MENUGROUPS) {
@@ -3544,10 +3588,11 @@ void d2008_run_normal_select_group(unsigned group)
 	SDL_Surface *ov = gfx_get_overlay(1);
 	int vw = (int)cai5_view_w();
 	int vh = (int)cai5_view_h();
+	int fs = gfx.text.size > 0 ? gfx.text.size : 16;
 	int box_w = vw - 40;
-	if (box_w > 580) box_w = 580;
-	int box_h = 46;
-	int gap = 6;
+	if (box_w > 640) box_w = 640;
+	int box_h = max(48, fs + 24);
+	int gap = 8;
 	int box_x = (vw - box_w) / 2;
 	unsigned total = g->count;
 	const unsigned page_size = 8;
@@ -3706,7 +3751,7 @@ void d2008_run_normal_select_group(unsigned group)
 						hi ? 64 : 18, hi ? 44 : 26, hi ? 84 : 44, 230);
 				stroke_rgba32_rect(ov, item_r[i].x, item_r[i].y, item_r[i].w, item_r[i].h,
 						hi ? 255 : 100, hi ? 210 : 150, hi ? 120 : 210, 255);
-				draw_encoded_on_rgba32(ov, item_r[i].x + 24, item_r[i].y + 14,
+				draw_encoded_on_rgba32(ov, item_r[i].x + 24, item_r[i].y + (box_h - fs) / 2,
 						labels[start_idx + i], hi ? yellow : white, black);
 			}
 			if (has_next) {
@@ -3747,6 +3792,10 @@ void d2008_run_normal_select_group(unsigned group)
 					/* AI5WIN CNormalSelect (0x4905c4) & CPrizeSelect (0x491617): always param0 + 1 */
 					chosen = (uint16_t)(g->items[start_idx + (unsigned)hit].param0 + 1);
 					break;
+				} else if (total == 1) {
+					/* Single-option prompt (e.g. "何もしない"): accept tap anywhere so user is never trapped */
+					chosen = (uint16_t)(g->items[0].param0 + 1);
+					break;
 				}
 			} else if (pointer_mode && hovered == -2 && has_prev) {
 				page--;
@@ -3766,6 +3815,10 @@ void d2008_run_normal_select_group(unsigned group)
 					break;
 				}
 			}
+		} else if (total == 1 && input_down(INPUT_CANCEL)) {
+			_input_wait_until_up(INPUT_CANCEL);
+			chosen = (uint16_t)(g->items[0].param0 + 1);
+			break;
 		}
 		vm_delay(16);
 	}
@@ -4581,8 +4634,7 @@ static void d2008_util_input_name(struct param_list *params)
 				}
 				if (bg_ev.type == SDL_APP_DIDENTERFOREGROUND) {
 					mixer_pause(false);
-					if (gfx.renderer)
-						SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+					gfx_reset_logical_size();
 					gfx_recreate_texture();
 					dirty = true;
 					bg_needs_resize = false;
@@ -4610,8 +4662,7 @@ static void d2008_util_input_name(struct param_list *params)
 			}
 		}
 		if (bg_needs_resize || bg_needs_recreate) {
-			if (gfx.renderer && !gfx_is_backgrounded())
-				SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+			gfx_reset_logical_size();
 			if (bg_needs_recreate)
 				gfx_recreate_texture();
 			dirty = true;
@@ -4629,8 +4680,7 @@ static void d2008_util_input_name(struct param_list *params)
 				mixer_pause(true);
 			} else if (e.type == SDL_APP_DIDENTERFOREGROUND) {
 				mixer_pause(false);
-				if (gfx.renderer)
-					SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+				gfx_reset_logical_size();
 				gfx_recreate_texture();
 				dirty = true;
 			} else if (e.type == SDL_RENDER_DEVICE_RESET
@@ -6467,6 +6517,8 @@ struct game *cai5_get_game(enum ai5_game_id id)
 		cai5_variant_game.view.h = 600;
 		cai5_variant_game.var4_size = 0x2000;
 		cai5_variant_game.mem16_size = 0x6400;
+		/* AI5WIN.exe 0x418fb6: OP 0x03 stores full 8-bit uint8_t (no 4-bit saturation clamp) */
+		cai5_variant_game.stmt_op[0x03] = vm_stmt_set_flag_const16;
 		for (int i = 0; i < 16; i++) {
 			cai5_variant_game.surface_sizes[i].w = dj3_surfs[i].w;
 			cai5_variant_game.surface_sizes[i].h = dj3_surfs[i].h;

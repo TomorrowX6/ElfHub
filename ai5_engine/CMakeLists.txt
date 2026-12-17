@@ -5,8 +5,17 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
+option(ELFHUB_IOS "Build static library for iOS" OFF)
+option(ELFHUB_SWITCH "Build static library for Nintendo Switch" OFF)
+
 # Generate version.h from ai5-sdl2 git tag / commit
-set(AI5_VCS_TAG "elfhub-android")
+if(ELFHUB_IOS)
+    set(AI5_VCS_TAG "elfhub-ios")
+elseif(ELFHUB_SWITCH)
+    set(AI5_VCS_TAG "elfhub-switch")
+else()
+    set(AI5_VCS_TAG "elfhub-android")
+endif()
 find_package(Git QUIET)
 if(GIT_FOUND AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/ai5-sdl2/.git")
     execute_process(
@@ -133,8 +142,14 @@ set(ALL_SOURCES
 )
 
 if(ANDROID)
-    set(AI5_STAGE_DIR "/root/Rance10_CN/EushullyHub/build/android-arm64-v8a/native/stage"
+    set(AI5_STAGE_DIR ""
         CACHE PATH "Prebuilt Android arm64-v8a dependency stage directory")
+    if(NOT AI5_STAGE_DIR AND STAGE_DIR)
+        set(AI5_STAGE_DIR "${STAGE_DIR}")
+    endif()
+    if(NOT AI5_STAGE_DIR)
+        message(FATAL_ERROR "AI5_STAGE_DIR (or STAGE_DIR) must point to Android stage dir with include/ and lib/")
+    endif()
 
     add_library(ai5_engine SHARED ${ALL_SOURCES})
 
@@ -158,7 +173,9 @@ if(ANDROID)
     )
 
     target_compile_options(ai5_engine PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -fPIC
         -Wno-unused-parameter
         -Wno-sign-compare
@@ -182,6 +199,133 @@ if(ANDROID)
         android
         GLESv2
     )
+elseif(ELFHUB_IOS)
+    set(STAGE_DIR "" CACHE PATH "Prebuilt iOS dependency stage directory")
+    if(NOT STAGE_DIR)
+        message(FATAL_ERROR "STAGE_DIR must point to iOS stage dir with include/ and lib/")
+    endif()
+
+    add_library(ai5_engine STATIC ${ALL_SOURCES})
+
+    target_include_directories(ai5_engine PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        "${COMPAT_DIR}"
+        "${AI5_SRC_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engine"
+        "${LIBAI5_DIR}/include"
+        "${NULIB_DIR}/include"
+        "${STAGE_DIR}/include"
+        "${STAGE_DIR}/include/SDL2"
+        "${STAGE_DIR}/include/freetype2"
+    )
+
+    target_compile_definitions(ai5_engine PRIVATE
+        _DEFAULT_SOURCE
+        EMBED_TAHOMA
+        AI5_DATA_DIR="."
+        ELFHUB_IOS=1
+        AI5_EMBEDDED=1
+        SDL_MAIN_HANDLED
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:NDEBUG>
+    )
+
+    target_compile_options(ai5_engine PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
+        -fno-common
+        -Wno-unused-parameter
+        -Wno-sign-compare
+        -Wno-format
+    )
+
+    install(TARGETS ai5_engine ARCHIVE DESTINATION lib)
+elseif(ELFHUB_SWITCH)
+    find_package(SDL2 REQUIRED)
+    find_package(Freetype REQUIRED)
+    find_package(ZLIB REQUIRED)
+    find_path(VORBIS_INCLUDE_DIR vorbis/vorbisfile.h)
+    find_library(VORBISFILE_LIB vorbisfile)
+    find_library(VORBIS_LIB vorbis)
+    find_library(OGG_LIB ogg)
+
+    add_library(ai5_engine STATIC ${ALL_SOURCES})
+
+    target_include_directories(ai5_engine PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}"
+        "${COMPAT_DIR}"
+        "${AI5_SRC_DIR}/include"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../engine"
+        "${LIBAI5_DIR}/include"
+        "${NULIB_DIR}/include"
+    )
+    if(VORBIS_INCLUDE_DIR)
+        target_include_directories(ai5_engine PRIVATE "${VORBIS_INCLUDE_DIR}")
+    endif()
+    if(DEFINED ENV{DEVKITPRO})
+        if(EXISTS "$ENV{DEVKITPRO}/portlibs/switch/include")
+            target_include_directories(ai5_engine PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
+        endif()
+        if(EXISTS "$ENV{DEVKITPRO}/portlibs/switch/include/SDL2")
+            target_include_directories(ai5_engine PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include/SDL2")
+        endif()
+    endif()
+
+    target_compile_definitions(ai5_engine PRIVATE
+        _DEFAULT_SOURCE
+        EMBED_TAHOMA
+        AI5_DATA_DIR="."
+        ELFHUB_SWITCH=1
+        AI5_EMBEDDED=1
+        SDL_MAIN_HANDLED
+        $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>,$<CONFIG:MinSizeRel>>:NDEBUG>
+    )
+
+    target_compile_options(ai5_engine PRIVATE
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
+        -Wno-unused-parameter
+        -Wno-sign-compare
+        -Wno-format
+    )
+
+    if(TARGET SDL2::SDL2)
+        set(_ai5_switch_sdl2 SDL2::SDL2)
+    elseif(TARGET SDL2::SDL2-static)
+        set(_ai5_switch_sdl2 SDL2::SDL2-static)
+    else()
+        set(_ai5_switch_sdl2 ${SDL2_LIBRARIES})
+        target_include_directories(ai5_engine PRIVATE ${SDL2_INCLUDE_DIRS})
+    endif()
+
+    if(VORBISFILE_LIB)
+        set(_ai5_switch_vorbisfile "${VORBISFILE_LIB}")
+    else()
+        set(_ai5_switch_vorbisfile vorbisfile)
+    endif()
+    if(VORBIS_LIB)
+        set(_ai5_switch_vorbis "${VORBIS_LIB}")
+    else()
+        set(_ai5_switch_vorbis vorbis)
+    endif()
+    if(OGG_LIB)
+        set(_ai5_switch_ogg "${OGG_LIB}")
+    else()
+        set(_ai5_switch_ogg ogg)
+    endif()
+
+    target_link_libraries(ai5_engine PUBLIC
+        ${_ai5_switch_sdl2}
+        Freetype::Freetype
+        ${_ai5_switch_vorbisfile}
+        ${_ai5_switch_vorbis}
+        ${_ai5_switch_ogg}
+        ZLIB::ZLIB
+        m
+    )
+
+    install(TARGETS ai5_engine ARCHIVE DESTINATION lib)
 else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(SDL2 REQUIRED sdl2)
@@ -215,7 +359,9 @@ else()
     )
 
     target_compile_options(ai5_engine_host PRIVATE
-        -O2
+        $<$<NOT:$<CONFIG:Debug>>:-O3>
+        -ffunction-sections
+        -fdata-sections
         -Wno-unused-parameter
         -Wno-sign-compare
         -Wno-format

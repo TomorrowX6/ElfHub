@@ -84,7 +84,7 @@ static void decode_chunk(struct buffer *out, uint8_t *chunk, int chunk_size)
 {
 	if (chunk_size <= 0 || chunk_size > 0xffff)
 		return;
-	static uint16_t chunk_next_index[0x10000];
+	uint16_t *chunk_next_index = xmalloc((size_t)chunk_size * sizeof(uint16_t));
 
 	// get count of bytes in chunk
 	uint16_t byte_count[256] = {0};
@@ -110,8 +110,10 @@ static void decode_chunk(struct buffer *out, uint8_t *chunk, int chunk_size)
 
 	// decode chunk
 	uint16_t start_idx = le_get16(chunk, 0);
-	if (start_idx >= (uint16_t)chunk_size)
+	if (start_idx >= (uint16_t)chunk_size) {
+		free(chunk_next_index);
 		return;
+	}
 	int chunk_i = chunk_next_index[start_idx];
 	for (int i = 0; i < chunk_size; i++) {
 		if (chunk_i < 0 || chunk_i >= chunk_size)
@@ -119,6 +121,7 @@ static void decode_chunk(struct buffer *out, uint8_t *chunk, int chunk_size)
 		buffer_write_u8(out, chunk[2 + chunk_i]);
 		chunk_i = chunk_next_index[chunk_i];
 	}
+	free(chunk_next_index);
 }
 
 static int read_count(struct gcc_bitbuffer *b)

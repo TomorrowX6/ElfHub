@@ -26,7 +26,14 @@
 #include <unistd.h>
 #include <getopt.h>
 
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+#ifndef SDL_MAIN_HANDLED
+#define SDL_MAIN_HANDLED
+#endif
+#endif
+
 #include <SDL.h>
+#include <SDL_ttf.h>
 
 #include "ai5.h"
 #include "ai5/arc.h"
@@ -37,9 +44,15 @@
 #include "nulib/string.h"
 #include "nulib/utfsjis.h"
 
+#include "ai5_platform.h"
 #include "ai5_android.h"
+#include "ai5_bridge.h"
+#include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
 #include "ai5_secdic.h"
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+#include "elfhub_platform.h"
+#endif
 #include "anim.h"
 #include "asset.h"
 #include "audio.h"
@@ -55,7 +68,13 @@
 #include "memory.h"
 #include "savedata.h"
 #include "sys.h"
+#include "texthook.h"
 #include "vm_private.h"
+
+#ifdef EMBED_TAHOMA
+extern const unsigned char font_tahoma[];
+extern const unsigned int  font_tahoma_len;
+#endif
 
 extern void anim_reset(void);
 extern void menu_reset(void);
@@ -82,7 +101,7 @@ struct config config = {
 	.volume.voice = -1,
 	.controller = {
 		.enabled = true,
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 		.ui = true,
 #endif
 		.dead_zone = 0.15f,
@@ -629,6 +648,10 @@ static void usage(void)
 	printf("    --msg-skip-delay=<ms>          Set the message skip delay time (default: %u)\n",
 			DEFAULT_MSG_SKIP_DELAY);
 	printf("    --no-warp-mouse                Don't move the mouse\n");
+	printf("    --selftest                     Run built-in 640x480 diagnostic self-test\n");
+	printf("    --headless                     Use software renderer without a window (with --selftest)\n");
+	printf("    --shot=<path>                  Save diagnostic BMP screenshot (with --selftest)\n");
+	printf("    --max-frames=<n>               Number of frames to render (with --selftest)\n");
 	printf("    --texthook-clipboard           Copy text to the system clipboard\n");
 	printf("    --texthook-stdout              Copy text to standard output\n");
 	printf("    --transition-speed=<ms>        Set the speed of CG transition effects (default: 1.0)\n");
@@ -2184,6 +2207,10 @@ enum {
 	LOPT_ENCODING,
 	LOPT_MAP_NO_WALLSLIDE,
 	LOPT_NO_WARP_MOUSE,
+	LOPT_SELFTEST,
+	LOPT_HEADLESS,
+	LOPT_SHOT,
+	LOPT_MAX_FRAMES,
 	LOPT_MSG_SKIP_DELAY,
 	LOPT_TEXTHOOK_CLIPBOARD,
 	LOPT_TEXTHOOK_STDOUT,
@@ -2193,11 +2220,23 @@ enum {
 static int saved_argc;
 static char **saved_argv;
 static char saved_cwd[PATH_MAX];
+static char *cli_ini_name = NULL;
+static char *cli_game_dir_arg = NULL;
+static char *cli_game_id_arg = NULL;
+static char *cli_shot_path = NULL;
+
+static void ai5_free_cli_args(void)
+{
+	free(cli_ini_name);     cli_ini_name = NULL;
+	free(cli_game_dir_arg); cli_game_dir_arg = NULL;
+	free(cli_game_id_arg);  cli_game_id_arg = NULL;
+	free(cli_shot_path);    cli_shot_path = NULL;
+}
 
 void restart(void)
 {
-#ifdef __ANDROID__
-	NOTICE("Restart requested on Android; reloading %s", config.start_mes ? config.start_mes : "START.MES");
+#ifdef AI5_EMBEDDED
+	NOTICE("Restart requested on embedded platform; reloading %s", config.start_mes ? config.start_mes : "START.MES");
 	if (config.start_mes && game) {
 		audio_stop(AUDIO_CH_BGM);
 		for (unsigned i = 0; i < 3; i++)
@@ -2261,9 +2300,13 @@ static void ai5_reset_subsystems(void)
 	dungeon_reset();
 	classics_reset();
 	input_reset();
+	ai5_ai_capture_reset();
+	texthook_reset();
 	asset_effect_is_bgm = true;
 	text_antialias = false;
 	text_shadow = TEXT_SHADOW_NONE;
+	debug_on_error = false;
+	debug_on_F12 = false;
 }
 
 static void ai5_reset_config(void)
@@ -2295,7 +2338,7 @@ static void ai5_reset_config(void)
 	config.volume.effect = -1;
 	config.volume.voice = -1;
 	config.controller.enabled = true;
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	config.controller.ui = true;
 #endif
 	config.controller.dead_zone = 0.15f;
@@ -2304,11 +2347,12 @@ static void ai5_reset_config(void)
 	config.controller.right_stick = CONFIG_STICK_CURSOR;
 }
 
-#ifdef __ANDROID__
-static void ai5_android_cleanup(void)
+#ifdef AI5_EMBEDDED
+static void ai5_embedded_cleanup(void)
 {
 	SDL_StopTextInput();
 	gfx_unregister_event_watch();
+	gfx_unregister_ios_hooks();
 	if (game && game->fini)
 		game->fini();
 	ai5_secdic_fini();
@@ -2316,20 +2360,360 @@ static void ai5_android_cleanup(void)
 	asset_fini();
 	gfx_text_fini();
 	cursor_fini();
+	input_reset();
 	gfx_fini();
 	ai5_reset_subsystems();
 	ai5_reset_config();
+	ai5_free_cli_args();
+	if (saved_cwd[0]) {
+		if (chdir(saved_cwd) != 0)
+			WARNING("Failed to restore cwd \"%s\": %s", saved_cwd, strerror(errno));
+	}
 }
 #endif
 
-SDLMAIN_DECLSPEC int main(int argc, char *argv[])
+static void selftest_draw_text(SDL_Renderer *ren, TTF_Font *font, int x, int y,
+		const char *text, SDL_Color color)
+{
+	if (!ren || !font || !text || !text[0])
+		return;
+	SDL_Surface *s = TTF_RenderUTF8_Solid(font, text, color);
+	if (!s)
+		return;
+	SDL_Texture *t = SDL_CreateTextureFromSurface(ren, s);
+	if (t) {
+		SDL_Rect dst = { x, y, s->w, s->h };
+		SDL_RenderCopy(ren, t, NULL, &dst);
+		SDL_DestroyTexture(t);
+	}
+	SDL_FreeSurface(s);
+}
+
+static TTF_Font *selftest_open_font(const char *font_path, int font_face, int ptsize)
+{
+	TTF_Font *f = NULL;
+	if (font_path && font_path[0] && file_exists(font_path)) {
+		f = TTF_OpenFontIndex(font_path, ptsize, font_face >= 0 ? font_face : 0);
+	}
+#ifdef EMBED_TAHOMA
+	if (!f) {
+		SDL_RWops *rw = SDL_RWFromConstMem(font_tahoma, (int)font_tahoma_len);
+		if (rw)
+			f = TTF_OpenFontIndexRW(rw, 1, ptsize, 0);
+	}
+#endif
+	return f;
+}
+
+#ifdef ELFHUB_IOS
+static atomic_bool g_selftest_ios_paused = false;
+static SDL_mutex *g_selftest_render_mutex = NULL;
+
+static void ai5_selftest_ios_bg_hook(int background)
+{
+	bool bg = (background != 0);
+	atomic_store(&g_selftest_ios_paused, bg);
+	if (bg && g_selftest_render_mutex) {
+		SDL_LockMutex(g_selftest_render_mutex);
+		SDL_UnlockMutex(g_selftest_render_mutex);
+	}
+}
+#endif
+
+static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames,
+		const char *font_path, int font_face)
+{
+	const int W = 640;
+	const int H = 480;
+	int frames = max_frames > 0 ? max_frames : 10;
+
+	Uint32 sdl_flags = headless ? (SDL_INIT_EVENTS | SDL_INIT_TIMER)
+	                            : (SDL_INIT_VIDEO | SDL_INIT_TIMER);
+	if (SDL_Init(sdl_flags) < 0) {
+		WARNING("selftest: SDL_Init failed: %s", SDL_GetError());
+		return 1;
+	}
+
+	SDL_Surface *canvas = SDL_CreateRGBSurfaceWithFormat(0, W, H, 32, SDL_PIXELFORMAT_ARGB8888);
+	if (!canvas) {
+		WARNING("selftest: SDL_CreateRGBSurfaceWithFormat failed: %s", SDL_GetError());
+		SDL_Quit();
+		return 1;
+	}
+	SDL_Renderer *sw_ren = SDL_CreateSoftwareRenderer(canvas);
+	if (!sw_ren) {
+		WARNING("selftest: SDL_CreateSoftwareRenderer failed: %s", SDL_GetError());
+		SDL_FreeSurface(canvas);
+		SDL_Quit();
+		return 1;
+	}
+
+	gfx_view.w = (unsigned)W;
+	gfx_view.h = (unsigned)H;
+
+	SDL_Window *win = NULL;
+	SDL_Renderer *win_ren = NULL;
+	SDL_Texture *win_tex = NULL;
+
+	if (!headless) {
+#ifdef ELFHUB_IOS
+		atomic_store(&g_selftest_ios_paused, false);
+		g_selftest_render_mutex = SDL_CreateMutex();
+		SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+#ifdef SDL_HINT_IOS_HIDE_HOME_INDICATOR
+		SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");
+#endif
+		Uint32 win_flags = SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_ALLOW_HIGHDPI;
+#elif defined(AI5_EMBEDDED)
+		Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
+		Uint32 win_flags = SDL_WINDOW_SHOWN;
+#endif
+		win = SDL_CreateWindow("ElfHub AI5WIN Self-Test",
+				SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, win_flags);
+#ifdef ELFHUB_IOS
+		if (win) {
+			elfhub_ios_set_background_hook(ai5_selftest_ios_bg_hook);
+			elfhub_ios_begin_window(win);
+		}
+#endif
+		if (win) {
+			win_ren = SDL_CreateRenderer(win, -1, 0);
+			if (!win_ren)
+				win_ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+		}
+		if (win_ren) {
+#ifdef ELFHUB_IOS
+			if (g_selftest_render_mutex)
+				SDL_LockMutex(g_selftest_render_mutex);
+			if (!atomic_load(&g_selftest_ios_paused)) {
+#endif
+				SDL_SetRenderDrawColor(win_ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
+				SDL_RenderSetLogicalSize(win_ren, W, H);
+				win_tex = SDL_CreateTexture(win_ren, SDL_PIXELFORMAT_ARGB8888,
+						SDL_TEXTUREACCESS_STREAMING, W, H);
+#ifdef ELFHUB_IOS
+			}
+			if (g_selftest_render_mutex)
+				SDL_UnlockMutex(g_selftest_render_mutex);
+#endif
+		}
+		gfx.window = win;
+		gfx.renderer = win_ren ? win_ren : sw_ren;
+#ifdef ELFHUB_SWITCH
+		if (win && win_ren)
+			elfhub_switch_runtime_init("ai5win", "AI5WIN Self-Test", win, win_ren, W, H);
+#endif
+	} else {
+		gfx.window = NULL;
+		gfx.renderer = sw_ren;
+	}
+
+	bool ttf_ok = (TTF_Init() == 0);
+	TTF_Font *title_font = ttf_ok ? selftest_open_font(font_path, font_face, 28) : NULL;
+	TTF_Font *body_font = ttf_ok ? selftest_open_font(font_path, font_face, 16) : NULL;
+
+	static const SDL_Color bars[8] = {
+		{ 235, 235, 235, 255 },
+		{ 235, 210,  40, 255 },
+		{  40, 215, 225, 255 },
+		{  50, 200,  75, 255 },
+		{ 215,  60, 215, 255 },
+		{ 220,  55,  55, 255 },
+		{  55,  95, 225, 255 },
+		{  52,  58,  72, 255 },
+	};
+
+	bool quit = false;
+	for (int f = 0; f < frames && !quit; f++) {
+		SDL_SetRenderDrawColor(sw_ren, 20, 24, 36, 255);
+		SDL_RenderClear(sw_ren);
+
+		SDL_Rect header = { 0, 0, W, 116 };
+		SDL_SetRenderDrawColor(sw_ren, 31, 42, 64, 255);
+		SDL_RenderFillRect(sw_ren, &header);
+
+		SDL_Rect border = { 10, 10, W - 20, H - 20 };
+		SDL_SetRenderDrawColor(sw_ren, 74, 144, 217, 255);
+		SDL_RenderDrawRect(sw_ren, &border);
+
+		const int bar_x = 40, bar_y = 140, bar_w = 560, bar_h = 152;
+		for (int b = 0; b < 8; b++) {
+			SDL_Rect r = { bar_x + b * (bar_w / 8), bar_y, bar_w / 8, bar_h };
+			SDL_SetRenderDrawColor(sw_ren, bars[b].r, bars[b].g, bars[b].b, 255);
+			SDL_RenderFillRect(sw_ren, &r);
+		}
+
+		SDL_Rect track = { 40, 318, 560, 22 };
+		SDL_SetRenderDrawColor(sw_ren, 38, 46, 64, 255);
+		SDL_RenderFillRect(sw_ren, &track);
+		SDL_Rect fill = { 42, 320, (556 * (f + 1)) / frames, 18 };
+		SDL_SetRenderDrawColor(sw_ren, 56, 193, 114, 255);
+		SDL_RenderFillRect(sw_ren, &fill);
+
+		SDL_Color white = { 245, 248, 255, 255 };
+		SDL_Color cyan = { 130, 210, 255, 255 };
+		SDL_Color silver = { 205, 214, 230, 255 };
+		SDL_Color muted = { 145, 158, 182, 255 };
+
+		selftest_draw_text(sw_ren, title_font, 40, 28, "ElfHub AI5WIN Self-Test", white);
+		selftest_draw_text(sw_ren, body_font, 40, 76,
+				title_font ? "Engine: AI5-SDL2 | Canvas: 640x480 | FreeType2: OK"
+				           : "Engine: AI5-SDL2 | Canvas: 640x480 | Font: fallback",
+				cyan);
+
+		char line1[160];
+		snprintf(line1, sizeof(line1), "Frame %d / %d  |  Renderer: %s",
+				f + 1, frames, headless ? "headless-software" : "windowed");
+		selftest_draw_text(sw_ren, body_font, 40, 362, line1, silver);
+
+		char line2[160];
+		snprintf(line2, sizeof(line2), "Build: %s", AI5_SDL2_VERSION);
+		selftest_draw_text(sw_ren, body_font, 40, 398, line2, muted);
+
+		SDL_RenderPresent(sw_ren);
+
+		if (win_ren && win_tex) {
+#ifdef ELFHUB_IOS
+			if (g_selftest_render_mutex)
+				SDL_LockMutex(g_selftest_render_mutex);
+			if (!atomic_load(&g_selftest_ios_paused)) {
+#endif
+				SDL_UpdateTexture(win_tex, NULL, canvas->pixels, canvas->pitch);
+				SDL_SetRenderDrawColor(win_ren, 0, 0, 0, 255);
+				SDL_RenderClear(win_ren);
+				SDL_RenderCopy(win_ren, win_tex, NULL, NULL);
+#ifdef ELFHUB_SWITCH
+				elfhub_switch_runtime_present_overlay(win_ren);
+#endif
+				SDL_RenderPresent(win_ren);
+#ifdef ELFHUB_IOS
+			}
+			if (g_selftest_render_mutex)
+				SDL_UnlockMutex(g_selftest_render_mutex);
+#endif
+		}
+
+		SDL_Event ev;
+		while (SDL_PollEvent(&ev)) {
+			if (ev.type == SDL_QUIT || ev.type == SDL_APP_TERMINATING)
+				quit = true;
+#ifdef ELFHUB_SWITCH
+			if (win_ren)
+				elfhub_switch_runtime_handle_event(&ev);
+#endif
+		}
+#ifdef ELFHUB_IOS
+		elfhub_ios_set_runtime_state(0, 0, 1, 0);
+		elfhub_ios_tick();
+#endif
+#ifdef ELFHUB_SWITCH
+		if (win_ren) {
+			int sw_paused = 0;
+			if (elfhub_switch_runtime_tick(&sw_paused))
+				quit = true;
+		}
+#endif
+		if (atomic_load(&g_ai5_quit_requested))
+			quit = true;
+		if (!headless && !quit)
+			SDL_Delay(16);
+	}
+
+	int rc = 0;
+	if (shot_path && shot_path[0]) {
+		const char *slash = strrchr(shot_path, '/');
+		if (slash && slash > shot_path) {
+			size_t dlen = (size_t)(slash - shot_path);
+			if (dlen < PATH_MAX) {
+				char dir[PATH_MAX];
+				memcpy(dir, shot_path, dlen);
+				dir[dlen] = '\0';
+				if (mkdir_p(dir) < 0)
+					WARNING("selftest: mkdir_p(\"%s\"): %s", dir, strerror(errno));
+			}
+		}
+		char tmp_path[PATH_MAX + 8];
+		int tn = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", shot_path);
+		if (tn <= 0 || (size_t)tn >= sizeof(tmp_path)) {
+			WARNING("selftest: shot path too long: %s", shot_path);
+			rc = 1;
+		} else {
+			SDL_Surface *rgb24 = SDL_ConvertSurfaceFormat(canvas, SDL_PIXELFORMAT_RGB24, 0);
+			SDL_Surface *save_s = rgb24 ? rgb24 : canvas;
+			if (SDL_SaveBMP(save_s, tmp_path) != 0) {
+				WARNING("selftest: SDL_SaveBMP failed: %s", SDL_GetError());
+				remove(tmp_path);
+				rc = 1;
+			} else if (!file_replace(tmp_path, shot_path)) {
+				WARNING("selftest: file_replace(\"%s\", \"%s\") failed: %s",
+						tmp_path, shot_path, strerror(errno));
+				remove(tmp_path);
+				rc = 1;
+			} else {
+				NOTICE("selftest: saved diagnostic BMP to \"%s\"", shot_path);
+			}
+			if (rgb24)
+				SDL_FreeSurface(rgb24);
+		}
+	}
+
+	if (title_font)
+		TTF_CloseFont(title_font);
+	if (body_font)
+		TTF_CloseFont(body_font);
+	if (ttf_ok)
+		TTF_Quit();
+
+#ifdef ELFHUB_IOS
+	if (win)
+		elfhub_ios_set_background_hook(NULL);
+#endif
+#ifdef ELFHUB_SWITCH
+	if (win && win_ren)
+		elfhub_switch_runtime_fini();
+#endif
+#ifdef ELFHUB_IOS
+	if (g_selftest_render_mutex)
+		SDL_LockMutex(g_selftest_render_mutex);
+#endif
+	if (win_tex)
+		SDL_DestroyTexture(win_tex);
+	if (win_ren)
+		SDL_DestroyRenderer(win_ren);
+#ifdef ELFHUB_IOS
+	if (g_selftest_render_mutex) {
+		SDL_UnlockMutex(g_selftest_render_mutex);
+		SDL_DestroyMutex(g_selftest_render_mutex);
+		g_selftest_render_mutex = NULL;
+	}
+	if (win)
+		elfhub_ios_end_window(win);
+	atomic_store(&g_selftest_ios_paused, false);
+#endif
+	if (win)
+		SDL_DestroyWindow(win);
+	SDL_DestroyRenderer(sw_ren);
+	SDL_FreeSurface(canvas);
+	gfx.window = NULL;
+	gfx.renderer = NULL;
+	SDL_Quit();
+	return rc;
+}
+
+int ai5_engine_main(int argc, char *argv[])
 {
 	ai5_android_reset_state();
+	ai5_encoding_set(AI5_ENC_AUTO);
 	ai5_encoding_reset_auto();
 	ai5_secdic_fini();
 	ai5_reset_config();
 	ai5_reset_subsystems();
+	ai5_free_cli_args();
 	optind = 1;
+#if defined(__APPLE__) || defined(__FreeBSD__)
+	optreset = 1;
+#endif
 
 	saved_argc = argc;
 	saved_argv = argv;
@@ -2342,15 +2726,15 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 	game = NULL;
 	yuno_eng = false;
 	bool have_game = false;
-	char *ini_name = NULL;
-	char *game_dir_arg = NULL;
-	char *game_id_arg = NULL;
 	bool debug = false;
+	bool selftest = false;
+	bool headless = false;
+	int max_frames = 0;
 
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	if (setjmp(g_ai5_exit_jmp) != 0) {
 		g_ai5_exit_jmp_active = false;
-		ai5_android_cleanup();
+		ai5_embedded_cleanup();
 		return g_ai5_exit_code;
 	}
 	g_ai5_exit_jmp_active = true;
@@ -2373,6 +2757,10 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 			{ "help", no_argument, 0, LOPT_HELP },
 			{ "msg-skip-delay", required_argument, 0, LOPT_MSG_SKIP_DELAY },
 			{ "no-warp-mouse", no_argument, 0, LOPT_NO_WARP_MOUSE },
+			{ "selftest", no_argument, 0, LOPT_SELFTEST },
+			{ "headless", no_argument, 0, LOPT_HEADLESS },
+			{ "shot", required_argument, 0, LOPT_SHOT },
+			{ "max-frames", required_argument, 0, LOPT_MAX_FRAMES },
 			{ "texthook-clipboard", no_argument, 0, LOPT_TEXTHOOK_CLIPBOARD },
 			{ "texthook-stdout", no_argument, 0, LOPT_TEXTHOOK_STDOUT },
 			{ "transition-speed", required_argument, 0, LOPT_TRANSITION_SPEED },
@@ -2391,18 +2779,19 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 		case LOPT_HELP:
 			usage();
 			g_ai5_exit_jmp_active = false;
+			ai5_free_cli_args();
 			return 0;
 		case LOPT_VERSION:
 			NOTICE("AI5-SDL2 version %s", AI5_SDL2_VERSION);
 			sys_exit(0);
 			break;
 		case LOPT_GAME:
-			free(game_id_arg);
-			game_id_arg = strdup(optarg);
+			free(cli_game_id_arg);
+			cli_game_id_arg = strdup(optarg);
 			break;
 		case LOPT_GAME_DIR:
-			free(game_dir_arg);
-			game_dir_arg = strdup(optarg);
+			free(cli_game_dir_arg);
+			cli_game_dir_arg = strdup(optarg);
 			break;
 		case LOPT_SAVE_DIR:
 			free(config.save_dir);
@@ -2456,6 +2845,19 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 		case LOPT_NO_WARP_MOUSE:
 			config.no_warp_mouse = true;
 			break;
+		case LOPT_SELFTEST:
+			selftest = true;
+			break;
+		case LOPT_HEADLESS:
+			headless = true;
+			break;
+		case LOPT_SHOT:
+			free(cli_shot_path);
+			cli_shot_path = strdup(optarg);
+			break;
+		case LOPT_MAX_FRAMES:
+			max_frames = atoi(optarg);
+			break;
 		case LOPT_TEXTHOOK_CLIPBOARD:
 			config.texthook_clipboard = true;
 			break;
@@ -2473,10 +2875,20 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 	argc -= optind;
 	argv += optind;
 
+	if (selftest) {
+		int rc = ai5_run_selftest(headless, cli_shot_path, max_frames,
+				config.font_path, config.font_face);
+		g_ai5_exit_jmp_active = false;
+		ai5_reset_subsystems();
+		ai5_reset_config();
+		ai5_free_cli_args();
+		return rc;
+	}
+
 	if (argc > 1)
 		usage_error("Too many arguments");
 
-	const char *target_path = (argc > 0) ? argv[0] : game_dir_arg;
+	const char *target_path = (argc > 0) ? argv[0] : cli_game_dir_arg;
 	if (target_path && target_path[0]) {
 		ustat s;
 		if (stat_utf8(target_path, &s))
@@ -2489,23 +2901,23 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 			char *base = path_basename(target_path);
 			if (chdir(dir))
 				ERROR("chdir(\"%s\"): %s", dir, strerror(errno));
-			ini_name = strdup(base);
+			cli_ini_name = strdup(base);
 		} else {
 			usage_error("\"%s\" isn't a regular file or directory", target_path);
 		}
 	}
 
 	// get ini filename if not specified
-	bool auto_select_ini = !ini_name;
+	bool auto_select_ini = !cli_ini_name;
 	if (auto_select_ini)
-		ini_name = find_any_game_ini();
+		cli_ini_name = find_any_game_ini();
 
 	// parse ini file (missing/incomplete INI is filled by synthesize_default_archives below)
-	if (ini_name) {
+	if (cli_ini_name) {
 		free(config.ini_path);
-		config.ini_path = strdup(ini_name);
-		if (ini_parse(ini_name, cfg_handler, &config) < 0)
-			WARNING("Failed to read INI file \"%s\"; continuing with defaults", ini_name);
+		config.ini_path = strdup(cli_ini_name);
+		if (ini_parse(cli_ini_name, cfg_handler, &config) < 0)
+			WARNING("Failed to read INI file \"%s\"; continuing with defaults", cli_ini_name);
 	} else {
 		WARNING("No AI5WIN INI file found; synthesizing archive config from directory");
 	}
@@ -2518,8 +2930,8 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 		free(our_ini_name);
 	}
 
-	if (ini_name) {
-		string exe_name = file_replace_extension(ini_name, "EXE");
+	if (cli_ini_name) {
+		string exe_name = file_replace_extension(cli_ini_name, "EXE");
 		config.exe_path = path_get_icase(exe_name);
 		string_free(exe_name);
 	}
@@ -2531,11 +2943,11 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 		config.exe_path = path_get_icase("AI5WIN.EXE");
 
 	/* Apply explicit --game-id / --game first (after chdir & INI load so structural hints work) */
-	if (game_id_arg && game_id_arg[0])
-		have_game = set_game(game_id_arg);
+	if (cli_game_id_arg && cli_game_id_arg[0])
+		have_game = set_game(cli_game_id_arg);
 
 	if (!have_game)
-		have_game = set_game_from_config(ini_name, target_path);
+		have_game = set_game_from_config(cli_ini_name, target_path);
 
 	/* Always fill any unconfigured archive slots from files present in the game directory */
 	synthesize_default_archives();
@@ -2543,9 +2955,7 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 	if (!config.title)
 		config.title = string_new(game_description_for_id(ai5_target_game));
 
-	free(ini_name);
-	free(game_dir_arg);
-	free(game_id_arg);
+	ai5_free_cli_args();
 
 	if (!config.start_mes)
 		config.start_mes = string_new("START.MES");
@@ -2605,11 +3015,19 @@ SDLMAIN_DECLSPEC int main(int argc, char *argv[])
 		dbg_repl();
 	game->vm.exec();
 
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 	g_ai5_exit_jmp_active = false;
-	ai5_android_cleanup();
+	ai5_embedded_cleanup();
 #else
 	ai5_secdic_fini();
+	ai5_free_cli_args();
 #endif
 	return 0;
 }
+
+#if !defined(ELFHUB_IOS) && !defined(ELFHUB_SWITCH)
+SDLMAIN_DECLSPEC int main(int argc, char *argv[])
+{
+	return ai5_engine_main(argc, argv);
+}
+#endif

@@ -1,0 +1,335 @@
+/* 通用 */
+"common.apply" = "应用";
+"common.cancel" = "取消";
+"common.close" = "关闭";
+"common.done" = "完成";
+"common.error" = "错误";
+"common.ok" = "确定";
+"common.working" = "处理中...";
+
+/* 语言 */
+"language.system" = "跟随系统";
+"language.en" = "English";
+"language.ja" = "日本語";
+"language.zh" = "简体中文";
+
+/* 外观与配色 */
+"appearance.system" = "跟随系统";
+"appearance.light" = "浅色模式";
+"appearance.dark" = "深色模式";
+
+"palette.indigo" = "靛蓝";
+"palette.sakura" = "樱粉";
+"palette.ocean" = "海蓝";
+"palette.forest" = "森绿";
+"palette.amber" = "琥珀";
+"palette.violet" = "紫罗兰";
+"palette.custom" = "自定义";
+
+/* 筛选与排序 */
+"filter.all" = "全部";
+"filter.favorites" = "收藏";
+"filter.installed" = "已安装";
+"filter.ai5win" = "AI5WIN";
+"filter.ai6win" = "AI6WIN";
+
+"sort.title" = "排序";
+"sort.catalog" = "目录顺序";
+"sort.name" = "名称";
+"sort.release_date" = "发售年份";
+
+/* 标签 */
+"badge.installed" = "已安装";
+"badge.cn_patch" = "汉化补丁";
+"badge.cn_short" = "汉化";
+
+/* 启动器 */
+"launcher.search_placeholder" = "搜索游戏名称、标签或关键词...";
+"launcher.empty_filter" = "当前筛选条件下没有游戏。";
+"launcher.no_results" = "未找到匹配的游戏。";
+"launcher.reset_filters" = "重置筛选";
+
+/* 引导页 */
+"onboarding.welcome_title" = "欢迎使用 ElfHub";
+"onboarding.welcome_subtitle" = "iOS 原生 AI5WIN / AI6WIN 双引擎启动器。";
+"onboarding.dual_engine_title" = "双引擎原生运行";
+"onboarding.dual_engine_desc" = "内置 AI5WIN 与 AI6WIN 独立引擎，基于 SDL2 与 FreeType 原生渲染。";
+"onboarding.import_title" = "支持本地目录、压缩包与 ISO";
+"onboarding.import_desc" = "支持导入文件夹、ZIP/7z/RAR/TAR 压缩包（自动识别 Shift-JIS / GBK 文件名）及 ISO/MDF 光盘镜像。";
+"onboarding.controls_title" = "触屏手势与手柄支持";
+"onboarding.controls_desc" = "可自定义虚拟按键、支持外接手柄震动与游戏内悬浮快捷菜单。";
+"onboarding.online_intro" = "可选开启“在线安装”直接下载受支持的游戏与汉化补丁，支持断点续传。你随时可以在设置中关闭。";
+"onboarding.enable_online" = "阅读条款并开启在线安装";
+"onboarding.get_started" = "开始使用";
+
+/* 导入 */
+"import.add_game" = "导入游戏";
+"import.choose_source" = "选择导入方式";
+"import.from_folder" = "从本地文件夹导入";
+"import.from_archive" = "从压缩包或镜像导入 (ZIP/7z/RAR/TAR/ISO)";
+"import.phase_preparing" = "正在准备导入...";
+"import.phase_copying" = "正在复制游戏文件...";
+"import.phase_extracting" = "正在解压文件...";
+"import.phase_detecting" = "正在识别引擎与游戏...";
+"import.password_title" = "压缩包密码";
+"import.password_prompt" = "该压缩包已加密，请输入解压密码。";
+"import.password_placeholder" = "输入密码";
+"import.success_title" = "导入成功";
+"import.success_msg" = "已成功导入《%@》。";
+
+/* 游戏详情 */
+"detail.not_found" = "未找到游戏信息。";
+"detail.play" = "开始游戏";
+"detail.import_local" = "本地导入";
+"detail.favorite" = "收藏";
+"detail.summary" = "作品简介";
+"detail.section_runtime" = "运行设置";
+"detail.engine" = "运行引擎";
+"detail.auto_detect" = "自动识别";
+"detail.encoding" = "文本编码";
+"detail.use_default" = "使用全局默认";
+"detail.ai6_speed" = "AI6WIN 速度倍率";
+"detail.font" = "自定义字体";
+"detail.uninstall" = "卸载游戏";
+"detail.uninstall_title" = "确认卸载游戏？";
+"detail.uninstall_msg" = "仅删除游戏本体文件，Documents/Saves 中的存档将被保留。";
+
+"encoding.auto" = "自动";
+
+/* 错误提示 */
+"error.archive_password_required" = "压缩包已加密或密码不正确。";
+"error.archive_extract_failed" = "压缩包解压失败。";
+"error.no_elf_game_found" = "未在所选内容中检测到受支持的 AI5WIN 或 AI6WIN 游戏文件。";
+"error.insufficient_storage" = "设备可用存储空间不足。";
+"error.import_cancelled" = "已取消导入。";
+"error.source_not_found" = "无法访问所选文件或文件夹。";
+"error.iso_invalid" = "无效或不支持的 ISO/MDF 光盘镜像。";
+"error.zip_corrupt" = "ZIP 压缩包已损坏或校验失败。";
+"error.zip_unsupported" = "不支持此 ZIP 格式（仅支持未加密标准 ZIP）。";
+"error.engine_exit" = "游戏异常退出（错误码 %d），请在工具页面查看引擎日志或崩溃日志。";
+
+/* 存档管理 */
+"saves.title" = "存档管理";
+"saves.section_actions" = "操作";
+"saves.create_backup" = "创建本地备份";
+"saves.export_zip" = "导出存档 ZIP";
+"saves.import_zip" = "导入存档 ZIP";
+"saves.webdav_sync" = "WebDAV 云同步";
+"saves.clear_all" = "清空全部存档";
+"saves.section_files" = "存档文件";
+"saves.empty" = "暂无存档文件。";
+"saves.section_backups" = "本地备份";
+"saves.no_backups" = "暂无备份记录。";
+"saves.restore" = "还原";
+"saves.backup_created" = "备份创建成功。";
+"saves.imported_count" = "已导入 %d 个存档文件。";
+"saves.restored_count" = "已还原 %d 个存档文件。";
+"saves.cleared" = "已清空当前存档（已自动创建安全备份）。";
+"saves.clear_confirm_title" = "确认清空全部存档？";
+"saves.clear_confirm_msg" = "清空前会自动创建一份本地备份。";
+
+/* WebDAV */
+"webdav.title" = "WebDAV 存档同步";
+"webdav.enable" = "启用 WebDAV 同步";
+"webdav.auto_sync" = "自动同步";
+"webdav.server_section" = "服务器配置";
+"webdav.server_url_placeholder" = "https://dav.example.com";
+"webdav.username" = "用户名";
+"webdav.password" = "密码";
+"webdav.remote_path" = "远端路径 (/ElfHub/Saves)";
+"webdav.test_connection" = "测试连接";
+"webdav.test_ok" = "连接成功。";
+"webdav.last_sync" = "上次同步";
+"webdav.sync_done" = "同步完成：拉取 %d，上传 %d，冲突 %d";
+"webdav.error_not_configured" = "尚未配置 WebDAV 服务器。";
+"webdav.error_invalid_url" = "WebDAV 服务器地址无效。";
+
+/* 补丁 / 汉化管理 */
+"mod.title" = "汉化补丁与 MOD 管理";
+"mod.section_status" = "状态";
+"mod.cn_status" = "汉化补丁";
+"mod.status_installed" = "已检测";
+"mod.status_none" = "未安装";
+"mod.game_dir" = "游戏目录";
+"mod.section_actions" = "操作";
+"mod.install_online_cn" = "下载并安装在线汉化补丁";
+"mod.install_local_archive" = "安装本地补丁压缩包";
+"mod.restore_original" = "无损还原原版文件";
+"mod.section_backups" = "已备份的原版文件";
+"mod.no_backups" = "暂无已备份文件。";
+"mod.added_files_count" = "已记录 %d 个新增补丁文件（还原时自动清理）。";
+"mod.applied_count" = "已应用 %d 个补丁文件。";
+"mod.restored_count" = "已无损还原 %d 个文件。";
+"mod.restoring" = "正在还原原版文件...";
+"mod.restore_confirm_title" = "还原原版文件？";
+"mod.restore_confirm_msg" = "将移除补丁新增文件并恢复所有已备份的原版文件。";
+"mod.error_not_installed" = "游戏尚未安装。";
+"mod.error_empty_archive" = "补丁包内未包含可应用的游戏文件。";
+"mod.online_fetching" = "正在获取在线汉化补丁信息...";
+"mod.online_not_found" = "暂未找到该游戏的在线汉化补丁。";
+"mod.online_downloading" = "正在下载汉化补丁 (%@ / %@)...";
+"mod.online_verifying" = "正在校验补丁完整性...";
+"mod.online_applying" = "正在解压并应用补丁...";
+
+/* 在线安装 */
+"online.install_title" = "在线安装";
+"online.download_and_install" = "下载并安装";
+"online.fetching_manifest" = "正在获取清单...";
+"online.verifying" = "正在校验 %@...";
+"online.extracting" = "正在解压 %@...";
+"online.pause" = "暂停";
+"online.paused" = "下载已暂停，可随时断点续传。";
+"online.resume" = "继续下载";
+"online.retry" = "重试";
+"online.cancelled" = "下载已取消。";
+"online.completed" = "安装完成。";
+"online.error_manifest" = "远端清单格式无效。";
+"online.error_sha256" = "%@ 的 SHA-256 校验失败。";
+"online.disclaimer_title" = "免责声明与使用条款";
+"online.disclaimer_agree" = "阅读并同意";
+"online.disclaimer_fallback" = "在线安装仅用于个人合法拥有资源的跨平台兼容性测试，默认关闭。";
+
+/* 手柄与虚拟按键 */
+"pad.title" = "手柄与虚拟按键";
+"pad.per_game_override" = "为此游戏使用独立配置";
+"pad.section_virtual" = "屏幕虚拟按键";
+"pad.show_virtual" = "显示虚拟按键";
+"pad.opacity" = "不透明度";
+"pad.scale" = "按键大小";
+"pad.presets" = "布局预设";
+"pad.preset_vn" = "视觉小说鼠标预设";
+"pad.preset_rpg" = "RPG 迷宫探索预设";
+"pad.preset_empty" = "空白布局";
+"pad.drag_hint" = "拖动按键调整位置";
+"pad.add_button" = "添加按键";
+"pad.add_stick" = "添加摇杆 / 方向键";
+"pad.remove_control" = "删除选中控件";
+"pad.control_label" = "显示名称";
+"pad.control_shape" = "外观形状";
+"pad.shape_round" = "圆形";
+"pad.shape_square" = "方形";
+"pad.shape_pill" = "胶囊形";
+"pad.axis_mode" = "摇杆功能";
+"pad.section_controller" = "外接实体手柄";
+"pad.enable_controller" = "启用外接手柄";
+"pad.swap_face" = "交换 A/B 与 X/Y";
+"pad.rumble" = "手柄震动反馈";
+"pad.left_stick" = "左摇杆";
+"pad.right_stick" = "右摇杆";
+"pad.dpad" = "十字方向键";
+"pad.cursor_speed" = "光标速度";
+"pad.action_type" = "映射动作";
+"pad.key_select" = "SDL 按键";
+"pad.toggle_mode" = "开关锁定模式";
+"pad.mouse_button" = "鼠标按键";
+"pad.mouse_left" = "鼠标左键";
+"pad.mouse_right" = "鼠标右键";
+"pad.wheel_dir" = "滚轮方向";
+"pad.wheel_up" = "向上滚动（回看历史）";
+"pad.wheel_down" = "向下滚动";
+
+"pad.action.none" = "无";
+"pad.action.key" = "键盘按键";
+"pad.action.mouse" = "鼠标按键";
+"pad.action.wheel" = "鼠标滚轮";
+"pad.action.skip" = "快进 / Skip";
+"pad.action.auto" = "自动播放";
+"pad.action.backlog" = "打开历史记录";
+"pad.action.quicksave" = "快速存档";
+"pad.action.quickload" = "快速读档";
+"pad.action.menu" = "打开游戏菜单";
+"pad.action.toggle_touch" = "开关虚拟按键";
+"pad.action.toggle_cursor" = "开关虚拟光标";
+"pad.action.screenshot" = "截取纯净画面";
+
+"pad.axis.none" = "禁用";
+"pad.axis.cursor" = "控制鼠标光标";
+"pad.axis.arrows" = "方向键";
+"pad.axis.wasd" = "WASD 移动";
+"pad.axis.wheel" = "鼠标滚轮";
+
+/* 触屏操作指南 */
+"guide.title" = "触屏与操作指南";
+"guide.touch_section" = "触屏手势";
+"guide.single_tap" = "单指点击";
+"guide.single_tap_desc" = "鼠标左键：推进对话或确认选项。";
+"guide.drag" = "单指拖动";
+"guide.drag_desc" = "平滑移动游戏内鼠标光标。";
+"guide.two_finger_tap" = "双指轻点";
+"guide.two_finger_tap_desc" = "鼠标右键：取消、隐藏对话框或打开游戏系统菜单。";
+"guide.two_finger_scroll" = "双指上下滑动";
+"guide.two_finger_scroll_desc" = "模拟鼠标滚轮，用于打开历史记录或翻页。";
+"guide.long_press" = "单指长按";
+"guide.long_press_desc" = "按住 Ctrl 快速跳过已读文本。";
+"guide.menu_section" = "快捷菜单与手柄";
+"guide.quick_menu" = "悬浮菜单按钮 (•••)";
+"guide.quick_menu_desc" = "可沿屏幕边缘自由拖动，点击可使用快进、自动、回看、存档、倍速、截图与退出等功能。";
+"guide.controller" = "蓝牙 / MFi 手柄";
+"guide.controller_desc" = "连接后自动识别，支持 CoreHaptics 震动与全按键自定义映射。";
+
+/* 游戏内快捷菜单 */
+"runtime.menu_title" = "游戏菜单";
+"runtime.resume" = "返回游戏";
+"runtime.section_playback" = "快捷控制";
+"runtime.skip" = "快进";
+"runtime.auto" = "自动";
+"runtime.virtual_pad" = "虚拟按键";
+"runtime.screenshot" = "截图";
+"runtime.screenshot_saved" = "截图已保存";
+"runtime.speed" = "游戏倍速";
+"runtime.section_ai6_actions" = "AI6WIN 快捷功能";
+"runtime.backlog" = "文本回看";
+"runtime.quick_save" = "快速存档";
+"runtime.quick_load" = "快速读档";
+"runtime.save" = "打开存档界面";
+"runtime.load" = "打开读档界面";
+"runtime.config" = "游戏设置";
+"runtime.section_system" = "系统";
+"runtime.return_title" = "返回标题画面";
+"runtime.return_title_confirm" = "确认返回游戏标题画面？";
+"runtime.exit_game" = "退出游戏";
+"runtime.exit_confirm" = "退出当前游戏并返回 ElfHub？";
+
+/* 设置 */
+"settings.title" = "设置";
+"settings.section_appearance" = "界面与外观";
+"settings.language" = "显示语言";
+"settings.appearance" = "深浅色模式";
+"settings.palette" = "主题配色";
+"settings.section_engine" = "引擎与操控";
+"settings.default_encoding" = "默认文本编码";
+"settings.save_screenshots_photos" = "截图同时保存到系统相册";
+"settings.section_online" = "在线与云同步";
+"settings.online_install" = "在线安装";
+"settings.section_tools" = "工具与日志";
+"settings.section_about" = "关于";
+
+/* 工具与存储 */
+"tools.title" = "工具与存储";
+"tools.section_storage" = "存储空间占用";
+"tools.storage_games" = "游戏数据";
+"tools.storage_saves" = "存档数据";
+"tools.storage_logs" = "运行日志";
+"tools.storage_cache" = "临时缓存";
+"tools.clear_cache" = "清理临时缓存";
+"tools.cache_cleared" = "临时缓存已清理。";
+"tools.section_fonts" = "自定义字体 (Documents/Fonts)";
+"tools.import_font" = "导入字体 (.ttf / .otf / .ttc)";
+"tools.system_font" = "iOS 系统默认字体 (苹方 / 冬青黑体)";
+"tools.font_imported" = "已导入字体：%@";
+"tools.section_logs" = "诊断日志";
+"tools.engine_log" = "引擎运行日志";
+"tools.crash_log" = "崩溃诊断日志";
+"tools.share_logs" = "打包并分享日志";
+"tools.log_empty" = "日志为空。";
+"tools.no_logs" = "当前没有可导出的日志文件。";
+
+/* 关于与更新 */
+"about.version" = "当前版本";
+"about.licenses" = "开源许可";
+"update.check" = "检查更新";
+"update.up_to_date" = "已是最新版本";
+"update.failed" = "检查失败";
+"update.available_title" = "发现新版本";
+"update.open_release" = "前往 GitHub 发布页";
+"update.error_parse" = "无法解析 GitHub 发布信息。";

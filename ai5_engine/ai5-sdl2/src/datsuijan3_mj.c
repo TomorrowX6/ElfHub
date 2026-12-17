@@ -20,6 +20,7 @@
 #include "ai5/mes.h"
 
 #include "ai5.h"
+#include "ai5_android.h"
 #include "asset.h"
 #include "audio.h"
 #include "cursor.h"
@@ -1994,12 +1995,31 @@ void dj3_sys_ranking(struct param_list *params)
 
 	audio_se_play("janse3_32.wav", 0);
 	uint32_t result = 1;
+	/* Build focusable target list for D-pad / virtual gamepad: eligible heroines first, then REMATCH, EXIT */
+	int focus_ids[6];
+	int focus_n = 0;
+	if (building != 7) {
+		for (int r = 0; r < 4; r++) {
+			if (can_hscene[r])
+				focus_ids[focus_n++] = 10 + r;
+		}
+	}
+	focus_ids[focus_n++] = 0; /* REMATCH */
+	focus_ids[focus_n++] = 1; /* EXIT */
+
+	int focus_idx = 0;
 	int hover = -1;
+	bool pointer_mode = false;
+	bool pending_touch_tap = false;
 	bool dirty = true;
 	bool prev_lmb = false, prev_rmb = false;
+	bool prev_left = false, prev_right = false, prev_up = false, prev_down = false;
 
 	_input_wait_until_up(INPUT_ACTIVATE);
 	_input_wait_until_up(INPUT_CANCEL);
+	unsigned prev_mx = 0, prev_my = 0;
+	cursor_get_pos(&prev_mx, &prev_my);
+	uint32_t prev_tap_seq = ai5_touch_get_tap_seq();
 
 	static const int slot_x[4] = { 8, 208, 408, 608 };
 	static const int badge_sx[4] = { 0, 144, 296, 448 };
@@ -2010,6 +2030,7 @@ void dj3_sys_ranking(struct param_list *params)
 		unsigned ux = 0, uy = 0;
 		cursor_get_pos(&ux, &uy);
 		int mx = (int)ux, my = (int)uy;
+		uint32_t cur_tap_seq = ai5_touch_get_tap_seq();
 
 		int nh = -1;
 		if (a6) {
@@ -2030,10 +2051,52 @@ void dj3_sys_ranking(struct param_list *params)
 			else if (mx >= 607 && mx <= 785 && my >= 545 && my <= 588) nh = 1;
 			else if (my < 528) nh = 10 + min(3, mx / 200);
 		}
-		if (nh != hover) { hover = nh; dirty = true; }
 
 		bool lmb = input_down(INPUT_ACTIVATE);
 		bool rmb = input_down(INPUT_CANCEL);
+		bool lt = input_down(INPUT_LEFT);
+		bool rt = input_down(INPUT_RIGHT);
+		bool up = input_down(INPUT_UP);
+		bool dn = input_down(INPUT_DOWN);
+
+		bool fresh_touch = (cur_tap_seq != prev_tap_seq);
+		if (fresh_touch) {
+			prev_tap_seq = cur_tap_seq;
+			prev_mx = ux;
+			prev_my = uy;
+			pointer_mode = true;
+			pending_touch_tap = true;
+			if (nh != hover) { hover = nh; dirty = true; }
+		} else if (!lmb && (ux != prev_mx || uy != prev_my)) {
+			prev_mx = ux;
+			prev_my = uy;
+			pointer_mode = true;
+			pending_touch_tap = false;
+			if (nh != hover) { hover = nh; dirty = true; }
+		} else if (pointer_mode) {
+			prev_mx = ux;
+			prev_my = uy;
+			if (nh != hover) { hover = nh; dirty = true; }
+		}
+
+		if ((lt && !prev_left) || (up && !prev_up)) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hover = -1;
+			focus_idx = (focus_idx + focus_n - 1) % focus_n;
+			dirty = true;
+		} else if ((rt && !prev_right) || (dn && !prev_down)) {
+			pointer_mode = false;
+			pending_touch_tap = false;
+			hover = -1;
+			focus_idx = (focus_idx + 1) % focus_n;
+			dirty = true;
+		}
+		prev_left = lt;
+		prev_right = rt;
+		prev_up = up;
+		prev_down = dn;
+
 		if (rmb && !prev_rmb) {
 			_input_wait_until_up(INPUT_CANCEL);
 			mem_set_var4(1, 0);
@@ -2041,26 +2104,29 @@ void dj3_sys_ranking(struct param_list *params)
 			break;
 		}
 		if (lmb && !prev_lmb) {
-			if (nh == 0) {
+			bool touch_activate = fresh_touch || pending_touch_tap;
+			pending_touch_tap = false;
+			int pick = touch_activate ? nh : (pointer_mode && nh >= 0 ? nh : focus_ids[focus_idx]);
+			if (pick == 0) {
 				/* Rematch */
 				_input_wait_until_up(INPUT_ACTIVATE);
 				mem_set_var4(1, 0);
 				result = 0;
 				break;
-			} else if (nh == 1) {
+			} else if (pick == 1) {
 				/* Exit parlour */
 				_input_wait_until_up(INPUT_ACTIVATE);
 				mem_set_var4(1, 0);
 				result = 1;
 				break;
-			} else if (nh >= 10 && nh <= 13) {
-				int r = nh - 10;
+			} else if (pick >= 10 && pick <= 13) {
+				int r = pick - 10;
 				if (building != 7 && can_hscene[r]) {
 					_input_wait_until_up(INPUT_ACTIVATE);
 					int cid = rank_cid[r];
 					mem_set_var4(1, (uint8_t)(((cid - 1) % 6) + 1));
 					mem_set_var4(16, (uint8_t)max(1, r - player_rank));
-					result = (uint32_t)nh;
+					result = (uint32_t)pick;
 					break;
 				}
 			}
@@ -2069,6 +2135,7 @@ void dj3_sys_ranking(struct param_list *params)
 		prev_rmb = rmb;
 
 		if (dirty) {
+			int active_hi = pointer_mode ? hover : focus_ids[focus_idx];
 			if (bg) gfx_draw_cg_at(0, bg, 0, 0);
 			else gfx_fill(0, 0, MJ_W, MJ_H, 0, 0x101828);
 
@@ -2090,14 +2157,14 @@ void dj3_sys_ranking(struct param_list *params)
 				if (part4) {
 					if (can_hscene[r]) {
 						mj_blit_cg_alpha(part4, 376, 0, 184, 528, 0, sx, 0);
-					} else if (hover == 10 + r) {
+					} else if (active_hi == 10 + r) {
 						mj_blit_cg_alpha(part4, 192, 0, 184, 528, 0, sx, 0);
 					}
 					/* Rank badge TOP/2ND/3RD/4TH */
 					mj_blit_cg_alpha(part4, badge_sx[r], 720, badge_w[r], 80, 0, sx + 16, 4);
 				}
-				if (can_hscene[r] && hover == 10 + r) {
-					mj_stroke_rect(0, sx + 2, 2, 180, 524, 0xff80c0, 3);
+				if (can_hscene[r] && active_hi == 10 + r) {
+					mj_stroke_rect(0, sx + 2, 2, 180, 524, 0xffd060, 4);
 				}
 				/* Score box */
 				gfx_blend_fill(sx + 10, 480, 164, 36, 0, 0x101824, 210);
@@ -2110,8 +2177,8 @@ void dj3_sys_ranking(struct param_list *params)
 			/* Wooden bottom bar + buttons */
 			if (part4) {
 				mj_blit_cg_alpha(part4, 0, 648, 800, 72, 0, 0, 528);
-				int st0 = (hover == 0) ? 1 : 0;
-				int st1 = (hover == 1) ? 1 : 0;
+				int st0 = (active_hi == 0) ? 1 : 0;
+				int st1 = (active_hi == 1) ? 1 : 0;
 				mj_blit_cg_alpha(part4, 560, st0 * 64, 192, 64, 0, 8, 534);
 				mj_blit_cg_alpha(part4, 752, st1 * 64, 192, 64, 0, 600, 534);
 				if (any_eligible) {
@@ -2121,6 +2188,11 @@ void dj3_sys_ranking(struct param_list *params)
 				gfx_fill(0, 528, 800, 72, 0, 0x382010);
 				ui_draw_text(gfx_get_surface(0), 36, 556, "REMATCH", (SDL_Color){ 255, 255, 255, 255 });
 				ui_draw_text(gfx_get_surface(0), 640, 556, "EXIT", (SDL_Color){ 255, 255, 255, 255 });
+			}
+			if (!pointer_mode && active_hi == 0) {
+				mj_stroke_rect(0, 8, 534, 192, 64, 0xffd060, 3);
+			} else if (!pointer_mode && active_hi == 1) {
+				mj_stroke_rect(0, 600, 534, 192, 64, 0xffd060, 3);
 			}
 			gfx_update();
 			dirty = false;

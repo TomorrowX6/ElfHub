@@ -7,10 +7,9 @@ endif()
 project(elfhub-android)
 
 include(ExternalProject)
-include(ProcessorCount)
-ProcessorCount(BUILD_NPROC)
-if(NOT BUILD_NPROC OR BUILD_NPROC EQUAL 0)
-  set(BUILD_NPROC 4)
+
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
 set(stagingDir "${CMAKE_CURRENT_BINARY_DIR}/stage")

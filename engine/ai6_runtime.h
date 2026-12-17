@@ -465,6 +465,7 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
                                   const char *font_path, Ai6Encoding enc, int headless,
                                   const char *game_id, int init_w, int init_h);
 void        ai6_runtime_destroy(Ai6Runtime *rt);
+void        ai6_runtime_reset_session_globals(void);
 int         ai6_runtime_resize_screen(Ai6Runtime *rt, int w, int h);
 void        ai6_write_crash_log(const char *msg);
 

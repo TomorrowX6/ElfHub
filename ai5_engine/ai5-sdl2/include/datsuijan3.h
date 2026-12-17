@@ -43,8 +43,10 @@ void dj3_mj_fini(void);
 void dj3_util_mahjong(struct param_list *params);
 void d2_mj_run(const int opponents[3], int order[4]);
 
-/* Hook provided by doukyuusei_2008.c for running menu group 100 (UTIL[10000]) */
+/* Hook provided by doukyuusei_2008.c for running menu group 100 (UTIL[10000] / UTIL[13]) */
 void d2008_run_normal_select_group(unsigned group);
+unsigned d2008_get_menu_group_items(unsigned group, uint32_t *out_param0, unsigned max_items);
+void d2008_clear_menu_group(unsigned group);
 int d2008_ini_get_public(const char *section, const char *key, int defval);
 void d2008_ini_set_public(const char *section, const char *key, int val);
 

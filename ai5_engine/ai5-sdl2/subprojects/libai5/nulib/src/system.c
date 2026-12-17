@@ -23,7 +23,11 @@
 #endif
 
 #include "nulib.h"
+#include "ai5_platform.h"
 #include "ai5_android.h"
+#ifdef ELFHUB_SWITCH
+#include "elfhub_platform.h"
+#endif
 
 bool sys_silent;
 
@@ -65,7 +69,7 @@ char *_xstrdup(const char *in, const char *func)
 	return out;
 }
 
-#ifdef __ANDROID__
+#ifdef AI5_EMBEDDED
 static void ai5_write_crash_log(const char *msg)
 {
 	const char *log_path = getenv("ELFHUB_CRASH_LOG_PATH");
@@ -94,7 +98,12 @@ _Noreturn void sys_verror(const char *fmt, va_list ap)
 	}
 #ifdef __ANDROID__
 	__android_log_print(ANDROID_LOG_ERROR, "ElfHub-AI5", "%s", msg);
+#endif
+#ifdef AI5_EMBEDDED
 	ai5_write_crash_log(msg);
+#endif
+#ifdef ELFHUB_SWITCH
+	elfhub_switch_set_launch_error(msg);
 #endif
 	vfprintf(stderr, fmt, ap);
 	sys_exit(1);

@@ -21,9 +21,9 @@
 #include <unistd.h>
 #include <fcntl.h>
 
-#ifdef _WIN32
-#define mmap(...) (ERROR("mmap not supported on Windows"), NULL)
-#define munmap(...) (ERROR("munmap not supported on Windows"), -1)
+#if defined(_WIN32) || defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+#define mmap(...) (ERROR("mmap not supported on this platform"), NULL)
+#define munmap(...) (ERROR("munmap not supported on this platform"), -1)
 #define MAP_FAILED 0
 #else
 #include <sys/mman.h>
@@ -53,6 +53,10 @@ static off_t get_file_size(FILE *fp)
 		return 0;
 	}
 	off_t r = ftell(fp);
+	if (r < 0) {
+		WARNING("ftell: %s", strerror(errno));
+		return 0;
+	}
 	if (fseek(fp, 0, SEEK_SET)) {
 		WARNING("fseek: %s", strerror(errno));
 		return 0;
@@ -1073,7 +1077,7 @@ static bool archive_load_index(FILE *fp, struct archive *arc, const char *path)
 
 struct archive *archive_open(const char *path, unsigned flags)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__SWITCH__) || defined(ELFHUB_SWITCH)
 	flags &= ~ARCHIVE_MMAP;
 #endif
 	FILE *fp = NULL;
@@ -1087,6 +1091,9 @@ struct archive *archive_open(const char *path, unsigned flags)
 		WARNING("file_open_utf8: %s", strerror(errno));
 		goto error;
 	}
+#if defined(__SWITCH__) || defined(ELFHUB_SWITCH)
+	setvbuf(fp, NULL, _IOFBF, 65536);
+#endif
 
 	if (!archive_load_index(fp, arc, path)) {
 		WARNING("Failed to read archive metadata/index: %s", path);
@@ -1103,14 +1110,18 @@ struct archive *archive_open(const char *path, unsigned flags)
 		arc->map.data = mmap(0, arc->meta.arc_size, PROT_READ, MAP_SHARED, fd, 0);
 		arc->map.size = arc->meta.arc_size;
 		if (arc->map.data == MAP_FAILED) {
+			arc->map.data = NULL;
+			arc->map.size = 0;
 			WARNING("mmap: %s", strerror(errno));
 			goto error;
 		}
-		if (fclose(fp)) {
+		arc->mapped = true;
+		int close_rc = fclose(fp);
+		fp = NULL;
+		if (close_rc) {
 			WARNING("fclose: %s", strerror(errno));
 			goto error;
 		}
-		arc->mapped = true;
 	} else {
 		arc->fp = fp;
 	}
@@ -1118,6 +1129,13 @@ struct archive *archive_open(const char *path, unsigned flags)
 	arc->flags = flags;
 	return arc;
 error:
+	if (arc->mapped && arc->map.data) {
+		if (munmap(arc->map.data, arc->map.size))
+			WARNING("munmap: %s", strerror(errno));
+		arc->map.data = NULL;
+		arc->map.size = 0;
+		arc->mapped = false;
+	}
 	arc_clear_files(arc);
 	hashtable_destroy(arcindex, &arc->index);
 	free(arc);
