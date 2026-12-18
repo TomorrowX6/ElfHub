@@ -84,14 +84,19 @@ struct SaveManagerView: View {
                             }
                             Spacer()
                         }
+                        .deleteDisabled(isWorking)
                     }
                     .onDelete { offsets in
+                        guard !isWorking else { return }
                         let items = offsets.compactMap { $0 < files.count ? files[$0] : nil }
+                        guard !items.isEmpty else { return }
+                        isWorking = true
                         DispatchQueue.global(qos: .userInitiated).async {
                             for item in items {
                                 try? SaveManager.deleteFile(item)
                             }
                             DispatchQueue.main.async {
+                                isWorking = false
                                 reload()
                             }
                         }
@@ -119,14 +124,19 @@ struct SaveManagerView: View {
                             .buttonStyle(.bordered)
                             .disabled(isWorking)
                         }
+                        .deleteDisabled(isWorking)
                     }
                     .onDelete { offsets in
+                        guard !isWorking else { return }
                         let items = offsets.compactMap { $0 < backups.count ? backups[$0] : nil }
+                        guard !items.isEmpty else { return }
+                        isWorking = true
                         DispatchQueue.global(qos: .userInitiated).async {
                             for item in items {
                                 try? SaveManager.deleteBackup(item)
                             }
                             DispatchQueue.main.async {
+                                isWorking = false
                                 reload()
                             }
                         }
@@ -240,6 +250,7 @@ struct SaveManagerView: View {
     }
 
     private func importZip(_ url: URL) {
+        guard !isWorking else { return }
         isWorking = true
         let gameID = record.id
         DispatchQueue.global(qos: .userInitiated).async {
@@ -260,6 +271,7 @@ struct SaveManagerView: View {
     }
 
     private func restoreBackup(_ backup: SaveBackupItem) {
+        guard !isWorking else { return }
         isWorking = true
         let gameID = record.id
         DispatchQueue.global(qos: .userInitiated).async {
@@ -280,6 +292,7 @@ struct SaveManagerView: View {
     }
 
     private func syncWebDav() {
+        guard !isWorking else { return }
         isWorking = true
         let gameID = record.id
         Task {

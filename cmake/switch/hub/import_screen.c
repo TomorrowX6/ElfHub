@@ -194,13 +194,20 @@ static void start_import(HubApp *app, const char *full_path)
     consume_finished_import(app);
     if (atomic_exchange(&g_worker_busy, true))
         return;
+
+    pthread_mutex_lock(&g_worker_mtx);
+    if (g_worker_joinable) {
+        pthread_t old_th = g_worker;
+        g_worker_joinable = false;
+        pthread_mutex_unlock(&g_worker_mtx);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_worker_mtx);
+    }
     snprintf(g_worker_src, sizeof(g_worker_src), "%s", full_path);
     g_last_pub_ns = 0;
     g_last_pub_pm = (unsigned)-1;
     atomic_store(&g_worker_cancel, false);
     atomic_store(&g_worker_done, false);
-
-    pthread_mutex_lock(&g_worker_mtx);
     if (!hub_thread_create(&g_worker, import_worker_fn, NULL)) {
         pthread_mutex_unlock(&g_worker_mtx);
         atomic_store(&g_worker_busy, false);

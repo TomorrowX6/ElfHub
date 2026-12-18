@@ -509,7 +509,7 @@ class ElfGameActivity : SDLActivity() {
         touchGuideDialog = null
         developerDebugHud?.detach()
         developerDebugHud = null
-        aiTranslatorOverlay?.destroy()
+        val aiCacheFlushThread = aiTranslatorOverlay?.destroy()
         aiTranslatorOverlay = null
         floatingOverlay?.detach()
         AppSettings.clearRunningGameIdSync(this)
@@ -528,6 +528,9 @@ class ElfGameActivity : SDLActivity() {
         }
         if (sdlThread != null && sdlThread.isAlive) {
             Log.w(TAG, "SDL thread still alive after 1200ms; terminating :game process directly")
+            if (aiCacheFlushThread != null && aiCacheFlushThread.isAlive) {
+                runCatching { aiCacheFlushThread.join(1000L) }
+            }
             GamepadBridge.flushPendingSaves()
             Process.killProcess(Process.myPid())
             return
@@ -535,6 +538,9 @@ class ElfGameActivity : SDLActivity() {
         try {
             super.onDestroy()
         } finally {
+            if (aiCacheFlushThread != null && aiCacheFlushThread.isAlive) {
+                runCatching { aiCacheFlushThread.join(1000L) }
+            }
             GamepadBridge.flushPendingSaves()
             Process.killProcess(Process.myPid())
         }

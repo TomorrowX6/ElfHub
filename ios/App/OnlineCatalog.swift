@@ -159,7 +159,7 @@ final class OnlineCatalogStore: ObservableObject {
     }
 
     func item(for gameID: String) -> OnlineCatalogItem? {
-        items[gameID.lowercased()]
+        items[HubPaths.sanitizeSlug(gameID)] ?? items[gameID.lowercased()]
     }
 
     func hasOnlineBase(for gameID: String) -> Bool {
@@ -190,7 +190,7 @@ final class OnlineCatalogStore: ObservableObject {
 
     func startInstall(gameID: String, onCompleted: @escaping () -> Void) {
         guard activeTask == nil else { return }
-        let slug = gameID.lowercased()
+        let slug = HubPaths.sanitizeSlug(gameID)
         let manifestURLString = item(for: slug)?.manifestUrl
         activeGameID = slug
         pauseRequested = false
@@ -278,12 +278,15 @@ final class OnlineCatalogStore: ObservableObject {
                     let actualSha = try await Task.detached(priority: .userInitiated) {
                         try Self.sha256File(partURL)
                     }.value
+                    let etagURL = partURL.appendingPathExtension("etag")
                     guard actualSha.caseInsensitiveCompare(entry.sha256) == .orderedSame else {
                         try? fm.removeItem(at: partURL)
+                        try? fm.removeItem(at: etagURL)
                         throw OnlineInstallerError.checksumMismatch(entry.path)
                     }
                     if fm.fileExists(atPath: finalURL.path) { try fm.removeItem(at: finalURL) }
                     try fm.moveItem(at: partURL, to: finalURL)
+                    try? fm.removeItem(at: etagURL)
                     doneBeforeCurrent += entry.size
                     if entry.extract { downloadedZips.append(finalURL) }
                 }
@@ -331,7 +334,7 @@ final class OnlineCatalogStore: ObservableObject {
                 }
                 activeTask = nil
             } catch OnlineInstallerError.cancelled {
-                let stagingDir = HubPaths.gamesDir.appendingPathComponent(".staging_\(slug)", isDirectory: true)
+                let stagingDir = HubPaths.gamesDir.appendingPathComponent(".staging_\(HubPaths.sanitizeSlug(slug))", isDirectory: true)
                 try? FileManager.default.removeItem(at: stagingDir)
                 phase = .idle
                 activeGameID = nil
@@ -352,7 +355,8 @@ final class OnlineCatalogStore: ObservableObject {
         cancelRequested = true
         activeDownloadHandle?.stop(reason: .cancelled)
         activeTask?.cancel()
-        if let slug = activeGameID, activeTask == nil {
+        if let rawSlug = activeGameID, activeTask == nil {
+            let slug = HubPaths.sanitizeSlug(rawSlug)
             let stagingDir = HubPaths.gamesDir.appendingPathComponent(".staging_\(slug)", isDirectory: true)
             try? FileManager.default.removeItem(at: stagingDir)
             phase = .idle
@@ -373,7 +377,7 @@ final class OnlineCatalogStore: ObservableObject {
         gameRoot: URL,
         onStatus: @escaping (String) -> Void
     ) async throws -> Int {
-        let slug = gameID.lowercased()
+        let slug = HubPaths.sanitizeSlug(gameID)
         onStatus(hubText("mod.online_fetching"))
         let manifest = try await fetchManifest(for: slug, manifestURL: manifestURL)
         guard let patchEntry = manifest.cnPatchEntries.first else {
@@ -403,6 +407,7 @@ final class OnlineCatalogStore: ObservableObject {
             throw OnlineInstallerError.checksumMismatch(patchEntry.path)
         }
         try FileManager.default.moveItem(at: partURL, to: zipURL)
+        try? FileManager.default.removeItem(at: partURL.appendingPathExtension("etag"))
         onStatus(hubText("mod.online_applying"))
         return try await Task.detached(priority: .userInitiated) {
             try ModManager.applyPatchArchive(zipURL, to: gameRoot)
@@ -421,6 +426,9 @@ final class OnlineCatalogStore: ObservableObject {
             .joined(separator: "/")
     }
 
+    nonisolated private static let allowedCdnHost: String? = URL(string: cdnRoot)?.host?.lowercased()
+    nonisolated private static let allowedCdnPort: Int? = URL(string: cdnRoot)?.port
+
     nonisolated private static func isValidSha256(_ value: String) -> Bool {
         guard value.count == 64 else { return false }
         return value.utf8.allSatisfy {
@@ -428,19 +436,123 @@ final class OnlineCatalogStore: ObservableObject {
         }
     }
 
+    nonisolated private static func isValidManifestURL(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https",
+              let expectedHost = allowedCdnHost,
+              let host = url.host?.lowercased(),
+              host == expectedHost,
+              url.port == allowedCdnPort,
+              url.user == nil,
+              url.password == nil,
+              url.query == nil,
+              url.fragment == nil else {
+            return false
+        }
+        let path = url.path
+        guard !path.isEmpty, !path.contains("\\"), !path.contains("\0") else {
+            return false
+        }
+        if url.pathComponents.contains("..") {
+            return false
+        }
+        if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            for seg in comps.percentEncodedPath.split(separator: "/") {
+                let decoded = String(seg).removingPercentEncoding ?? String(seg)
+                if decoded == ".." || decoded == "." || decoded.contains("/") || decoded.contains("\\") || decoded.contains("\0") {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    nonisolated private static func resolvedManifestURL(for slug: String, manifestURL: String?) -> URL? {
+        let safeSlug = HubPaths.sanitizeSlug(slug)
+        if let manifestURL,
+           !manifestURL.isEmpty,
+           let parsed = URL(string: manifestURL),
+           isValidManifestURL(parsed) {
+            return parsed
+        }
+        return URL(string: "\(cdnRoot)/\(encodePathSegments(safeSlug))/manifest.json")
+    }
+
     nonisolated private static func downloadBaseURL(for slug: String, manifestURL: String?) -> String {
-        if let manifestURL, !manifestURL.isEmpty, let parsed = URL(string: manifestURL) {
+        let safeSlug = HubPaths.sanitizeSlug(slug)
+        if let parsed = resolvedManifestURL(for: safeSlug, manifestURL: manifestURL) {
             let base = parsed.deletingLastPathComponent().absoluteString
             return base.hasSuffix("/") ? String(base.dropLast()) : base
         }
-        return "\(cdnRoot)/\(encodePathSegments(slug))"
+        return "\(cdnRoot)/\(encodePathSegments(safeSlug))"
     }
 
-    private static func isSafeRelPath(_ p: String) -> Bool {
+    nonisolated private static func isSafeRelPath(_ p: String) -> Bool {
         guard !p.isEmpty, !p.hasPrefix("/"), !p.hasSuffix("/"), !p.contains("\\"), !p.contains("\0") else {
             return false
         }
-        return !p.split(separator: "/").contains { $0.isEmpty || $0 == "." || $0 == ".." }
+        return !p.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+    }
+
+    nonisolated fileprivate static func isStrongETag(_ value: String?) -> Bool {
+        guard let value else { return false }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 3, trimmed.count <= 256,
+              trimmed.hasPrefix("\""), trimmed.hasSuffix("\"") else {
+            return false
+        }
+        let inner = trimmed.dropFirst().dropLast()
+        return !inner.isEmpty && inner.utf8.allSatisfy { $0 > 32 && $0 < 127 && $0 != 34 }
+    }
+
+    nonisolated fileprivate static func loadSavedETag(at etagURL: URL) -> String? {
+        guard let raw = try? String(contentsOf: etagURL, encoding: .utf8) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return isStrongETag(trimmed) ? trimmed : nil
+    }
+
+    nonisolated fileprivate static func saveStrongETag(_ etag: String?, to etagURL: URL) {
+        let fm = FileManager.default
+        if let etag {
+            let trimmed = etag.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isStrongETag(trimmed) {
+                try? trimmed.write(to: etagURL, atomically: true, encoding: .utf8)
+                return
+            }
+        }
+        try? fm.removeItem(at: etagURL)
+    }
+
+    nonisolated fileprivate static func matchesContentRange(
+        _ header: String?,
+        expectedStart: Int64,
+        expectedSize: Int64
+    ) -> Bool {
+        guard expectedStart > 0, let header else { return false }
+        let trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.lowercased().hasPrefix("bytes ") else { return false }
+        let spec = trimmed.dropFirst(6)
+        guard let slashIdx = spec.firstIndex(of: "/") else { return false }
+        let rangePart = spec[..<slashIdx]
+        let totalPart = spec[spec.index(after: slashIdx)...]
+        guard let dashIdx = rangePart.firstIndex(of: "-") else { return false }
+        let firstStr = rangePart[..<dashIdx]
+        let lastStr = rangePart[rangePart.index(after: dashIdx)...]
+        func parseDecimal(_ s: Substring) -> Int64? {
+            guard !s.isEmpty, s.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }) else { return nil }
+            return Int64(s)
+        }
+        guard let first = parseDecimal(firstStr),
+              let last = parseDecimal(lastStr),
+              let total = parseDecimal(totalPart),
+              first == expectedStart,
+              last >= first,
+              total > 0 else {
+            return false
+        }
+        if expectedSize > 0 {
+            return total == expectedSize && last == expectedSize - 1
+        }
+        return last == total - 1
     }
 
     nonisolated static func fetchLiveCatalog() async throws -> [String: OnlineCatalogItem] {
@@ -458,20 +570,26 @@ final class OnlineCatalogStore: ObservableObject {
         }
         var out: [String: OnlineCatalogItem] = [:]
         func parseItem(hint: String?, obj: [String: Any]) {
-            let slug = ((obj["gameId"] as? String) ?? (obj["id"] as? String) ?? hint ?? "")
+            let rawSlug = ((obj["gameId"] as? String) ?? (obj["id"] as? String) ?? hint ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard !slug.isEmpty else { return }
+            guard !rawSlug.isEmpty, !rawSlug.contains("/"), !rawSlug.contains("\\"), !rawSlug.contains("..") else {
+                return
+            }
+            let slug = HubPaths.sanitizeSlug(rawSlug)
             let total = (obj["totalBytes"] as? NSNumber)?.int64Value ?? -1
             let baseRaw = (obj["baseBytes"] as? NSNumber)?.int64Value ?? total
             let base = baseRaw > 0 ? baseRaw : total
             let hasCn = (obj["hasCnPatch"] as? Bool) ?? (obj["hasOnlineCnPatch"] as? Bool) ?? false
+            let rawManifestURL = (obj["manifestUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let safeManifestURL = resolvedManifestURL(for: slug, manifestURL: rawManifestURL)?.absoluteString
+                ?? "\(cdnRoot)/\(encodePathSegments(slug))/manifest.json"
             out[slug] = OnlineCatalogItem(
                 gameId: slug,
                 gameName: (obj["gameName"] as? String) ?? (obj["title"] as? String) ?? slug,
                 totalBytes: total,
                 baseBytes: base,
                 fileCount: (obj["fileCount"] as? NSNumber)?.intValue ?? 0,
-                manifestUrl: (obj["manifestUrl"] as? String) ?? "\(cdnRoot)/\(slug)/manifest.json",
+                manifestUrl: safeManifestURL,
                 hasCnPatch: hasCn,
                 updatedAt: (obj["updatedAt"] as? String) ?? ""
             )
@@ -487,13 +605,8 @@ final class OnlineCatalogStore: ObservableObject {
     }
 
     nonisolated static func fetchManifest(for slug: String, manifestURL: String? = nil) async throws -> OnlineManifest {
-        let resolvedURL: URL?
-        if let manifestURL, !manifestURL.isEmpty {
-            resolvedURL = URL(string: manifestURL)
-        } else {
-            resolvedURL = URL(string: "\(cdnRoot)/\(encodePathSegments(slug))/manifest.json")
-        }
-        guard let url = resolvedURL else {
+        let safeSlug = HubPaths.sanitizeSlug(slug)
+        guard let url = resolvedManifestURL(for: safeSlug, manifestURL: manifestURL) else {
             throw OnlineInstallerError.invalidManifest
         }
         var req = URLRequest(url: url, timeoutInterval: 20)
@@ -510,18 +623,25 @@ final class OnlineCatalogStore: ObservableObject {
         files.reserveCapacity(rawFiles.count)
         for obj in rawFiles {
             guard let path = obj["path"] as? String,
+                  isSafeRelPath(path),
                   let sha = obj["sha256"] as? String,
                   isValidSha256(sha) else {
                 throw OnlineInstallerError.invalidManifest
             }
             let key = (obj["key"] as? String) ?? path
+            guard isSafeRelPath(key) else {
+                throw OnlineInstallerError.invalidManifest
+            }
             let size = (obj["size"] as? NSNumber)?.int64Value ?? 0
+            guard size >= 0 else {
+                throw OnlineInstallerError.invalidManifest
+            }
             let extract = (obj["extract"] as? Bool) ?? false
             files.append(OnlineManifestEntry(path: path, key: key, size: size, sha256: sha, extract: extract))
         }
         return OnlineManifest(
-            gameName: (root["gameName"] as? String) ?? slug,
-            baseName: (root["baseName"] as? String) ?? slug,
+            gameName: (root["gameName"] as? String) ?? safeSlug,
+            baseName: (root["baseName"] as? String) ?? safeSlug,
             totalBytes: (root["totalBytes"] as? NSNumber)?.int64Value ?? files.reduce(0) { $0 + $1.size },
             files: files
         )
@@ -535,59 +655,104 @@ final class OnlineCatalogStore: ObservableObject {
         handle: ActiveDownloadHandle?,
         onProgress: @escaping (Int64, Int64) -> Void
     ) async throws -> Int64 {
+        guard isSafeRelPath(entry.key) else {
+            throw OnlineInstallerError.invalidManifest
+        }
         let encodedKey = encodePathSegments(entry.key)
         guard let url = URL(string: "\(cdnRoot)/files/\(encodedKey)") else {
             throw OnlineInstallerError.invalidManifest
         }
 
         let fm = FileManager.default
-        var existingSize: Int64 = 0
-        if fm.fileExists(atPath: partURL.path),
-           let attrs = try? fm.attributesOfItem(atPath: partURL.path),
-           let sz = attrs[.size] as? NSNumber {
-            existingSize = sz.int64Value
-        }
-        if existingSize > entry.size && entry.size > 0 {
-            try? fm.removeItem(at: partURL)
-            existingSize = 0
-        }
-        if entry.size > 0 && existingSize == entry.size {
-            onProgress(existingSize, 0)
-            return 0
-        }
-
-        var req = URLRequest(url: url, timeoutInterval: 60)
-        req.setValue("ElfHub/1.1 (iOS)", forHTTPHeaderField: "User-Agent")
-        if existingSize > 0 {
-            req.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
-        }
-
+        let etagURL = partURL.appendingPathExtension("etag")
         let effectiveHandle = handle ?? ActiveDownloadHandle()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let delegate = ChunkedFileDownloader(
-                    partURL: partURL,
-                    existingSize: existingSize,
-                    handle: effectiveHandle,
-                    onProgress: onProgress,
-                    completion: { result in
-                        continuation.resume(with: result)
-                    }
-                )
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = 60
-                config.timeoutIntervalForResource = 3600
-                let queue = OperationQueue()
-                queue.maxConcurrentOperationCount = 1
-                queue.qualityOfService = .userInitiated
-                let session = URLSession(configuration: config, delegate: delegate, delegateQueue: queue)
-                let task = session.dataTask(with: req)
-                effectiveHandle.attach(task)
-                task.resume()
+
+        for attempt in 0..<2 {
+            if let reason = effectiveHandle.currentStopReason {
+                throw reason
             }
-        } onCancel: {
-            effectiveHandle.stop(reason: .cancelled)
+            if Task.isCancelled {
+                throw OnlineInstallerError.cancelled
+            }
+
+            var existingSize: Int64 = 0
+            if fm.fileExists(atPath: partURL.path),
+               let attrs = try? fm.attributesOfItem(atPath: partURL.path),
+               let sz = attrs[.size] as? NSNumber {
+                existingSize = sz.int64Value
+            }
+            if existingSize > entry.size && entry.size >= 0 {
+                try? fm.removeItem(at: partURL)
+                try? fm.removeItem(at: etagURL)
+                existingSize = 0
+            }
+            if entry.size > 0 && existingSize == entry.size {
+                onProgress(existingSize, 0)
+                return 0
+            }
+
+            var savedETag: String?
+            if existingSize > 0 {
+                if let tag = loadSavedETag(at: etagURL) {
+                    savedETag = tag
+                } else {
+                    try? fm.removeItem(at: partURL)
+                    try? fm.removeItem(at: etagURL)
+                    existingSize = 0
+                }
+            }
+
+            var req = URLRequest(url: url, timeoutInterval: 60)
+            req.setValue("ElfHub/1.1 (iOS)", forHTTPHeaderField: "User-Agent")
+            if existingSize > 0, let savedETag {
+                req.setValue("bytes=\(existingSize)-", forHTTPHeaderField: "Range")
+                req.setValue(savedETag, forHTTPHeaderField: "If-Range")
+            }
+
+            let capturedExistingSize = existingSize
+            let capturedSavedETag = savedETag
+            let capturedReq = req
+
+            do {
+                return try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { continuation in
+                        let delegate = ChunkedFileDownloader(
+                            partURL: partURL,
+                            etagURL: etagURL,
+                            expectedSize: entry.size,
+                            existingSize: capturedExistingSize,
+                            savedETag: capturedSavedETag,
+                            handle: effectiveHandle,
+                            onProgress: onProgress,
+                            completion: { result in
+                                continuation.resume(with: result)
+                            }
+                        )
+                        let config = URLSessionConfiguration.ephemeral
+                        config.timeoutIntervalForRequest = 60
+                        config.timeoutIntervalForResource = 3600
+                        let queue = OperationQueue()
+                        queue.maxConcurrentOperationCount = 1
+                        queue.qualityOfService = .userInitiated
+                        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: queue)
+                        let task = session.dataTask(with: capturedReq)
+                        effectiveHandle.attach(task)
+                        task.resume()
+                    }
+                } onCancel: {
+                    effectiveHandle.stop(reason: .cancelled)
+                }
+            } catch ResumeResetError.stalePartial(let httpCode) {
+                try? fm.removeItem(at: partURL)
+                try? fm.removeItem(at: etagURL)
+                if attempt == 0 && capturedExistingSize > 0 {
+                    continue
+                }
+                throw OnlineInstallerError.httpError(httpCode)
+            }
         }
+
+        throw OnlineInstallerError.httpError(416)
     }
 
     nonisolated static func sha256File(_ url: URL) throws -> String {
@@ -637,8 +802,15 @@ final class ActiveDownloadHandle: @unchecked Sendable {
     }
 }
 
+private enum ResumeResetError: Error {
+    case stalePartial(Int)
+}
+
 private final class ChunkedFileDownloader: NSObject, URLSessionDataDelegate {
     private let partURL: URL
+    private let etagURL: URL
+    private let expectedSize: Int64
+    private let savedETag: String?
     private var written: Int64
     private var sessionWritten: Int64 = 0
     private var lastReported: Int64
@@ -654,12 +826,18 @@ private final class ChunkedFileDownloader: NSObject, URLSessionDataDelegate {
 
     init(
         partURL: URL,
+        etagURL: URL,
+        expectedSize: Int64,
         existingSize: Int64,
+        savedETag: String?,
         handle: ActiveDownloadHandle,
         onProgress: @escaping (Int64, Int64) -> Void,
         completion: @escaping (Result<Int64, Error>) -> Void
     ) {
         self.partURL = partURL
+        self.etagURL = etagURL
+        self.expectedSize = expectedSize
+        self.savedETag = savedETag
         self.written = existingSize
         self.lastReported = existingSize
         self.handle = handle
@@ -721,22 +899,43 @@ private final class ChunkedFileDownloader: NSObject, URLSessionDataDelegate {
             completionHandler(.cancel)
             return
         }
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let http = response as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        let respETag = http?.value(forHTTPHeaderField: "ETag")?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let respContentRange = http?.value(forHTTPHeaderField: "Content-Range")?.trimmingCharacters(in: .whitespacesAndNewlines)
+
         var openFlags: Int32 = O_WRONLY | O_CREAT | O_CLOEXEC
-        if written > 0 && code == 200 {
-            // Server ignored Range header; restart cleanly.
+        var shouldSaveETag = false
+        if code == 416 {
+            streamError = ResumeResetError.stalePartial(416)
+            completionHandler(.cancel)
+            return
+        } else if code == 200 {
+            // Fresh download or server ignored Range / If-Range -> restart cleanly from byte 0.
             openFlags |= O_TRUNC
             written = 0
             sessionWritten = 0
             lastReported = 0
-        } else if code != 200 && code != 206 {
+            shouldSaveETag = true
+        } else if code == 206 {
+            guard written > 0,
+                  let expectedETag = savedETag,
+                  OnlineCatalogStore.isStrongETag(respETag),
+                  respETag == expectedETag,
+                  OnlineCatalogStore.matchesContentRange(
+                      respContentRange,
+                      expectedStart: written,
+                      expectedSize: expectedSize
+                  ) else {
+                streamError = ResumeResetError.stalePartial(206)
+                completionHandler(.cancel)
+                return
+            }
+            openFlags |= O_APPEND
+        } else {
             streamError = OnlineInstallerError.httpError(code)
             completionHandler(.cancel)
             return
-        } else if written > 0 {
-            openFlags |= O_APPEND
-        } else {
-            openFlags |= O_TRUNC
         }
 
         let fd = Darwin.open(partURL.path, openFlags, 0o644)
@@ -748,6 +947,9 @@ private final class ChunkedFileDownloader: NSObject, URLSessionDataDelegate {
             return
         }
         outFd = fd
+        if shouldSaveETag {
+            OnlineCatalogStore.saveStrongETag(respETag, to: etagURL)
+        }
         completionHandler(.allow)
     }
 

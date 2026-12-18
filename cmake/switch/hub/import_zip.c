@@ -59,8 +59,11 @@ static bool sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE])
          * so filesystem writes on FAT32/Switch never fail with EILSEQ. */
         static const char hex[] = "0123456789ABCDEF";
         size_t o = 0;
-        for (size_t i = 0; i < len && o + 4 < sizeof(tmp); ++i) {
+        for (size_t i = 0; i < len; ++i) {
             unsigned char b = (unsigned char)raw[i];
+            size_t need = (b < 0x80) ? 1u : 3u;
+            if (o + need >= sizeof(tmp))
+                return false;
             if (b < 0x80) {
                 tmp[o++] = (char)b;
             } else {
@@ -130,6 +133,11 @@ static bool sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE])
     return hub_install_relative_path(out);
 }
 
+bool import_sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE])
+{
+    return sanitize_archive_path(raw, out);
+}
+
 static bool ensure_parent_dirs(const char *file_path)
 {
     char dir[HUB_PATH_SIZE];
@@ -183,6 +191,12 @@ bool import_archive_extract(const char *archive_path, const char *dest_dir, cons
             ok = false;
             break;
         }
+        if (archive_entry_symlink(entry) != NULL ||
+            archive_entry_symlink_utf8(entry) != NULL ||
+            archive_entry_hardlink(entry) != NULL ||
+            archive_entry_hardlink_utf8(entry) != NULL)
+            continue;
+
         const char *raw_name = archive_entry_pathname_utf8(entry);
         if (!raw_name || !*raw_name)
             raw_name = archive_entry_pathname(entry);
@@ -198,6 +212,11 @@ bool import_archive_extract(const char *archive_path, const char *dest_dir, cons
         }
 
         mode_t ftype = archive_entry_filetype(entry);
+        if (ftype == 0) {
+            size_t rlen = raw_name ? strlen(raw_name) : 0;
+            bool trailing_sep = rlen > 0 && (raw_name[rlen - 1] == '/' || raw_name[rlen - 1] == '\\');
+            ftype = trailing_sep ? AE_IFDIR : AE_IFREG;
+        }
         if (ftype == AE_IFDIR) {
             if (!hub_mkdir_p(full)) {
                 ok = false;

@@ -1014,6 +1014,18 @@ static char ime_unread[256] = {0};
 static uint32_t ime_disable_ticks = 0;
 #define IME_CARRY_MS 1000
 
+/* Yukinojou UTIL[80]/UTIL[81]: 3-surface per-scanline gradient blend (Ai5win.exe 0x4179f0 / 0x417b50) */
+static struct {
+	int src_x, src_y;
+	unsigned src_i;
+	int bg_x, bg_y;
+	unsigned bg_i;
+	int dst_x, dst_y;
+	unsigned dst_i;
+	int w, h;
+	bool active;
+} yukino_grad;
+
 #if 0
 #define IME_LOG(...) NOTICE(__VA_ARGS__)
 #else
@@ -1844,6 +1856,9 @@ static void ai_shimai_init(void)
 	ime_reset();
 	ime_enabled = false;
 	memset(ime_buf, 0, sizeof(ime_buf));
+	memset(ime_unread, 0, sizeof(ime_unread));
+	ime_disable_ticks = 0;
+	memset(&yukino_grad, 0, sizeof(yukino_grad));
 	gfx_text_set_colors(0, 0xffffff);
 	gfx_overlay_enable(0);
 }
@@ -1855,6 +1870,9 @@ static void ai_shimai_fini(void)
 	else
 		ime_reset();
 	memset(ime_buf, 0, sizeof(ime_buf));
+	memset(ime_unread, 0, sizeof(ime_unread));
+	ime_disable_ticks = 0;
+	memset(&yukino_grad, 0, sizeof(yukino_grad));
 	audio_have_next = false;
 	have_prepared_voice = false;
 	memset(audio_next_bgm, 0, sizeof(audio_next_bgm));
@@ -2096,6 +2114,9 @@ static void generic_24bit_init(void)
 	ime_reset();
 	ime_enabled = false;
 	memset(ime_buf, 0, sizeof(ime_buf));
+	memset(ime_unread, 0, sizeof(ime_unread));
+	ime_disable_ticks = 0;
+	memset(&yukino_grad, 0, sizeof(yukino_grad));
 	gfx_text_set_colors(0, 0xffffff);
 }
 
@@ -3073,6 +3094,9 @@ static void yukinojou2_mem_init(void)
 static void yukinojou_init(void)
 {
 	generic_24bit_init();
+	memset(&yukino_grad, 0, sizeof(yukino_grad));
+	memset(ime_unread, 0, sizeof(ime_unread));
+	ime_disable_ticks = 0;
 	/* Load Ai5win_CHS.cpk SJIS->CN glyph remap table if CN patch is present */
 	if (ai5_encoding_get() != AI5_ENC_CP932) {
 		char *cpk = path_get_icase("Ai5win_CHS.cpk");
@@ -3286,18 +3310,6 @@ static void yukino_graphics(struct param_list *params)
 		break;
 	}
 }
-
-/* Yukinojou UTIL[80]/UTIL[81]: 3-surface per-scanline gradient blend (Ai5win.exe 0x4179f0 / 0x417b50) */
-static struct {
-	int src_x, src_y;
-	unsigned src_i;
-	int bg_x, bg_y;
-	unsigned bg_i;
-	int dst_x, dst_y;
-	unsigned dst_i;
-	int w, h;
-	bool active;
-} yukino_grad;
 
 static void yukino_util_80(struct param_list *params)
 {

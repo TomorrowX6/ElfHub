@@ -24,9 +24,14 @@ android {
         minSdkVersion 26
         targetSdkVersion 34
         ndk { abiFilters 'arm64-v8a' }
+        def releaseBaseVersion = (project.findProperty('elfhubReleaseVersion')
+                ?: System.getenv('ELFHUB_RELEASE_VERSION'))?.toString()?.trim()
         def configuredVersionName = (project.findProperty('APP_VERSION_NAME')
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
-        def resolvedVersionName = configuredVersionName ? configuredVersionName : "1.1.26-" + readGitCommit(true)
+        def fallbackVersionName = releaseBaseVersion
+                ? "${releaseBaseVersion}-" + readGitCommit(true)
+                : "1.1.26-" + readGitCommit(true)
+        def resolvedVersionName = configuredVersionName ? configuredVersionName : fallbackVersionName
         def explicitVersionCode = (project.findProperty('APP_VERSION_CODE')
                 ?: System.getenv('APP_VERSION_CODE'))?.toString()?.trim()
         def semverMatch = (resolvedVersionName =~ /^(\d+)\.(\d+)\.(\d+)/)

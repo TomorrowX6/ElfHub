@@ -244,6 +244,13 @@ static void start_catalog_refresh(void)
         return;
     atomic_store(&g_cat_cancel, false);
     pthread_mutex_lock(&g_cat_mtx);
+    if (g_cat_joinable) {
+        pthread_t old_th = g_cat_thread;
+        g_cat_joinable = false;
+        pthread_mutex_unlock(&g_cat_mtx);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_cat_mtx);
+    }
     ensure_live_catalog_locked();
     if (!hub_thread_create(&g_cat_thread, catalog_refresh_worker, NULL)) {
         pthread_mutex_unlock(&g_cat_mtx);

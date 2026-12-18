@@ -372,6 +372,7 @@ final class GameLibrary: ObservableObject {
 
     private var activeRuntimeSession: RuntimeGameSession?
     private var reloadGeneration: UInt64 = 0
+    private var pendingPostExitSyncs: [String: (token: UUID, task: Task<Void, Never>)] = [:]
 
     init() {
         HubPaths.ensureBaseDirectories()
@@ -549,11 +550,19 @@ final class GameLibrary: ObservableObject {
         let webdavConfig = WebDavSync.loadConfig()
         let shouldAutoSync = webdavConfig.isActive && webdavConfig.autoSync
         let gameID = record.id
+        let slug = HubPaths.sanitizeSlug(gameID)
+        let pendingExitTask = pendingPostExitSyncs[slug]?.task
 
-        // Launch after optional non-fatal pre-launch WebDAV sync and a short tick so SwiftUI finishes tap animation.
+        // Launch after awaiting any in-flight post-exit sync, optional non-fatal pre-launch WebDAV sync,
+        // and a short tick so SwiftUI finishes tap animation.
         Task { @MainActor [weak self] in
+            if let pendingExitTask {
+                await pendingExitTask.value
+            }
             if shouldAutoSync {
                 _ = try? await WebDavSync.syncGame(gameID: gameID, config: webdavConfig, requestTimeout: 8)
+            } else {
+                await WebDavSync.waitForPendingSync(gameID: gameID)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
             self?.executeEngineLoop(record: record, engine: engine, args: args)
@@ -624,18 +633,30 @@ final class GameLibrary: ObservableObject {
             elfhub_ios_restore_stdio(savedOut, savedErr)
         }
 
+        let postSyncConfig = WebDavSync.loadConfig()
+        if postSyncConfig.isActive && postSyncConfig.autoSync {
+            let gameID = record.id
+            let slug = HubPaths.sanitizeSlug(gameID)
+            let prevTask = pendingPostExitSyncs[slug]?.task
+            let token = UUID()
+            let syncTask = Task.detached(priority: .utility) { [weak self] in
+                if let prevTask {
+                    await prevTask.value
+                }
+                _ = try? await WebDavSync.syncGame(gameID: gameID, config: postSyncConfig)
+                await MainActor.run {
+                    if let self, self.pendingPostExitSyncs[slug]?.token == token {
+                        self.pendingPostExitSyncs.removeValue(forKey: slug)
+                    }
+                }
+            }
+            pendingPostExitSyncs[slug] = (token, syncTask)
+        }
+
         isRunningGame = false
         if rc != 0 {
             launchError = hubText("error.engine_exit", rc)
         }
         reload()
-
-        let postSyncConfig = WebDavSync.loadConfig()
-        if postSyncConfig.isActive && postSyncConfig.autoSync {
-            let gameID = record.id
-            Task.detached(priority: .utility) {
-                _ = try? await WebDavSync.syncGame(gameID: gameID, config: postSyncConfig)
-            }
-        }
     }
 }

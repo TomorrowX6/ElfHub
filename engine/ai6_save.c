@@ -478,7 +478,7 @@ static int write_flag_internal(const char *save_dir, int slot, const Ai6Vm *vm,
                                const char *script_name, uint32_t ckpt_id,
                                const char *bg_name, const char *bgm_name,
                                const Ai6SavedScriptFrame *override_stack, uint32_t override_stack_cnt,
-                               const Ai6SaveExtV3 *ext) {
+                               const Ai6SaveExtV3 *ext, int write_trailer) {
     if (!vm) return -1;
     char p[768], tmp_p[800], canon_name[32];
     if (format_flag_path_write(save_dir, slot, p, sizeof(p), canon_name, sizeof(canon_name)) != 0) return -1;
@@ -519,123 +519,125 @@ static int write_flag_internal(const char *save_dir, int slot, const Ai6Vm *vm,
     if (ok && (w_u32(fp, gbc) != 0 || fwrite(vm->gbytes, 1, gbc, fp) != gbc)) ok = 0;
 
     /* Backward-compatible AI6E v4 trailer: v1+v2+v3 fields + v4 char portrait & optional layer0 RGB24 snapshot */
-    uint32_t gwc  = effective_gword_count(vm);
-    uint32_t gdwc = effective_gdword_count(vm);
-    const char *bg_s  = bg_name  ? bg_name  : "";
-    const char *bgm_s = bgm_name ? bgm_name : "";
-    uint32_t bg_len  = (uint32_t)strlen(bg_s);
-    uint32_t bgm_len = (uint32_t)strlen(bgm_s);
-    if (bg_len > 256u) bg_len = 256u;
-    if (bgm_len > 256u) bgm_len = 256u;
+    if (write_trailer) {
+        uint32_t gwc  = effective_gword_count(vm);
+        uint32_t gdwc = effective_gdword_count(vm);
+        const char *bg_s  = bg_name  ? bg_name  : "";
+        const char *bgm_s = bgm_name ? bgm_name : "";
+        uint32_t bg_len  = (uint32_t)strlen(bg_s);
+        uint32_t bgm_len = (uint32_t)strlen(bgm_s);
+        if (bg_len > 256u) bg_len = 256u;
+        if (bgm_len > 256u) bgm_len = 256u;
 
-    if (ok && (fwrite("AI6E", 1, 4, fp) != 4 || w_u32(fp, 4u) != 0)) ok = 0;
-    if (ok && w_u32(fp, gwc) != 0) ok = 0;
-    for (uint32_t i = 0; ok && i < gwc; i++) {
-        if (w_u16(fp, vm->gwords[i]) != 0) ok = 0;
-    }
-    if (ok && w_u32(fp, gdwc) != 0) ok = 0;
-    for (uint32_t i = 0; ok && i < gdwc; i++) {
-        if (w_u32(fp, vm->gdwords[i]) != 0) ok = 0;
-    }
-    if (ok && (w_u32(fp, bg_len) != 0 || (bg_len > 0 && fwrite(bg_s, 1, bg_len, fp) != bg_len))) ok = 0;
-    if (ok && (w_u32(fp, bgm_len) != 0 || (bgm_len > 0 && fwrite(bgm_s, 1, bgm_len, fp) != bgm_len))) ok = 0;
-
-    if (override_stack) {
-        uint32_t sc_cnt = (slot != 0 && override_stack_cnt <= AI6_VM_MAX_SCRIPTS) ? override_stack_cnt : 0u;
-        if (ok && w_u32(fp, sc_cnt) != 0) ok = 0;
-        for (uint32_t i = 0; ok && i < sc_cnt; i++) {
-            uint32_t mn_len = (uint32_t)strlen(override_stack[i].name);
-            if (mn_len > 127u) mn_len = 127u;
-            if (w_u32(fp, mn_len) != 0 || (mn_len > 0 && fwrite(override_stack[i].name, 1, mn_len, fp) != mn_len) ||
-                w_u32(fp, override_stack[i].ip) != 0) ok = 0;
+        if (ok && (fwrite("AI6E", 1, 4, fp) != 4 || w_u32(fp, 4u) != 0)) ok = 0;
+        if (ok && w_u32(fp, gwc) != 0) ok = 0;
+        for (uint32_t i = 0; ok && i < gwc; i++) {
+            if (w_u16(fp, vm->gwords[i]) != 0) ok = 0;
         }
-    } else {
-        uint32_t sc_cnt = (slot != 0 && vm->script_depth <= AI6_VM_MAX_SCRIPTS) ? vm->script_depth : 0u;
-        if (ok && w_u32(fp, sc_cnt) != 0) ok = 0;
-        for (uint32_t i = 0; ok && i < sc_cnt; i++) {
-            int mid = vm->scripts[i].module;
-            const char *mname = (mid >= 0 && (unsigned)mid < vm->module_count) ? vm->modules[mid].name : "";
-            uint32_t mn_len = (uint32_t)strlen(mname);
-            if (mn_len > 127u) mn_len = 127u;
-            uint32_t ret_ip = (uint32_t)vm->scripts[i].ip;
-            if (w_u32(fp, mn_len) != 0 || (mn_len > 0 && fwrite(mname, 1, mn_len, fp) != mn_len) ||
-                w_u32(fp, ret_ip) != 0) ok = 0;
+        if (ok && w_u32(fp, gdwc) != 0) ok = 0;
+        for (uint32_t i = 0; ok && i < gdwc; i++) {
+            if (w_u32(fp, vm->gdwords[i]) != 0) ok = 0;
         }
-    }
+        if (ok && (w_u32(fp, bg_len) != 0 || (bg_len > 0 && fwrite(bg_s, 1, bg_len, fp) != bg_len))) ok = 0;
+        if (ok && (w_u32(fp, bgm_len) != 0 || (bgm_len > 0 && fwrite(bgm_s, 1, bgm_len, fp) != bgm_len))) ok = 0;
 
-    /* AI6E v3 extension block: map3d + areas[0..3] + SC 20 sprites */
-    uint32_t has_v3 = (slot != 0 && ext != NULL) ? 1u : 0u;
-    if (ok && w_u32(fp, has_v3) != 0) ok = 0;
-    if (ok && has_v3) {
-        const Ai6Saved3dState *m3 = &ext->map3d;
-        uint32_t mn_len = (uint32_t)strlen(m3->map_name);
-        if (mn_len > 63u) mn_len = 63u;
-        uint32_t ov_cnt = m3->override_count <= AI6_SAVE_MAX_3D_OVERRIDES ? m3->override_count : AI6_SAVE_MAX_3D_OVERRIDES;
-        if (w_u32(fp, (uint32_t)m3->loaded) != 0 ||
-            w_u32(fp, mn_len) != 0 ||
-            (mn_len > 0 && fwrite(m3->map_name, 1, mn_len, fp) != mn_len) ||
-            w_u32(fp, (uint32_t)m3->tile_x) != 0 ||
-            w_u32(fp, (uint32_t)m3->tile_z) != 0 ||
-            w_u32(fp, (uint32_t)m3->dir) != 0 ||
-            w_u32(fp, (uint32_t)m3->light_mode) != 0 ||
-            w_u32(fp, (uint32_t)m3->show_minimap) != 0 ||
-            w_u32(fp, ov_cnt) != 0) ok = 0;
-        for (uint32_t i = 0; ok && i < ov_cnt; i++) {
-            uint8_t ov_v = m3->overrides[i].val;
-            if (w_u16(fp, (uint16_t)m3->overrides[i].tx) != 0 ||
-                w_u16(fp, (uint16_t)m3->overrides[i].tz) != 0 ||
-                fwrite(&ov_v, 1, 1, fp) != 1) ok = 0;
+        if (override_stack) {
+            uint32_t sc_cnt = (slot != 0 && override_stack_cnt <= AI6_VM_MAX_SCRIPTS) ? override_stack_cnt : 0u;
+            if (ok && w_u32(fp, sc_cnt) != 0) ok = 0;
+            for (uint32_t i = 0; ok && i < sc_cnt; i++) {
+                uint32_t mn_len = (uint32_t)strlen(override_stack[i].name);
+                if (mn_len > 127u) mn_len = 127u;
+                if (w_u32(fp, mn_len) != 0 || (mn_len > 0 && fwrite(override_stack[i].name, 1, mn_len, fp) != mn_len) ||
+                    w_u32(fp, override_stack[i].ip) != 0) ok = 0;
+            }
+        } else {
+            uint32_t sc_cnt = (slot != 0 && vm->script_depth <= AI6_VM_MAX_SCRIPTS) ? vm->script_depth : 0u;
+            if (ok && w_u32(fp, sc_cnt) != 0) ok = 0;
+            for (uint32_t i = 0; ok && i < sc_cnt; i++) {
+                int mid = vm->scripts[i].module;
+                const char *mname = (mid >= 0 && (unsigned)mid < vm->module_count) ? vm->modules[mid].name : "";
+                uint32_t mn_len = (uint32_t)strlen(mname);
+                if (mn_len > 127u) mn_len = 127u;
+                uint32_t ret_ip = (uint32_t)vm->scripts[i].ip;
+                if (w_u32(fp, mn_len) != 0 || (mn_len > 0 && fwrite(mname, 1, mn_len, fp) != mn_len) ||
+                    w_u32(fp, ret_ip) != 0) ok = 0;
+            }
         }
 
-        if (ok && w_u32(fp, AI6_SAVE_MAX_AREAS) != 0) ok = 0;
-        for (uint32_t i = 0; ok && i < AI6_SAVE_MAX_AREAS; i++) {
-            uint32_t alen = (uint32_t)strlen(ext->area_names[i]);
-            if (alen > 63u) alen = 63u;
-            if (w_u32(fp, alen) != 0 || (alen > 0 && fwrite(ext->area_names[i], 1, alen, fp) != alen)) ok = 0;
-        }
+        /* AI6E v3 extension block: map3d + areas[0..3] + SC 20 sprites */
+        uint32_t has_v3 = (slot != 0 && ext != NULL) ? 1u : 0u;
+        if (ok && w_u32(fp, has_v3) != 0) ok = 0;
+        if (ok && has_v3) {
+            const Ai6Saved3dState *m3 = &ext->map3d;
+            uint32_t mn_len = (uint32_t)strlen(m3->map_name);
+            if (mn_len > 63u) mn_len = 63u;
+            uint32_t ov_cnt = m3->override_count <= AI6_SAVE_MAX_3D_OVERRIDES ? m3->override_count : AI6_SAVE_MAX_3D_OVERRIDES;
+            if (w_u32(fp, (uint32_t)m3->loaded) != 0 ||
+                w_u32(fp, mn_len) != 0 ||
+                (mn_len > 0 && fwrite(m3->map_name, 1, mn_len, fp) != mn_len) ||
+                w_u32(fp, (uint32_t)m3->tile_x) != 0 ||
+                w_u32(fp, (uint32_t)m3->tile_z) != 0 ||
+                w_u32(fp, (uint32_t)m3->dir) != 0 ||
+                w_u32(fp, (uint32_t)m3->light_mode) != 0 ||
+                w_u32(fp, (uint32_t)m3->show_minimap) != 0 ||
+                w_u32(fp, ov_cnt) != 0) ok = 0;
+            for (uint32_t i = 0; ok && i < ov_cnt; i++) {
+                uint8_t ov_v = m3->overrides[i].val;
+                if (w_u16(fp, (uint16_t)m3->overrides[i].tx) != 0 ||
+                    w_u16(fp, (uint16_t)m3->overrides[i].tz) != 0 ||
+                    fwrite(&ov_v, 1, 1, fp) != 1) ok = 0;
+            }
 
-        uint32_t sp_cnt = ext->sprite_count <= AI6_SAVE_MAX_SPRITES ? ext->sprite_count : AI6_SAVE_MAX_SPRITES;
-        if (ok && w_u32(fp, sp_cnt) != 0) ok = 0;
-        for (uint32_t i = 0; ok && i < sp_cnt; i++) {
-            const Ai6SavedSpriteState *sp = &ext->sprites[i];
-            uint32_t slen = (uint32_t)strlen(sp->name);
-            if (slen > 127u) slen = 127u;
-            if (w_u32(fp, (uint32_t)sp->slot_idx) != 0 ||
-                w_u32(fp, (uint32_t)sp->visible) != 0 ||
-                w_u32(fp, slen) != 0 ||
-                (slen > 0 && fwrite(sp->name, 1, slen, fp) != slen) ||
-                w_u32(fp, (uint32_t)sp->x) != 0 ||
-                w_u32(fp, (uint32_t)sp->y) != 0 ||
-                w_u32(fp, (uint32_t)sp->sx) != 0 ||
-                w_u32(fp, (uint32_t)sp->sy) != 0 ||
-                w_u32(fp, (uint32_t)sp->sw) != 0 ||
-                w_u32(fp, (uint32_t)sp->sh) != 0 ||
-                w_u32(fp, (uint32_t)sp->alpha) != 0) ok = 0;
-        }
+            if (ok && w_u32(fp, AI6_SAVE_MAX_AREAS) != 0) ok = 0;
+            for (uint32_t i = 0; ok && i < AI6_SAVE_MAX_AREAS; i++) {
+                uint32_t alen = (uint32_t)strlen(ext->area_names[i]);
+                if (alen > 63u) alen = 63u;
+                if (w_u32(fp, alen) != 0 || (alen > 0 && fwrite(ext->area_names[i], 1, alen, fp) != alen)) ok = 0;
+            }
 
-        /* AI6E v4 extension: standing portrait state + optional zlib RGB24 layers[0] snapshot */
-        const Ai6SavedCharState *ch = &ext->ch;
-        uint32_t blen = (uint32_t)strlen(ch->base_name);
-        uint32_t alen = (uint32_t)strlen(ch->anim_name);
-        uint32_t xlen = (uint32_t)strlen(ch->ax_name);
-        if (blen > 127u) blen = 127u;
-        if (alen > 127u) alen = 127u;
-        if (xlen > 127u) xlen = 127u;
-        if (ok && (w_u32(fp, (uint32_t)ch->visible) != 0 ||
-                   w_u32(fp, blen) != 0 || (blen > 0 && fwrite(ch->base_name, 1, blen, fp) != blen) ||
-                   w_u32(fp, alen) != 0 || (alen > 0 && fwrite(ch->anim_name, 1, alen, fp) != alen) ||
-                   w_u32(fp, xlen) != 0 || (xlen > 0 && fwrite(ch->ax_name, 1, xlen, fp) != xlen) ||
-                   w_u32(fp, (uint32_t)ch->expr_bank) != 0 ||
-                   w_u32(fp, (uint32_t)ch->expr_cell) != 0)) ok = 0;
+            uint32_t sp_cnt = ext->sprite_count <= AI6_SAVE_MAX_SPRITES ? ext->sprite_count : AI6_SAVE_MAX_SPRITES;
+            if (ok && w_u32(fp, sp_cnt) != 0) ok = 0;
+            for (uint32_t i = 0; ok && i < sp_cnt; i++) {
+                const Ai6SavedSpriteState *sp = &ext->sprites[i];
+                uint32_t slen = (uint32_t)strlen(sp->name);
+                if (slen > 127u) slen = 127u;
+                if (w_u32(fp, (uint32_t)sp->slot_idx) != 0 ||
+                    w_u32(fp, (uint32_t)sp->visible) != 0 ||
+                    w_u32(fp, slen) != 0 ||
+                    (slen > 0 && fwrite(sp->name, 1, slen, fp) != slen) ||
+                    w_u32(fp, (uint32_t)sp->x) != 0 ||
+                    w_u32(fp, (uint32_t)sp->y) != 0 ||
+                    w_u32(fp, (uint32_t)sp->sx) != 0 ||
+                    w_u32(fp, (uint32_t)sp->sy) != 0 ||
+                    w_u32(fp, (uint32_t)sp->sw) != 0 ||
+                    w_u32(fp, (uint32_t)sp->sh) != 0 ||
+                    w_u32(fp, (uint32_t)sp->alpha) != 0) ok = 0;
+            }
 
-        if (ok) {
-            if (ext->snap_zbuf && ext->snap_w > 0 && ext->snap_h > 0 &&
-                ext->snap_zlen > 0 && ext->snap_zlen <= 8u * 1024u * 1024u) {
-                if (w_u32(fp, ext->snap_w) != 0 || w_u32(fp, ext->snap_h) != 0 ||
-                    w_u32(fp, ext->snap_zlen) != 0 ||
-                    fwrite(ext->snap_zbuf, 1, ext->snap_zlen, fp) != ext->snap_zlen) ok = 0;
-            } else {
-                if (w_u32(fp, 0u) != 0 || w_u32(fp, 0u) != 0 || w_u32(fp, 0u) != 0) ok = 0;
+            /* AI6E v4 extension: standing portrait state + optional zlib RGB24 layers[0] snapshot */
+            const Ai6SavedCharState *ch = &ext->ch;
+            uint32_t blen = (uint32_t)strlen(ch->base_name);
+            uint32_t alen = (uint32_t)strlen(ch->anim_name);
+            uint32_t xlen = (uint32_t)strlen(ch->ax_name);
+            if (blen > 127u) blen = 127u;
+            if (alen > 127u) alen = 127u;
+            if (xlen > 127u) xlen = 127u;
+            if (ok && (w_u32(fp, (uint32_t)ch->visible) != 0 ||
+                       w_u32(fp, blen) != 0 || (blen > 0 && fwrite(ch->base_name, 1, blen, fp) != blen) ||
+                       w_u32(fp, alen) != 0 || (alen > 0 && fwrite(ch->anim_name, 1, alen, fp) != alen) ||
+                       w_u32(fp, xlen) != 0 || (xlen > 0 && fwrite(ch->ax_name, 1, xlen, fp) != xlen) ||
+                       w_u32(fp, (uint32_t)ch->expr_bank) != 0 ||
+                       w_u32(fp, (uint32_t)ch->expr_cell) != 0)) ok = 0;
+
+            if (ok) {
+                if (ext->snap_zbuf && ext->snap_w > 0 && ext->snap_h > 0 &&
+                    ext->snap_zlen > 0 && ext->snap_zlen <= 8u * 1024u * 1024u) {
+                    if (w_u32(fp, ext->snap_w) != 0 || w_u32(fp, ext->snap_h) != 0 ||
+                        w_u32(fp, ext->snap_zlen) != 0 ||
+                        fwrite(ext->snap_zbuf, 1, ext->snap_zlen, fp) != ext->snap_zlen) ok = 0;
+                } else {
+                    if (w_u32(fp, 0u) != 0 || w_u32(fp, 0u) != 0 || w_u32(fp, 0u) != 0) ok = 0;
+                }
             }
         }
     }
@@ -659,20 +661,20 @@ int ai6_save_write_flag_v3(const char *save_dir, int slot, const Ai6Vm *vm,
                            const char *bg_name, const char *bgm_name,
                            const Ai6SaveExtV3 *ext) {
     return write_flag_internal(save_dir, slot, vm, script_name, ckpt_id,
-                               bg_name, bgm_name, NULL, 0, ext);
+                               bg_name, bgm_name, NULL, 0, ext, 1);
 }
 
 int ai6_save_write_flag_ex(const char *save_dir, int slot, const Ai6Vm *vm,
                            const char *script_name, uint32_t ckpt_id,
                            const char *bg_name, const char *bgm_name) {
     return write_flag_internal(save_dir, slot, vm, script_name, ckpt_id,
-                               bg_name, bgm_name, NULL, 0, NULL);
+                               bg_name, bgm_name, NULL, 0, NULL, 1);
 }
 
 int ai6_save_write_flag(const char *save_dir, int slot, const Ai6Vm *vm,
                         const char *script_name, uint32_t ckpt_id) {
     return write_flag_internal(save_dir, slot, vm, script_name, ckpt_id,
-                               NULL, NULL, NULL, 0, NULL);
+                               NULL, NULL, NULL, 0, NULL, 1);
 }
 
 int ai6_save_read_flag_v3(const char *save_dir, int slot, Ai6Vm *vm,
@@ -1333,10 +1335,12 @@ int ai6_save_write_range(const char *save_dir, int slot, const Ai6Vm *vm, int ki
     }
 
     uint32_t ckpt = (uint32_t)tmp->globals[0][48].number;
+    int write_trailer = (slot == 0) ? 1 : (existed && ext.has_ai6e_trailer);
     int rc = write_flag_internal(save_dir, slot, tmp, sname, ckpt,
                                  tr_bg, tr_bgm,
                                  saved_stack, saved_stack_cnt,
-                                 (slot != 0 && existed) ? &ext : NULL);
+                                 (slot != 0 && existed && ext.has_ai6e_trailer) ? &ext : NULL,
+                                 write_trailer);
     ai6_save_ext_free(&ext);
     ai6_vm_destroy(tmp);
     return rc;

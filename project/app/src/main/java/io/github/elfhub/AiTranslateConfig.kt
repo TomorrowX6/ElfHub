@@ -281,20 +281,77 @@ object AiTranslateConfig {
     fun normalizeDisplayMode(raw: String?): String =
         if (raw?.trim().equals(MODE_OVERLAY, ignoreCase = true)) MODE_OVERLAY else MODE_INJECT
 
-    fun isLocalOrLanHost(rawHost: String): Boolean {
-        val h = rawHost.trim().lowercase(Locale.ROOT).removePrefix("[").removeSuffix("]")
-        if (h.isEmpty()) return false
-        if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h.startsWith("127.")) return true
-        if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".localhost")) return true
-        if (h.startsWith("10.") || h.startsWith("192.168.")) return true
-        if (h.startsWith("172.")) {
-            val parts = h.split('.')
-            if (parts.size == 4) {
-                val second = parts[1].toIntOrNull()
-                if (second != null && second in 16..31) return true
+    private fun parseIpv4Octets(host: String): IntArray? {
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val octets = IntArray(4)
+        for (i in 0 until 4) {
+            val p = parts[i]
+            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return null
+            val v = p.toIntOrNull() ?: return null
+            if (v !in 0..255) return null
+            octets[i] = v
+        }
+        return octets
+    }
+
+    private fun isValidIpv6Literal(host: String): Boolean {
+        if (!host.contains(':')) return false
+        if (host.startsWith(":") && !host.startsWith("::")) return false
+        if (host.endsWith(":") && !host.endsWith("::")) return false
+        val doubleColonIdx = host.indexOf("::")
+        if (doubleColonIdx >= 0 && host.indexOf("::", doubleColonIdx + 2) >= 0) return false
+        if (host.contains(":::")) return false
+
+        val halves = if (doubleColonIdx >= 0) {
+            listOf(host.substring(0, doubleColonIdx), host.substring(doubleColonIdx + 2))
+        } else {
+            listOf(host)
+        }
+        var groupCount = 0
+        for ((halfIdx, half) in halves.withIndex()) {
+            if (half.isEmpty()) continue
+            val groups = half.split(':')
+            for ((gIdx, g) in groups.withIndex()) {
+                val isLastOverall = halfIdx == halves.lastIndex && gIdx == groups.lastIndex
+                if (isLastOverall && g.contains('.')) {
+                    if (parseIpv4Octets(g) == null) return false
+                    groupCount += 2
+                } else {
+                    if (g.isEmpty() || g.length > 4 || !g.all { it in '0'..'9' || it in 'a'..'f' }) return false
+                    groupCount += 1
+                }
             }
         }
-        if (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80:")) return true
+        return if (doubleColonIdx >= 0) groupCount < 8 else groupCount == 8
+    }
+
+    fun isLocalOrLanHost(rawHost: String): Boolean {
+        val trimmed = rawHost.trim().lowercase(Locale.ROOT)
+        val h = if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        if (h.isEmpty()) return false
+        if (h == "localhost" || h == "::1") return true
+        if (h.endsWith(".local") || h.endsWith(".lan") || h.endsWith(".localhost")) return true
+        val ipv4 = parseIpv4Octets(h)
+        if (ipv4 != null) {
+            if (ipv4[0] == 127 || ipv4[0] == 10) return true
+            if (ipv4[0] == 192 && ipv4[1] == 168) return true
+            if (ipv4[0] == 172 && ipv4[1] in 16..31) return true
+            return false
+        }
+        if (h.contains(':') && isValidIpv6Literal(h)) {
+            val firstGroup = h.substringBefore(':')
+            if (firstGroup.length == 4) {
+                val value = firstGroup.toIntOrNull(16)
+                if (value != null && ((value and 0xFE00) == 0xFC00 || (value and 0xFFC0) == 0xFE80)) {
+                    return true
+                }
+            }
+        }
         return false
     }
 

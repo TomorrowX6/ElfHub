@@ -618,14 +618,15 @@ int ai6_ui_handle_message_toolbar_native(Ai6Runtime *rt) {
 /* active_item: 0=Option, 1=Save, 2=Load, 3=Log. Returns 1 if a sidebar navigation occurred. */
 static int nui_draw_handle_sidebar(Ai6Runtime *rt, int ox, int oy, int is_hd, int active_item) {
     static const char *k_lbl[6] = { "Option", "Save", "Load", "Log", "Title", "Exit" };
-    int from_title = (rt->sl_from_title != 0 || rt->prev_mode == AI6_MODE_TITLE || rt->config_from_script != 0);
+    int script_modal = (rt->config_from_script != 0 || rt->sl_from_title != 0);
+    int from_title = (script_modal || rt->prev_mode == AI6_MODE_TITLE);
     int en[6];
-    en[0] = 1;                                              /* Option */
+    en[0] = !script_modal;                                  /* Option */
     en[1] = !from_title;                                    /* Save */
     en[2] = !rt->config_from_script;                        /* Load */
     en[3] = (!from_title && rt->backlog_count > 0);         /* Log */
     en[4] = !from_title;                                    /* Title */
-    en[5] = 1;                                              /* Exit */
+    en[5] = !script_modal;                                  /* Exit */
 
     const Ai6Image *sm = NULL;
     int sm_base_y = 0, sm_w = 376, sm_h = 24, sm_pitch = 96;
@@ -681,6 +682,7 @@ static int nui_draw_handle_sidebar(Ai6Runtime *rt, int ox, int oy, int is_hd, in
         return 1;
     } else if (clicked == 2) {
         rt->sl_is_save = 0;
+        if (rt->prev_mode != AI6_MODE_TITLE) rt->sl_from_title = 0;
         rt->sl_cache_valid = 0;
         rt->mode = AI6_MODE_SAVE_LOAD;
         rt->frame_dirty = 1;

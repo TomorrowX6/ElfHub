@@ -403,18 +403,48 @@ static struct cmdline_cmd dbg_commands[] = {
 	{ "vm-state", "vm", NULL, "Display current VM state", 0, 0, dbg_cmd_vm_state },
 };
 
+#ifndef AI5_EMBEDDED
 static void dbg_fini(void)
 {
 	cmdline_free(dbg_cmdline);
+	vector_init(dbg_cmdline);
+	dbg_initialized = false;
 }
+#endif
 
 static void dbg_init(void)
 {
 	dbg_cmdline = cmdline_create(dbg_commands, ARRAY_SIZE(dbg_commands));
 #ifndef AI5_EMBEDDED
-	atexit(dbg_fini);
+	static bool atexit_registered = false;
+	if (!atexit_registered) {
+		atexit(dbg_fini);
+		atexit_registered = true;
+	}
 #endif
 	dbg_initialized = true;
+}
+
+void dbg_reset(void)
+{
+	while (!TAILQ_EMPTY(&memory_map)) {
+		struct memfile *mf = TAILQ_FIRST(&memory_map);
+		TAILQ_REMOVE(&memory_map, mf, entry);
+		free(mf->filename);
+		free(mf);
+	}
+	struct breakpoint *bp;
+	vector_foreach_p(bp, breakpoints) {
+		free(bp->filename);
+	}
+	vector_destroy(breakpoints);
+	vector_init(breakpoints);
+	current_breakpoint = NULL;
+	if (dbg_initialized) {
+		cmdline_free(dbg_cmdline);
+		vector_init(dbg_cmdline);
+		dbg_initialized = false;
+	}
 }
 
 void dbg_repl(void)

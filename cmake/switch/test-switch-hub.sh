@@ -111,6 +111,34 @@ pzip = tmp / "cn_patch.zip"
 with zipfile.ZipFile(pzip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
     zf.writestr("script.mes", b"ZH_PATCHED")
 
+# 1c) Synthetic DOS/Windows ZIP (external_attr == 0 => libarchive ftype == 0) + tar with symlink/hardlink
+dos_zip = tmp / "dos_ftype0.zip"
+with zipfile.ZipFile(dos_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    di = zipfile.ZipInfo("DOSDIR/")
+    di.create_system = 0
+    di.external_attr = 0
+    zf.writestr(di, b"")
+    fi = zipfile.ZipInfo("DOSDIR/hello.txt")
+    fi.create_system = 0
+    fi.external_attr = 0
+    zf.writestr(fi, b"DOS_OK")
+
+import tarfile, io
+link_tar = tmp / "links_test.tar"
+with tarfile.open(link_tar, "w") as tf:
+    reg = tarfile.TarInfo("good.txt")
+    reg_bytes = b"GOOD"
+    reg.size = len(reg_bytes)
+    tf.addfile(reg, io.BytesIO(reg_bytes))
+    sym = tarfile.TarInfo("evil_sym.txt")
+    sym.type = tarfile.SYMTYPE
+    sym.linkname = "/etc/passwd"
+    tf.addfile(sym)
+    hl = tarfile.TarInfo("evil_hard.txt")
+    hl.type = tarfile.LNKTYPE
+    hl.linkname = "good.txt"
+    tf.addfile(hl)
+
 # 2) Minimal valid ISO-9660 image containing an AI5WIN game (AI5WIN.EXE + MES.ARC)
 iso_path = tmp / "sample_ai5.iso"
 SECTOR = 2048
@@ -192,6 +220,7 @@ cat > "$TMP/test_hub.c" <<'CEOF'
 #include "hub/support_files.h"
 #include "hub/support_text.h"
 #include "hub/update_check.h"
+#include "hub/webdav_sync.h"
 #include "picker_art.h"
 
 /* Declarations from mods_install.c */
@@ -660,7 +689,83 @@ int main(int argc, char **argv)
         free(cov);
     }
 
-    printf("  OK: All 12 pure-C Hub unit test suites passed!\n");
+    /* 13. Regression tests for F-02 (WebDAV XML entities + percent-unescaped self-dir match) */
+    {
+        const char *xml =
+            "<D:response>"
+            "<D:href>/ElfHub-Saves/ai6win/A%20&amp;%20B&apos;s%20(JP)%20&quot;1&quot;&lt;&gt;/</D:href>"
+            "<D:getlastmodified>Wed, 18 Dec 2026 03:00:00 GMT</D:getlastmodified>"
+            "</D:response>";
+        char href[512];
+        assert(hub_webdav_extract_xml_text(xml, xml + strlen(xml), "href", href, sizeof(href)));
+        assert(strcmp(href, "/ElfHub-Saves/ai6win/A%20&%20B's%20(JP)%20\"1\"<>/") == 0);
+
+        /* Numeric entity &#39; decoding */
+        const char *xml_num = "<href>/dav/foo&#39;bar&#x26;baz/</href>";
+        assert(hub_webdav_extract_xml_text(xml_num, xml_num + strlen(xml_num), "href", href, sizeof(href)));
+        assert(strcmp(href, "/dav/foo'bar&baz/") == 0);
+
+        /* Percent-encoded remote_url vs unescaped/lowercase/trailing-slash href */
+        assert(hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/My%20Game%20%28JP%29",
+            "/ElfHub-Saves/ai6win/My%20Game%20(JP)/"));
+        assert(hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/A%20%26%20B%27s",
+            "/ElfHub-Saves/ai6win/A%20&%20B's/"));
+        assert(hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/%E5%AA%9A%E8%82%89",
+            "https://dav.example.com/ElfHub-Saves/ai6win/%e5%aa%9a%e8%82%89/"));
+        assert(hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/%E5%AA%9A%E8%82%89",
+            "/ElfHub-Saves/ai6win/媚肉/"));
+        /* Child path must NOT match self */
+        assert(!hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/My%20Game%20%28JP%29",
+            "/ElfHub-Saves/ai6win/My%20Game%20(JP)/slot01.sav"));
+        assert(!hub_webdav_href_is_self(
+            "https://dav.example.com/ElfHub-Saves/ai6win/My%20Game%20%28JP%29",
+            "/ElfHub-Saves/ai6win/My%20Game%20(JP)/sub/"));
+    }
+
+    /* 14. Regression tests for F-08 (import_zip hex-escape overflow rejection, ftype==0 DOS ZIP, symlink/hardlink rejection) */
+    {
+        char out[HUB_PATH_SIZE];
+        /* Short non-UTF-8 Shift-JIS bytes must hex-escape cleanly */
+        const char short_sjis[] = {(char)0x82, (char)0xA0, '.', 'm', 'e', 's', '\0'};
+        assert(import_sanitize_archive_path(short_sjis, out));
+        assert(strcmp(out, "_82_A0.mes") == 0);
+
+        /* Oversized non-UTF-8 bytes (200 bytes * 3 = 600 > 511) must be rejected, not silently truncated */
+        char long_sjis[210];
+        memset(long_sjis, 0x82, 200);
+        memcpy(long_sjis + 200, ".mes", 5);
+        assert(!import_sanitize_archive_path(long_sjis, out));
+
+        /* DOS ZIP (ftype == 0) must extract both directory and regular file */
+        char dos_zip[HUB_PATH_SIZE], dos_dst[HUB_PATH_SIZE], dos_file[HUB_PATH_SIZE];
+        assert(hub_join(dos_zip, sizeof(dos_zip), tmp, "dos_ftype0.zip"));
+        assert(hub_join(dos_dst, sizeof(dos_dst), tmp, "dos_out"));
+        assert(import_archive_extract(dos_zip, dos_dst, NULL));
+        assert(hub_join(dos_file, sizeof(dos_file), dos_dst, "DOSDIR/hello.txt"));
+        char dos_buf[32] = {0};
+        read_text(dos_file, dos_buf, sizeof(dos_buf));
+        assert(strcmp(dos_buf, "DOS_OK") == 0);
+
+        /* Symlinks and hardlinks must be skipped while regular files still extract */
+        char link_tar[HUB_PATH_SIZE], link_dst[HUB_PATH_SIZE], p[HUB_PATH_SIZE];
+        struct stat st;
+        assert(hub_join(link_tar, sizeof(link_tar), tmp, "links_test.tar"));
+        assert(hub_join(link_dst, sizeof(link_dst), tmp, "links_out"));
+        assert(import_archive_extract(link_tar, link_dst, NULL));
+        assert(hub_join(p, sizeof(p), link_dst, "good.txt"));
+        assert(lstat(p, &st) == 0 && S_ISREG(st.st_mode));
+        assert(hub_join(p, sizeof(p), link_dst, "evil_sym.txt"));
+        assert(lstat(p, &st) != 0);
+        assert(hub_join(p, sizeof(p), link_dst, "evil_hard.txt"));
+        assert(lstat(p, &st) != 0);
+    }
+
+    printf("  OK: All 14 pure-C Hub unit test suites passed!\n");
     return 0;
 }
 CEOF
@@ -669,11 +774,12 @@ HOST_CFLAGS=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2
     -DELFHUB_LINUX=1 -DELFHUB_HAS_CATALOG=1 -DELFHUB_BUNDLED_ARTWORK=1
     -DELFHUB_APP_VERSION=\"1.1.25\" -DELFHUB_GIT_COMMIT=\"test\"
     -I"$SW_DIR" -I"$HUB_DIR" -I"$TMP/gen")
-PKG_CFLAGS=($(pkg-config --cflags libarchive libpng libjpeg zlib))
-PKG_LIBS=($(pkg-config --libs libarchive libpng libjpeg zlib))
+PKG_CFLAGS=($(pkg-config --cflags libarchive libcurl libpng libjpeg zlib))
+PKG_LIBS=($(pkg-config --libs libarchive libcurl libpng libjpeg zlib))
 
 cc "${HOST_CFLAGS[@]}" "${PKG_CFLAGS[@]}" \
     "$TMP/test_hub.c" \
+    "$HUB_DIR/progress.c" \
     "$HUB_DIR/hub_json.c" \
     "$HUB_DIR/fs_util.c" \
     "$HUB_DIR/model.c" \
@@ -686,6 +792,7 @@ cc "${HOST_CFLAGS[@]}" "${PKG_CFLAGS[@]}" \
     "$HUB_DIR/mods_install.c" \
     "$HUB_DIR/online_manifest.c" \
     "$HUB_DIR/update_check.c" \
+    "$HUB_DIR/webdav_sync.c" \
     "$HUB_DIR/runtime_capture.c" \
     "$HUB_DIR/support_files.c" \
     "$HUB_DIR/support_text.c" \

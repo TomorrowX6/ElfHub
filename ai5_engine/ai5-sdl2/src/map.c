@@ -1783,6 +1783,8 @@ void map_path_sprite(unsigned sp_no, unsigned tx, unsigned ty)
 #endif
 
 	// put sprite into pathing state
+	if (map.path.active)
+		map_stop_pathing();
 	map.path.active = true;
 	map.path.saved.sp = sp;
 	map.path.saved.state = sp->state;

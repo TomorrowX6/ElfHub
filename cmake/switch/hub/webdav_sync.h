@@ -46,6 +46,11 @@ bool hub_webdav_consume_result(HubWebDavResult *out);
 void hub_webdav_cancel(void);
 void hub_webdav_cancel_and_join(void);
 
+/* Parsing helpers exposed for host unit tests */
+bool hub_webdav_extract_xml_text(const char *start, const char *end,
+                                 const char *local_name, char *out, size_t cap);
+bool hub_webdav_href_is_self(const char *remote_url, const char *href);
+
 #ifdef __cplusplus
 }
 #endif

@@ -21,6 +21,7 @@ enum SaveZip {
 
     static let maxEntryDecompressedBytes = 256 * 1024 * 1024
     static let maxTotalDecompressedBytes = 512 * 1024 * 1024
+    private static let inflateChunkSize = 64 * 1024
     private static let gregorian = Calendar(identifier: .gregorian)
 
     private static func crc(_ data: Data) -> UInt32 {
@@ -29,16 +30,76 @@ enum SaveZip {
         }
     }
 
-    private static func transform(_ data: Data, size: Int? = nil) throws -> Data {
+    private static func transform(
+        _ data: Data,
+        expectedSize: Int? = nil,
+        maxOutputBytes: Int = maxEntryDecompressedBytes
+    ) throws -> Data {
         var stream = z_stream()
-        let reading = size != nil
-        let status = reading
-            ? inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-            : deflateInit2_(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
-        guard status == Z_OK else { throw Failure.invalidArchive }
-        defer { if reading { inflateEnd(&stream) } else { deflateEnd(&stream) } }
+        if let expectedSize {
+            let limit = min(expectedSize, min(maxOutputBytes, maxEntryDecompressedBytes))
+            guard expectedSize >= 0, limit >= 0, data.count <= Int(UInt32.max) else {
+                throw Failure.invalidArchive
+            }
+            let status = inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+            guard status == Z_OK else { throw Failure.invalidArchive }
+            defer { inflateEnd(&stream) }
 
-        var output = Data(count: max(1, size ?? Int(deflateBound(&stream, uLong(data.count)))))
+            var chunk = [Bytef](repeating: 0, count: inflateChunkSize)
+            var output = Data()
+            try data.withUnsafeBytes { input in
+                stream.next_in = UnsafeMutablePointer(mutating: input.bindMemory(to: Bytef.self).baseAddress)
+                stream.avail_in = uInt(data.count)
+
+                var result: Int32 = Z_OK
+                while result != Z_STREAM_END {
+                    let produced: Int = chunk.withUnsafeMutableBufferPointer { dst in
+                        stream.next_out = dst.baseAddress
+                        stream.avail_out = uInt(inflateChunkSize)
+                        result = inflate(&stream, Z_NO_FLUSH)
+                        return inflateChunkSize - Int(stream.avail_out)
+                    }
+                    if produced > 0 {
+                        guard produced <= limit - output.count else {
+                            throw Failure.invalidArchive
+                        }
+                        chunk.withUnsafeBytes { rawBuf in
+                            if let base = rawBuf.baseAddress {
+                                output.append(base.assumingMemoryBound(to: UInt8.self), count: produced)
+                            }
+                        }
+                    }
+                    if result == Z_STREAM_END {
+                        break
+                    }
+                    if result != Z_OK {
+                        throw Failure.invalidArchive
+                    }
+                    if produced == 0 && stream.avail_in == 0 {
+                        throw Failure.invalidArchive
+                    }
+                }
+            }
+            guard stream.total_in == uLong(data.count), output.count == expectedSize else {
+                throw Failure.invalidArchive
+            }
+            return output
+        }
+
+        let status = deflateInit2_(
+            &stream,
+            Z_DEFAULT_COMPRESSION,
+            Z_DEFLATED,
+            -MAX_WBITS,
+            8,
+            Z_DEFAULT_STRATEGY,
+            ZLIB_VERSION,
+            Int32(MemoryLayout<z_stream>.size)
+        )
+        guard status == Z_OK else { throw Failure.invalidArchive }
+        defer { deflateEnd(&stream) }
+
+        var output = Data(count: max(1, Int(deflateBound(&stream, uLong(data.count)))))
         let capacity = output.count
         let result = data.withUnsafeBytes { input in
             output.withUnsafeMutableBytes { target -> Int32 in
@@ -46,11 +107,10 @@ enum SaveZip {
                 stream.avail_in = uInt(data.count)
                 stream.next_out = target.bindMemory(to: Bytef.self).baseAddress
                 stream.avail_out = uInt(capacity)
-                return reading ? inflate(&stream, Z_FINISH) : deflate(&stream, Z_FINISH)
+                return deflate(&stream, Z_FINISH)
             }
         }
-        guard result == Z_STREAM_END, stream.total_in == data.count,
-              size.map({ Int(stream.total_out) == $0 }) ?? true else {
+        guard result == Z_STREAM_END, stream.total_in == uLong(data.count) else {
             throw Failure.invalidArchive
         }
         output.count = Int(stream.total_out)
@@ -121,6 +181,10 @@ enum SaveZip {
     }
 
     static func read(_ url: URL) throws -> [Entry] {
+        if let fileSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+           fileSize > maxTotalDecompressedBytes {
+            throw Failure.unsupportedArchive
+        }
         let bytes = try Data(contentsOf: url)
         return try read(data: bytes)
     }
@@ -159,7 +223,8 @@ enum SaveZip {
             let nameSize = try n(p + 28, 2)
             let extra = try n(p + 30, 2)
             let comment = try n(p + 32, 2)
-            guard size <= maxEntryDecompressedBytes,
+            guard size >= 0,
+                  size <= maxEntryDecompressedBytes,
                   size <= maxTotalDecompressedBytes - totalDecompressed,
                   p + 46 + nameSize + extra + comment <= centralEnd else {
                 throw Failure.invalidArchive
@@ -185,8 +250,19 @@ enum SaveZip {
             let start = try local + 30 + n(local + 26, 2) + n(local + 28, 2)
             guard start <= bytes.count, packed <= bytes.count - start else { throw Failure.invalidArchive }
             let compressed = bytes.subdata(in: start..<(start + packed))
-            let data = method == 0 ? compressed : try transform(compressed, size: size)
-            guard data.count == size, crc(data) == checksum else { throw Failure.invalidArchive }
+            let entryLimit = min(maxEntryDecompressedBytes, maxTotalDecompressedBytes - totalDecompressed)
+            let data: Data
+            if method == 0 {
+                guard compressed.count == size, compressed.count <= entryLimit else {
+                    throw Failure.invalidArchive
+                }
+                data = compressed
+            } else {
+                data = try transform(compressed, expectedSize: size, maxOutputBytes: entryLimit)
+            }
+            guard data.count == size, data.count <= entryLimit, crc(data) == checksum else {
+                throw Failure.invalidArchive
+            }
             totalDecompressed += data.count
 
             let time = try n(p + 12, 2)

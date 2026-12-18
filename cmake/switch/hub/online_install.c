@@ -311,9 +311,16 @@ bool online_install_start(const char *slug, const char *display_title, HubEngine
         return false;
     atomic_store(&g_pause_req, false);
     atomic_store(&g_cancel_req, false);
-    g_expected_engine = expected_engine;
 
     pthread_mutex_lock(&g_job_mtx);
+    if (g_job_joinable) {
+        pthread_t old_th = g_job_thread;
+        g_job_joinable = false;
+        pthread_mutex_unlock(&g_job_mtx);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_job_mtx);
+    }
+    g_expected_engine = expected_engine;
     memset(&g_job, 0, sizeof(g_job));
     g_job.state = ONLINE_JOB_RUNNING;
     snprintf(g_job.slug, sizeof(g_job.slug), "%s", slug);

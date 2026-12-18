@@ -392,12 +392,18 @@ object WebDavSaveSync {
             val remoteRoot = config.normalizedRemotePath().trimStart('/')
 
             val localGames = LinkedHashMap<String, File>()
+            val localGamesWithFiles = HashSet<String>()
             for (root in AppStorage.saveRoots(appCtx)) {
                 val children = root.listFiles() ?: continue
                 for (child in children) {
                     if (!child.isDirectory || child.name.startsWith(".")) continue
-                    if (!localGames.containsKey(child.name)) {
-                        localGames[child.name] = AppStorage.gameSaveDirPath(appCtx, child.name)
+                    val name = child.name
+                    if (name in localGamesWithFiles) continue
+                    if (hasLocalSaveFiles(child)) {
+                        localGames[name] = child
+                        localGamesWithFiles.add(name)
+                    } else if (!localGames.containsKey(name)) {
+                        localGames[name] = AppStorage.gameSaveDirPath(appCtx, name)
                     }
                 }
             }
@@ -705,6 +711,29 @@ object WebDavSaveSync {
             return entry.lastModified == record.remoteModified && entry.size == record.remoteSize
         }
         return false
+    }
+
+    private fun hasLocalSaveFiles(root: File): Boolean {
+        if (!root.isDirectory) return false
+        fun visit(dir: File, depth: Int): Boolean {
+            if (depth > MAX_SCAN_DEPTH) return false
+            val children = dir.listFiles() ?: return false
+            for (child in children) {
+                val name = child.name
+                if (shouldIgnoreEntry(name)) continue
+                try {
+                    if (Files.isSymbolicLink(child.toPath())) continue
+                } catch (_: Throwable) {
+                }
+                if (child.isDirectory) {
+                    if (visit(child, depth + 1)) return true
+                } else if (child.isFile) {
+                    return true
+                }
+            }
+            return false
+        }
+        return visit(root, 0)
     }
 
     private fun scanLocalFiles(root: File): Map<String, File> {

@@ -14,11 +14,15 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <limits.h>
+#include <stdint.h>
+
 #include "nulib.h"
 #include "nulib/little_endian.h"
 
 #include "dungeon.h"
 #include "gfx_private.h"
+#include "memory.h"
 #include "vm.h"
 
 #if 0
@@ -493,14 +497,28 @@ static struct dungeon_draw_order_entry *dungeon_draw_order[] = {
  */
 static void dungeon_load_mp3(uint8_t *mp3)
 {
-	dungeon.tw = le_get16(mp3, 0);
-	dungeon.th = le_get16(mp3, 2);
-	if (dungeon.tw > MAX_TW || dungeon.th > MAX_TH)
-		VM_ERROR("Dungeon size too large: %ux%u", dungeon.tw, dungeon.th);
+	if (!mem_ptr_valid(mp3, 4)) {
+		WARNING("Out-of-bounds dungeon MP3 header");
+		dungeon.tw = 0;
+		dungeon.th = 0;
+		return;
+	}
+	unsigned tw = le_get16(mp3, 0);
+	unsigned th = le_get16(mp3, 2);
+	if (tw > MAX_TW || th > MAX_TH)
+		VM_ERROR("Dungeon size too large: %ux%u", tw, th);
+	if (!mem_ptr_valid(mp3, 4 + (size_t)tw * th * 4)) {
+		WARNING("Out-of-bounds dungeon MP3 tile data (%ux%u)", tw, th);
+		dungeon.tw = 0;
+		dungeon.th = 0;
+		return;
+	}
+	dungeon.tw = tw;
+	dungeon.th = th;
 
 	uint8_t *tile = mp3 + 4;
-	for (int row = 0; row < dungeon.th; row++) {
-		for (int col = 0; col < dungeon.tw; col++, tile += 4) {
+	for (unsigned row = 0; row < dungeon.th; row++) {
+		for (unsigned col = 0; col < dungeon.tw; col++, tile += 4) {
 			dungeon.tile[row][col] = (struct dungeon_tile) {
 				.walls = le_get16(tile, 0),
 				.id = tile[2],
@@ -515,6 +533,11 @@ static void dungeon_load_mp3(uint8_t *mp3)
  */
 static void dungeon_load_pal(uint8_t *pal)
 {
+	if (!mem_ptr_valid(pal, 32)) {
+		WARNING("Out-of-bounds dungeon palette");
+		memset(dungeon.pal, 0, sizeof(dungeon.pal));
+		return;
+	}
 	for (int i = 0; i < 16; i++) {
 		uint16_t c = le_get16(pal, i * 2);
 		dungeon.pal[i] = (SDL_Color) {
@@ -747,8 +770,23 @@ static void dungeon_draw_cg(SDL_Surface *dst, unsigned x, unsigned y, uint8_t wa
 		return;
 
 	struct kabe_entry *kabe = &kabe_entry[wall_id];
-	if (x + kabe->w > (unsigned)dst->w || y + kabe->h > (unsigned)dst->h)
+	if (dst->w <= 0 || dst->h <= 0
+			|| (uint64_t)x + kabe->w > (uint64_t)dst->w
+			|| (uint64_t)y + kabe->h > (uint64_t)dst->h)
 		return;
+	if (kabe->w == 0 || kabe->h == 0 || (kabe->w & 1)
+			|| kabe->w > INT_MAX || kabe->h > INT_MAX)
+		return;
+	size_t row_bytes = (size_t)(kabe->w / 2);
+	if ((size_t)kabe->h > SIZE_MAX / row_bytes)
+		return;
+	size_t data_bytes = row_bytes * (size_t)kabe->h;
+	if ((size_t)kabe->offset > SIZE_MAX - data_bytes
+			|| !mem_ptr_valid(kabe_dat, (size_t)kabe->offset + data_bytes)) {
+		WARNING("Out-of-bounds dungeon KABE data (wall_type=%u, wall_id=%u)",
+				wall_type, (unsigned)wall_id);
+		return;
+	}
 	uint8_t *src = kabe_dat + kabe->offset;
 
 	// XXX: CG data is 4-bit indexed bitmap

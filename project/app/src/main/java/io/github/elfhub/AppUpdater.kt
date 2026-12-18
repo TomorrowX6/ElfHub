@@ -312,8 +312,17 @@ object AppUpdater {
             openUrl(activity, release.releaseUrl)
             return
         }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(activity)
+            return
+        }
         if (!downloadActive.compareAndSet(false, true)) {
             Toast.makeText(activity, R.string.update_download_in_progress, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (AppStorage.isClearingCache()) {
+            downloadActive.set(false)
+            AppStorage.notifyCacheClearInProgress(activity)
             return
         }
         clearPendingInstall(deleteApk = false)

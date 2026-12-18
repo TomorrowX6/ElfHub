@@ -272,22 +272,22 @@ static uint32_t aiwm_eval(void)
 		} else if (op < 0xc0) {
 			uint8_t v = op - 0xa0;
 			int32_t idx = vm.stack_ptr ? (int32_t)vm.stack[--vm.stack_ptr] : 0;
-			uint64_t off = (uint64_t)AIWM_HEAP_OFF
-					+ ((v < 26) ? (uint64_t)mem_get_var32(v) : 0)
+			int64_t off = (int64_t)AIWM_HEAP_OFF
+					+ ((v < 26) ? (int64_t)mem_get_var32(v) : 0)
 					+ (int64_t)idx * 2;
 			uint32_t val = 0;
-			if (off + 2 <= sizeof(struct memory))
+			if (off >= 0 && (uint64_t)off <= sizeof(struct memory) - 2)
 				val = le_get16(memory_raw, (size_t)off);
 			if (vm.stack_ptr < VM_STACK_SIZE)
 				vm.stack[vm.stack_ptr++] = val;
 		} else if (op < 0xe0) {
 			uint8_t v = op - 0xc0;
 			int32_t idx = vm.stack_ptr ? (int32_t)vm.stack[--vm.stack_ptr] : 0;
-			uint64_t off = (uint64_t)AIWM_HEAP_OFF
-					+ ((v < 26) ? (uint64_t)mem_get_var32(v) : 0)
+			int64_t off = (int64_t)AIWM_HEAP_OFF
+					+ ((v < 26) ? (int64_t)mem_get_var32(v) : 0)
 					+ (int64_t)idx;
 			uint32_t val = 0;
-			if (off + 1 <= sizeof(struct memory))
+			if (off >= 0 && (uint64_t)off <= sizeof(struct memory) - 1)
 				val = memory_raw[(size_t)off];
 			if (vm.stack_ptr < VM_STACK_SIZE)
 				vm.stack[vm.stack_ptr++] = val;

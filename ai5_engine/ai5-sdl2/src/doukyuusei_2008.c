@@ -1742,26 +1742,32 @@ static void d2008_sys_savedata(struct param_list *params)
 	}
 	case 5: { // Load extra_vars (u16 at xoff)
 		unsigned slot = vm_expr_param(params, 1);
-		unsigned start = vm_expr_param(params, 2);
-		unsigned count = vm_expr_param(params, 3);
+		uint32_t start = vm_expr_param(params, 2);
+		uint32_t count = vm_expr_param(params, 3);
 		if (d2008_read_flag_file(slot, buf)) {
-			for (unsigned i = 0; i < count; i++) {
-				unsigned off = xoff + (start + i) * 2;
-				if (off + 2 <= hoff)
-					memcpy(memory_raw + off, buf + off, 2);
+			uint32_t limit = (hoff <= msz) ? hoff : msz;
+			uint32_t max_entries = (limit > xoff) ? (limit - xoff) / 2u : 0u;
+			if (start < max_entries && count > 0) {
+				if (count > max_entries - start)
+					count = max_entries - start;
+				size_t off = (size_t)xoff + (size_t)start * 2;
+				memcpy(memory_raw + off, buf + off, (size_t)count * 2);
 			}
 		}
 		break;
 	}
 	case 6: { // Save extra_vars (u16 at xoff)
 		unsigned slot = vm_expr_param(params, 1);
-		unsigned start = vm_expr_param(params, 2);
-		unsigned count = vm_expr_param(params, 3);
+		uint32_t start = vm_expr_param(params, 2);
+		uint32_t count = vm_expr_param(params, 3);
 		d2008_read_flag_file(slot, buf);
-		for (unsigned i = 0; i < count; i++) {
-			unsigned off = xoff + (start + i) * 2;
-			if (off + 2 <= hoff)
-				memcpy(buf + off, memory_raw + off, 2);
+		uint32_t limit = (hoff <= msz) ? hoff : msz;
+		uint32_t max_entries = (limit > xoff) ? (limit - xoff) / 2u : 0u;
+		if (start < max_entries && count > 0) {
+			if (count > max_entries - start)
+				count = max_entries - start;
+			size_t off = (size_t)xoff + (size_t)start * 2;
+			memcpy(buf + off, memory_raw + off, (size_t)count * 2);
 		}
 		d2008_write_flag_file(slot, buf);
 		break;

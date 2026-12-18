@@ -863,6 +863,8 @@ static atomic_bool cursor_dirty = false;
 static atomic_uint cursor_nr_frames = 2;
 static atomic_uint cursor_frame = 0;
 static atomic_uint cursor_frame_time[CURSOR_MAX_FRAMES] = { 500, 500 };
+static _Atomic int cursor_last_x = 0;
+static _Atomic int cursor_last_y = 0;
 static enum cursor_direction cursor_dir = CURSOR_DIR_NONE;
 
 static int nr_icons = 0;
@@ -1088,6 +1090,8 @@ void cursor_fini(void)
 	atomic_store(&cursor_frame_time[1], 500);
 	for (int i = 2; i < CURSOR_MAX_FRAMES; i++)
 		atomic_store(&cursor_frame_time[i], 0);
+	atomic_store_explicit(&cursor_last_x, 0, memory_order_relaxed);
+	atomic_store_explicit(&cursor_last_y, 0, memory_order_relaxed);
 	cursor_dir = CURSOR_DIR_NONE;
 }
 
@@ -1292,6 +1296,24 @@ void cursor_hide(void)
 		atomic_store(&cursor_dirty, true);
 }
 
+void cursor_record_pos(unsigned x, unsigned y)
+{
+	atomic_store_explicit(&cursor_last_x, (int)x, memory_order_relaxed);
+	atomic_store_explicit(&cursor_last_y, (int)y, memory_order_relaxed);
+}
+
+void cursor_get_last_pos(unsigned *x_out, unsigned *y_out)
+{
+	if (ai5_touch_get_pos(x_out, y_out))
+		return;
+	int lx = atomic_load_explicit(&cursor_last_x, memory_order_relaxed);
+	int ly = atomic_load_explicit(&cursor_last_y, memory_order_relaxed);
+	if (x_out)
+		*x_out = lx > 0 ? (unsigned)lx : 0;
+	if (y_out)
+		*y_out = ly > 0 ? (unsigned)ly : 0;
+}
+
 void cursor_set_pos(unsigned x, unsigned y)
 {
 	CURSOR_LOG("cursor_set_pos(%u,%u)", x, y);
@@ -1302,6 +1324,7 @@ void cursor_set_pos(unsigned x, unsigned y)
 	if (gfx_view.h > 0 && y >= gfx_view.h)
 		y = gfx_view.h - 1;
 	ai5_touch_set_pos(x, y);
+	cursor_record_pos(x, y);
 	cursor_mark_dirty();
 #ifndef AI5_EMBEDDED
 	if (gfx.renderer && gfx.window) {
@@ -1314,8 +1337,13 @@ void cursor_set_pos(unsigned x, unsigned y)
 
 void cursor_get_pos(unsigned *x_out, unsigned *y_out)
 {
-	if (ai5_touch_get_pos(x_out, y_out))
+	unsigned lx = 0, ly = 0;
+	if (ai5_touch_get_pos(&lx, &ly)) {
+		cursor_record_pos(lx, ly);
+		if (x_out) *x_out = lx;
+		if (y_out) *y_out = ly;
 		return;
+	}
 
 	int x, y;
 	SDL_GetMouseState(&x, &y);
@@ -1323,10 +1351,13 @@ void cursor_get_pos(unsigned *x_out, unsigned *y_out)
 	float fx = (float)x, fy = (float)y;
 	if (gfx.renderer)
 		SDL_RenderWindowToLogical(gfx.renderer, x, y, &fx, &fy);
-	*x_out = (fx < 0 || gfx_view.w == 0) ? 0
+	lx = (fx < 0 || gfx_view.w == 0) ? 0
 		: (fx >= gfx_view.w ? gfx_view.w - 1 : (unsigned)fx);
-	*y_out = (fy < 0 || gfx_view.h == 0) ? 0
+	ly = (fy < 0 || gfx_view.h == 0) ? 0
 		: (fy >= gfx_view.h ? gfx_view.h - 1 : (unsigned)fy);
+	cursor_record_pos(lx, ly);
+	if (x_out) *x_out = lx;
+	if (y_out) *y_out = ly;
 }
 
 void cursor_swap(void)

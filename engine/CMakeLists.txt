@@ -153,6 +153,35 @@ else()
     pkg_check_modules(FT REQUIRED freetype2)
     pkg_check_modules(VORBISFILE REQUIRED vorbisfile)
 
+    if(BUILD_TESTING)
+        add_executable(ai6_engine_test ${CORE_SOURCES} ai6_engine_test.c)
+        target_include_directories(ai6_engine_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${SDL2_INCLUDE_DIRS}
+            ${FT_INCLUDE_DIRS}
+            ${VORBISFILE_INCLUDE_DIRS}
+        )
+        target_compile_definitions(ai6_engine_test PRIVATE
+            $<$<NOT:$<CONFIG:Debug>>:NDEBUG>
+        )
+        target_compile_options(ai6_engine_test PRIVATE
+            $<$<NOT:$<CONFIG:Debug>>:-O3>
+            -ffunction-sections
+            -fdata-sections
+            -Wall
+            -Wextra
+            -Wno-unused-function
+            -Wno-unused-parameter
+        )
+        target_link_libraries(ai6_engine_test PRIVATE
+            ${SDL2_LIBRARIES}
+            ${FT_LIBRARIES}
+            ${VORBISFILE_LIBRARIES}
+            z m
+        )
+        add_test(NAME ai6_engine_test COMMAND ai6_engine_test)
+    endif()
+
     add_executable(ai6_host_test ${CORE_SOURCES} ai6_host_test.c)
     target_include_directories(ai6_host_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}

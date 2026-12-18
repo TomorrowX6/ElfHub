@@ -49,10 +49,17 @@ Ai6Value ai6_val_dup(const Ai6Value *src) {
     return ai6_val_int(src->number);
 }
 
+static int vm_set_error(Ai6Vm *v, const char *msg) {
+    if (v) {
+        snprintf(v->error, sizeof(v->error), "%.64s @0x%zx op=0x%02x: %.150s",
+                 v->module >= 0 ? v->modules[v->module].name : "<none>",
+                 v->instruction_ip, v->opcode, msg);
+    }
+    return -1;
+}
+
 static int vm_fail(Ai6Vm *v, const char *msg) {
-    snprintf(v->error, sizeof(v->error), "%.64s @0x%zx op=0x%02x: %.150s",
-             v->module >= 0 ? v->modules[v->module].name : "<none>",
-             v->instruction_ip, v->opcode, msg);
+    vm_set_error(v, msg);
     v->status = AI6_VM_ERROR;
     return -1;
 }
@@ -136,24 +143,25 @@ int ai6_vm_find_module(const Ai6Vm *v, const char *name) {
 }
 
 int ai6_vm_add_module(Ai6Vm *v, const char *name, const uint8_t *buf, size_t size) {
+    if (!v) return -1;
     int existing = ai6_vm_find_module(v, name);
     if (existing >= 0) return existing;
     if (!name || !buf || size < 4 || v->module_count >= AI6_VM_MAX_MODULES) {
-        return vm_fail(v, "invalid module");
+        return vm_set_error(v, "invalid module");
     }
     uint32_t ckpt_cnt = le32(buf);
     uint64_t base = 4ULL + (uint64_t)ckpt_cnt * 4ULL;
-    if (base > size) return vm_fail(v, "invalid checkpoint table");
+    if (base > size) return vm_set_error(v, "invalid checkpoint table");
 
     uint8_t *owned = (uint8_t *)malloc(size + 1);
-    if (!owned) return vm_fail(v, "oom");
+    if (!owned) return vm_set_error(v, "oom");
     memcpy(owned, buf, size);
     owned[size] = 0;
 
     const uint8_t *code = owned + base;
     size_t code_sz = size - (size_t)base;
     uint8_t *marks = (uint8_t *)calloc(code_sz + 1, 1);
-    if (!marks) { free(owned); return vm_fail(v, "oom"); }
+    if (!marks) { free(owned); return vm_set_error(v, "oom"); }
 
     size_t p = 0;
     while (p < code_sz) {
@@ -183,12 +191,13 @@ int ai6_vm_add_module(Ai6Vm *v, const char *name, const uint8_t *buf, size_t siz
     m->code = code;
     m->code_size = code_sz;
     m->boundaries = marks;
+    v->error[0] = 0;
     return (int)id;
 
 bad:
     free(owned);
     free(marks);
-    return vm_fail(v, "malformed bytecode");
+    return vm_set_error(v, "malformed bytecode");
 }
 
 int ai6_vm_checkpoint_offset(const Ai6Vm *v, int module_id, uint32_t ckpt, size_t *out_ip) {

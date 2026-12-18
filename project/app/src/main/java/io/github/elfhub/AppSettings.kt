@@ -1090,6 +1090,7 @@ object AppStorage {
     private const val MIGRATE_PARALLEL_FILE_MAX_BYTES = 4L * 1024L * 1024L
     private const val MIGRATE_PARALLEL_THREADS = 4
     private val migrationLock = AtomicBoolean(false)
+    private val cacheClearLock = AtomicBoolean(false)
     private val migrationExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ElfHubStorageMigration").apply { isDaemon = true }
     }
@@ -1106,6 +1107,28 @@ object AppStorage {
 
     fun isMigrationInProgress(): Boolean =
         migrationLock.get() || migrationState is StorageMigrationState.Migrating
+
+    fun isClearingCache(): Boolean = cacheClearLock.get()
+
+    fun tryBeginCacheClear(): Boolean = cacheClearLock.compareAndSet(false, true)
+
+    fun endCacheClear() {
+        cacheClearLock.set(false)
+    }
+
+    fun notifyCacheClearInProgress(context: Context) {
+        val lctx = AppSettings.wrapThemeContext(context)
+        Toast.makeText(
+            lctx,
+            GamepadBridge.tr(
+                lctx,
+                "正在清理缓存，请等待清理完成后再操作",
+                "キャッシュを消去中です。完了してから操作してください",
+                "Clearing cache. Please wait until it finishes."
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
 
     fun addMigrationListener(listener: (StorageMigrationState) -> Unit) {
         migrationListeners.add(listener)
@@ -1177,6 +1200,7 @@ object AppStorage {
      */
     fun startMigrationIfNeeded(context: Context, markSeenIfNoMigration: Boolean = false): Boolean {
         if (isMigrationInProgress() ||
+            isClearingCache() ||
             InstallManager.isInstalling() ||
             ElfRuntimeUtils.isGameProcessRunning(context)
         ) {
@@ -1184,6 +1208,10 @@ object AppStorage {
         }
         if (!AppSettings.prefersPublicStorage(context) || !hasPermission(context)) return false
         if (!migrationLock.compareAndSet(false, true)) return false
+        if (isClearingCache()) {
+            migrationLock.set(false)
+            return false
+        }
         val appCtx = context.applicationContext
         try {
             migrationExecutor.execute {
@@ -1191,7 +1219,8 @@ object AppStorage {
                 var publishedTerminal = false
                 try {
                     val shouldMigrate = try {
-                        if (InstallManager.isInstalling() ||
+                        if (isClearingCache() ||
+                            InstallManager.isInstalling() ||
                             ElfRuntimeUtils.isGameProcessRunning(appCtx) ||
                             publicRoot(appCtx) == null
                         ) {
@@ -1208,7 +1237,7 @@ object AppStorage {
                         false
                     }
                     if (!shouldMigrate) return@execute
-                    if (InstallManager.isInstalling() || ElfRuntimeUtils.isGameProcessRunning(appCtx)) {
+                    if (isClearingCache() || InstallManager.isInstalling() || ElfRuntimeUtils.isGameProcessRunning(appCtx)) {
                         return@execute
                     }
                     startedMigration = true

@@ -400,6 +400,8 @@ static const char *find_xml_tag_close(const char *xml, const char *end, const ch
 
 static bool extract_xml_text(const char *start, const char *end, const char *local_name, char *out, size_t cap)
 {
+    if (!out || cap == 0)
+        return false;
     out[0] = '\0';
     const char *inner = NULL;
     if (!find_xml_tag_open(start, end, local_name, &inner))
@@ -411,16 +413,86 @@ static bool extract_xml_text(const char *start, const char *end, const char *loc
         ++inner;
     while (close > inner && (close[-1] == ' ' || close[-1] == '\t' || close[-1] == '\r' || close[-1] == '\n'))
         --close;
-    size_t len = (size_t)(close - inner);
-    if (len >= cap)
-        len = cap - 1;
-    memcpy(out, inner, len);
+
+    size_t len = 0;
+    const char *p = inner;
+    while (p < close && len + 1 < cap) {
+        if (*p == '&') {
+            size_t rem = (size_t)(close - p);
+            if (rem >= 5 && memcmp(p, "&amp;", 5) == 0) {
+                out[len++] = '&';
+                p += 5;
+                continue;
+            }
+            if (rem >= 6 && memcmp(p, "&apos;", 6) == 0) {
+                out[len++] = '\'';
+                p += 6;
+                continue;
+            }
+            if (rem >= 6 && memcmp(p, "&quot;", 6) == 0) {
+                out[len++] = '"';
+                p += 6;
+                continue;
+            }
+            if (rem >= 4 && memcmp(p, "&lt;", 4) == 0) {
+                out[len++] = '<';
+                p += 4;
+                continue;
+            }
+            if (rem >= 4 && memcmp(p, "&gt;", 4) == 0) {
+                out[len++] = '>';
+                p += 4;
+                continue;
+            }
+            if (rem >= 4 && p[1] == '#') {
+                const char *semi = memchr(p + 2, ';', rem - 2 > 10 ? 10 : rem - 2);
+                if (semi && semi > p + 2) {
+                    bool is_hex = (p[2] == 'x' || p[2] == 'X');
+                    const char *d = is_hex ? p + 3 : p + 2;
+                    unsigned long cp = 0;
+                    bool valid_num = (d < semi);
+                    for (; d < semi; ++d) {
+                        unsigned digit = 0;
+                        if (*d >= '0' && *d <= '9')
+                            digit = (unsigned)(*d - '0');
+                        else if (is_hex && *d >= 'a' && *d <= 'f')
+                            digit = (unsigned)(*d - 'a' + 10);
+                        else if (is_hex && *d >= 'A' && *d <= 'F')
+                            digit = (unsigned)(*d - 'A' + 10);
+                        else {
+                            valid_num = false;
+                            break;
+                        }
+                        cp = cp * (is_hex ? 16u : 10u) + digit;
+                        if (cp > 0x7Fu) {
+                            valid_num = false;
+                            break;
+                        }
+                    }
+                    if (valid_num && cp >= 1u && cp <= 0x7Fu) {
+                        out[len++] = (char)cp;
+                        p = semi + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        out[len++] = *p++;
+    }
     out[len] = '\0';
     return len > 0;
 }
 
+bool hub_webdav_extract_xml_text(const char *start, const char *end,
+                                 const char *local_name, char *out, size_t cap)
+{
+    return extract_xml_text(start, end, local_name, out, cap);
+}
+
 static void url_path_tail(const char *url, char *out, size_t cap)
 {
+    if (!out || cap == 0)
+        return;
     /* Strip scheme+host if present, and strip trailing '/' */
     const char *p = strstr(url, "://");
     if (p) {
@@ -430,7 +502,7 @@ static void url_path_tail(const char *url, char *out, size_t cap)
         p = url;
     }
     size_t len = strlen(p);
-    while (len > 1 && p[len - 1] == '/')
+    while (len > 0 && p[len - 1] == '/')
         --len;
     if (len >= cap)
         len = cap - 1;
@@ -438,8 +510,107 @@ static void url_path_tail(const char *url, char *out, size_t cap)
     out[len] = '\0';
 }
 
+static bool normalize_dav_path(CURL *curl, const char *url, char *out, size_t cap)
+{
+    if (!url || !out || cap == 0)
+        return false;
+    char raw[WEBDAV_URL_CAP];
+    url_path_tail(url, raw, sizeof(raw));
+    int dec_len = 0;
+    char *decoded = curl_easy_unescape(curl, raw, 0, &dec_len);
+    if (!decoded)
+        return false;
+    if (dec_len < 0 || memchr(decoded, '\0', (size_t)dec_len) != NULL) {
+        curl_free(decoded);
+        return false;
+    }
+    size_t len = (size_t)dec_len;
+    while (len > 0 && decoded[len - 1] == '/')
+        --len;
+    if (len >= cap) {
+        curl_free(decoded);
+        return false;
+    }
+    memcpy(out, decoded, len);
+    out[len] = '\0';
+    curl_free(decoded);
+    return true;
+}
+
+bool hub_webdav_href_is_self(const char *remote_url, const char *href)
+{
+    if (!remote_url || !href)
+        return false;
+    CURL *curl = curl_easy_init();
+    char self_norm[WEBDAV_URL_CAP], href_norm[WEBDAV_URL_CAP];
+    bool ok = normalize_dav_path(curl, remote_url, self_norm, sizeof(self_norm)) &&
+              normalize_dav_path(curl, href, href_norm, sizeof(href_norm));
+    if (curl)
+        curl_easy_cleanup(curl);
+    return ok && strcasecmp(href_norm, self_norm) == 0;
+}
+
+typedef struct {
+    char local_path[HUB_PATH_SIZE];
+    time_t remote_mtime;
+    bool has_mtime;
+    bool downloaded;
+    bool download_failed;
+} RemoteFileInfo;
+
+typedef struct {
+    RemoteFileInfo *items;
+    size_t count;
+    size_t cap;
+} RemoteFileList;
+
+static void remote_file_list_free(RemoteFileList *list)
+{
+    if (!list)
+        return;
+    free(list->items);
+    list->items = NULL;
+    list->count = 0;
+    list->cap = 0;
+}
+
+static bool remote_file_list_add(RemoteFileList *list, const char *local_path,
+                                 bool has_mtime, time_t remote_mtime,
+                                 bool downloaded, bool download_failed)
+{
+    if (!list || !local_path)
+        return false;
+    if (list->count == list->cap) {
+        size_t next = list->cap ? list->cap * 2 : 32;
+        RemoteFileInfo *grown = realloc(list->items, next * sizeof(*grown));
+        if (!grown)
+            return false;
+        list->items = grown;
+        list->cap = next;
+    }
+    RemoteFileInfo *info = &list->items[list->count++];
+    snprintf(info->local_path, sizeof(info->local_path), "%s", local_path);
+    info->has_mtime = has_mtime;
+    info->remote_mtime = remote_mtime;
+    info->downloaded = downloaded;
+    info->download_failed = download_failed;
+    return true;
+}
+
+static const RemoteFileInfo *remote_file_list_find(const RemoteFileList *list, const char *local_path)
+{
+    if (!list || !local_path)
+        return NULL;
+    for (size_t i = 0; i < list->count; ++i) {
+        if (strcasecmp(list->items[i].local_path, local_path) == 0)
+            return &list->items[i];
+    }
+    return NULL;
+}
+
 static void download_dir_rec(CURL *curl, const char *remote_url, const char *local_dir,
-                             unsigned depth, size_t *downloaded, size_t *failed)
+                             unsigned depth, RemoteFileList *remote_files,
+                             size_t *downloaded, size_t *failed)
 {
     if (depth > WEBDAV_MAX_DEPTH || wd_cancelled())
         return;
@@ -461,11 +632,16 @@ static void download_dir_rec(CURL *curl, const char *remote_url, const char *loc
 
     if (res != CURLE_OK || (code != 207 && code != 200) || !xb.buf) {
         free(xb.buf);
+        ++(*failed);
         return;
     }
 
-    char self_path[512];
-    url_path_tail(remote_url, self_path, sizeof(self_path));
+    char self_norm[WEBDAV_URL_CAP];
+    if (!normalize_dav_path(curl, remote_url, self_norm, sizeof(self_norm))) {
+        free(xb.buf);
+        ++(*failed);
+        return;
+    }
     (void)hub_mkdir_p(local_dir);
 
     const char *cur = xb.buf;
@@ -480,14 +656,17 @@ static void download_dir_rec(CURL *curl, const char *remote_url, const char *loc
             break;
         cur = resp_after;
 
-        char href[512], lastmod[96];
+        char href[WEBDAV_URL_CAP], lastmod[96];
         if (!extract_xml_text(resp_inner, resp_close, "href", href, sizeof(href)))
             continue;
-        char href_path[512];
-        url_path_tail(href, href_path, sizeof(href_path));
-        if (!strcasecmp(href_path, self_path))
+        char href_norm[WEBDAV_URL_CAP];
+        if (!normalize_dav_path(curl, href, href_norm, sizeof(href_norm)))
+            continue;
+        if (strcasecmp(href_norm, self_norm) == 0)
             continue; /* Skip directory itself */
 
+        char href_path[WEBDAV_URL_CAP];
+        url_path_tail(href, href_path, sizeof(href_path));
         const char *slash = strrchr(href_path, '/');
         const char *raw_leaf = slash ? slash + 1 : href_path;
         if (!raw_leaf[0])
@@ -498,7 +677,12 @@ static void download_dir_rec(CURL *curl, const char *remote_url, const char *loc
         if (!decoded)
             continue;
         char leaf[256];
-        snprintf(leaf, sizeof(leaf), "%.*s", dec_len > 255 ? 255 : dec_len, decoded);
+        if (dec_len <= 0 || (size_t)dec_len >= sizeof(leaf) || memchr(decoded, '\0', (size_t)dec_len) != NULL) {
+            curl_free(decoded);
+            continue;
+        }
+        memcpy(leaf, decoded, (size_t)dec_len);
+        leaf[dec_len] = '\0';
         curl_free(decoded);
 
         if (leaf[0] == '.' || strchr(leaf, '/') || !hub_install_relative_path(leaf))
@@ -524,24 +708,38 @@ static void download_dir_rec(CURL *curl, const char *remote_url, const char *loc
 
         if (is_col) {
             (void)hub_mkdir_p(child_local);
-            download_dir_rec(curl, child_url, child_local, depth + 1, downloaded, failed);
+            download_dir_rec(curl, child_url, child_local, depth + 1, remote_files, downloaded, failed);
         } else {
+            bool has_remote_mt = false;
+            time_t remote_mt = (time_t)-1;
+            if (extract_xml_text(resp_inner, resp_close, "getlastmodified", lastmod, sizeof(lastmod))) {
+                remote_mt = curl_getdate(lastmod, NULL);
+                has_remote_mt = (remote_mt != (time_t)-1);
+            }
             bool should_dl = true;
             struct stat st;
             if (stat(child_local, &st) == 0 && S_ISREG(st.st_mode)) {
-                if (extract_xml_text(resp_inner, resp_close, "getlastmodified", lastmod, sizeof(lastmod))) {
-                    time_t remote_mt = curl_getdate(lastmod, NULL);
-                    if (remote_mt != (time_t)-1 && remote_mt <= st.st_mtime + 2)
+                if (has_remote_mt) {
+                    if (remote_mt <= st.st_mtime + 2)
                         should_dl = false;
                 } else {
                     should_dl = false;
                 }
             }
+            bool dl_ok = false;
+            bool dl_failed = false;
             if (should_dl) {
-                if (download_file(curl, child_url, child_local))
+                if (download_file(curl, child_url, child_local)) {
                     ++(*downloaded);
-                else
+                    dl_ok = true;
+                } else {
                     ++(*failed);
+                    dl_failed = true;
+                }
+            }
+            if (remote_files &&
+                !remote_file_list_add(remote_files, child_local, has_remote_mt, remote_mt, dl_ok, dl_failed)) {
+                ++(*failed);
             }
         }
     }
@@ -550,7 +748,8 @@ static void download_dir_rec(CURL *curl, const char *remote_url, const char *loc
 }
 
 static void upload_dir_rec(CURL *curl, const char *local_dir, const char *remote_url,
-                           unsigned depth, size_t *uploaded, size_t *failed)
+                           unsigned depth, const RemoteFileList *remote_files,
+                           size_t *uploaded, size_t *failed)
 {
     if (depth > WEBDAV_MAX_DEPTH || wd_cancelled())
         return;
@@ -572,8 +771,15 @@ static void upload_dir_rec(CURL *curl, const char *local_dir, const char *remote
             continue;
         if (S_ISDIR(st.st_mode)) {
             webdav_mkcol(curl, child_url);
-            upload_dir_rec(curl, full, child_url, depth + 1, uploaded, failed);
+            upload_dir_rec(curl, full, child_url, depth + 1, remote_files, uploaded, failed);
         } else if (S_ISREG(st.st_mode)) {
+            const RemoteFileInfo *rf = remote_file_list_find(remote_files, full);
+            if (rf) {
+                if (rf->downloaded || rf->download_failed)
+                    continue;
+                if (rf->has_mtime && st.st_mtime <= rf->remote_mtime + 2)
+                    continue;
+            }
             if (upload_file(curl, full, child_url))
                 ++(*uploaded);
             else
@@ -613,11 +819,13 @@ bool hub_webdav_sync_game(const char *root, const HubGame *game, bool upload_onl
         return false;
     }
 
+    RemoteFileList remote_files = {0};
     size_t downloaded = 0, uploaded = 0, failed = 0;
     if (!upload_only && !wd_cancelled())
-        download_dir_rec(curl, base_url, save_dir, 0, &downloaded, &failed);
-    if (!wd_cancelled())
-        upload_dir_rec(curl, save_dir, base_url, 0, &uploaded, &failed);
+        download_dir_rec(curl, base_url, save_dir, 0, &remote_files, &downloaded, &failed);
+    if (!wd_cancelled() && (upload_only || failed == 0))
+        upload_dir_rec(curl, save_dir, base_url, 0, upload_only ? NULL : &remote_files, &uploaded, &failed);
+    remote_file_list_free(&remote_files);
 
     curl_easy_cleanup(curl);
     hub_socket_release();
@@ -630,6 +838,8 @@ bool hub_webdav_sync_game(const char *root, const HubGame *game, bool upload_onl
         if (downloaded > 0)
             snprintf(status, 160, "Downloaded %zu, uploaded %zu file(s)%s",
                      downloaded, uploaded, failed ? " (some failed)" : "");
+        else if (failed > 0 && uploaded == 0)
+            snprintf(status, 160, "Sync failed (%zu error(s))", failed);
         else
             snprintf(status, 160, "Synced %zu save file(s)%s",
                      uploaded, failed ? " (some failed)" : "");
@@ -723,6 +933,13 @@ static bool start_wd_job(WebDavJob *job)
     }
     atomic_store(&g_webdav_cancel, false);
     pthread_mutex_lock(&g_wd_mtx);
+    if (g_wd_joinable) {
+        pthread_t old_th = g_wd_thread;
+        g_wd_joinable = false;
+        pthread_mutex_unlock(&g_wd_mtx);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_wd_mtx);
+    }
     if (!hub_thread_create(&g_wd_thread, webdav_worker_main, job)) {
         pthread_mutex_unlock(&g_wd_mtx);
         free(job);
