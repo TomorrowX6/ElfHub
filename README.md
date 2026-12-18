@@ -19,13 +19,13 @@
 
 ## 下载
 
-前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.26](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.26) 安装包如下：
+前往 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 获取安装包（开发构建见 [Actions → Build ElfHub](https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml)）。[v1.1.27](https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.27) 安装包如下：
 
 | 平台 | 系统要求 | 安装包 |
 | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.26-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-arm64-v8a.apk) |
-| **iOS** | iOS 15.0+ · `arm64`（未签名 IPA） | [ElfHub-v1.1.26-ios-unsigned.ipa](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-ios-unsigned.ipa) |
-| **Nintendo Switch** | Atmosphere / hbmenu（解压至 SD 卡根目录） | [ElfHub-v1.1.26-switch.zip](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-switch.zip) |
+| **Android** | Android 8.0+ · `arm64-v8a` | [ElfHub-v1.1.27-arm64-v8a.apk](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.27/ElfHub-v1.1.27-arm64-v8a.apk) |
+| **iOS** | iOS 15.0+ · `arm64`（未签名 IPA） | [ElfHub-v1.1.27-ios-unsigned.ipa](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.27/ElfHub-v1.1.27-ios-unsigned.ipa) |
+| **Nintendo Switch** | Atmosphere / hbmenu（解压至 SD 卡根目录） | [ElfHub-v1.1.27-switch.zip](https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.27/ElfHub-v1.1.27-switch.zip) |
 
 ## 核心特性
 
