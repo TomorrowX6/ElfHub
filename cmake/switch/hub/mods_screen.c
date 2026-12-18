@@ -232,10 +232,17 @@ static bool start_mod_job(HubApp *app, ModJobArgs *job, const char *title)
         hub_toast(app, hub_tr("补丁任务正在运行", "パッチ処理が実行中です", "Mod task already running"));
         return false;
     }
-    atomic_store(&g_mod_cancel, false);
-    g_mod_last_redraw_ns = 0;
 
     pthread_mutex_lock(&g_mod_mtx);
+    if (g_mod_joinable) {
+        pthread_t old_th = g_mod_thread;
+        g_mod_joinable = false;
+        pthread_mutex_unlock(&g_mod_mtx);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_mod_mtx);
+    }
+    atomic_store(&g_mod_cancel, false);
+    g_mod_last_redraw_ns = 0;
     g_mod_done_unread = false;
     g_mod_ok = false;
     g_mod_kind = job->kind;

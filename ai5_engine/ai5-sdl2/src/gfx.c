@@ -16,6 +16,7 @@
 
 #include <stdlib.h>
 #include <stdatomic.h>
+#include <limits.h>
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
@@ -1679,58 +1680,102 @@ void gfx_set_screen_surface(unsigned i)
  */
 bool gfx_copy_clip(SDL_Surface *src, SDL_Rect *src_r, SDL_Surface *dst, SDL_Point *dst_p)
 {
-	if (unlikely(src_r->x < 0)) {
-		src_r->w += src_r->x;
-		dst_p->x -= src_r->x;
-		src_r->x = 0;
+	if (unlikely(!src || !dst || src->w <= 0 || src->h <= 0 || dst->w <= 0 || dst->h <= 0))
+		return false;
+	if (unlikely(src_r->w <= 0 || src_r->h <= 0))
+		return false;
+
+	int64_t sx = src_r->x;
+	int64_t sy = src_r->y;
+	int64_t dx = dst_p->x;
+	int64_t dy = dst_p->y;
+	int64_t w = src_r->w;
+	int64_t h = src_r->h;
+
+	if (unlikely(sx < 0)) {
+		w += sx;
+		dx -= sx;
+		sx = 0;
 	}
-	if (unlikely(src_r->y < 0)) {
-		src_r->h += src_r->y;
-		dst_p->y -= src_r->y;
-		src_r->y = 0;
+	if (unlikely(sy < 0)) {
+		h += sy;
+		dy -= sy;
+		sy = 0;
 	}
-	if (unlikely(dst_p->x < 0)) {
-		src_r->w += dst_p->x;
-		src_r->x -= dst_p->x;
-		dst_p->x = 0;
+	if (unlikely(dx < 0)) {
+		w += dx;
+		sx -= dx;
+		dx = 0;
 	}
-	if (unlikely(dst_p->y < 0)) {
-		src_r->h += dst_p->y;
-		src_r->y -= dst_p->y;
-		dst_p->y = 0;
+	if (unlikely(dy < 0)) {
+		h += dy;
+		sy -= dy;
+		dy = 0;
 	}
-	if (unlikely(src_r->x + src_r->w > src->w)) {
-		src_r->w = src->w - src_r->x;
+	if (unlikely(w <= 0 || h <= 0 || sx >= src->w || sy >= src->h
+			|| dx >= dst->w || dy >= dst->h)) {
+		return false;
 	}
-	if (unlikely(src_r->y + src_r->h > src->h)) {
-		src_r->h = src->h - src_r->y;
+	if (unlikely(sx + w > src->w)) {
+		w = (int64_t)src->w - sx;
 	}
-	if (unlikely(dst_p->x + src_r->w > dst->w)) {
-		src_r->w = dst->w - dst_p->x;
+	if (unlikely(sy + h > src->h)) {
+		h = (int64_t)src->h - sy;
 	}
-	if (unlikely(dst_p->y + src_r->h > dst->h)) {
-		src_r->h = dst->h - dst_p->y;
+	if (unlikely(dx + w > dst->w)) {
+		w = (int64_t)dst->w - dx;
 	}
-	return src_r->w > 0 && src_r->h > 0;
+	if (unlikely(dy + h > dst->h)) {
+		h = (int64_t)dst->h - dy;
+	}
+	if (unlikely(w <= 0 || h <= 0))
+		return false;
+
+	src_r->x = (int)sx;
+	src_r->y = (int)sy;
+	src_r->w = (int)w;
+	src_r->h = (int)h;
+	dst_p->x = (int)dx;
+	dst_p->y = (int)dy;
+	return true;
 }
 
 bool gfx_fill_clip(SDL_Surface *s, SDL_Rect *r)
 {
-	if (unlikely(r->x < 0)) {
-		r->w += r->x;
-		r->x = 0;
+	if (unlikely(!s || s->w <= 0 || s->h <= 0))
+		return false;
+	if (unlikely(r->w <= 0 || r->h <= 0))
+		return false;
+
+	int64_t x = r->x;
+	int64_t y = r->y;
+	int64_t w = r->w;
+	int64_t h = r->h;
+
+	if (unlikely(x < 0)) {
+		w += x;
+		x = 0;
 	}
-	if (unlikely(r->y < 0)) {
-		r->h += r->y;
-		r->y = 0;
+	if (unlikely(y < 0)) {
+		h += y;
+		y = 0;
 	}
-	if (unlikely(r->x + r->w > s->w)) {
-		r->w = s->w - r->x;
+	if (unlikely(w <= 0 || h <= 0 || x >= s->w || y >= s->h))
+		return false;
+	if (unlikely(x + w > s->w)) {
+		w = (int64_t)s->w - x;
 	}
-	if (unlikely(r->y + r->h > s->h)) {
-		r->h = s->h - r->y;
+	if (unlikely(y + h > s->h)) {
+		h = (int64_t)s->h - y;
 	}
-	return r->w > 0 && r->h > 0;
+	if (unlikely(w <= 0 || h <= 0))
+		return false;
+
+	r->x = (int)x;
+	r->y = (int)y;
+	r->w = (int)w;
+	r->h = (int)h;
+	return true;
 }
 
 static bool gfx_copy_begin(SDL_Surface *src, SDL_Rect *src_r, SDL_Surface *dst,
@@ -2299,24 +2344,36 @@ static void gfx_direct_draw_cg_at(struct gfx_surface *dst_surf, struct cg *cg,
 		int dst_x, int dst_y)
 {
 	SDL_Surface *dst = dst_surf->s;
+	if (!dst || dst->w <= 0 || dst->h <= 0 || cg->metrics.w == 0 || cg->metrics.h == 0
+			|| cg->metrics.w > INT_MAX || cg->metrics.h > INT_MAX)
+		return;
+
+	int64_t sx = 0, sy = 0;
+	int64_t dx = dst_x, dy = dst_y;
+	int64_t w = cg->metrics.w;
+	int64_t h = cg->metrics.h;
+	if (dx < 0) { sx -= dx; w += dx; dx = 0; }
+	if (dy < 0) { sy -= dy; h += dy; dy = 0; }
+	if (w <= 0 || h <= 0 || dx >= dst->w || dy >= dst->h)
+		return;
+	if (dx + w > dst->w) w = (int64_t)dst->w - dx;
+	if (dy + h > dst->h) h = (int64_t)dst->h - dy;
+	if (w <= 0 || h <= 0)
+		return;
+
+	int src_x = (int)sx, src_y = (int)sy;
+	int x = (int)dx, y = (int)dy;
+	int cw = (int)w, ch = (int)h;
+
 	if (dst_surf->alpha) {
-		int src_x = 0, src_y = 0;
-		int w = (int)cg->metrics.w;
-		int h = (int)cg->metrics.h;
-		if (dst_x < 0) { src_x -= dst_x; w += dst_x; dst_x = 0; }
-		if (dst_y < 0) { src_y -= dst_y; h += dst_y; dst_y = 0; }
-		if (dst_x + w > dst->w) w = dst->w - dst_x;
-		if (dst_y + h > dst->h) h = dst->h - dst_y;
-		if (w <= 0 || h <= 0)
-			return;
 		if (SDL_MUSTLOCK(dst))
 			SDL_CALL(SDL_LockSurface, dst);
 		bool has_a = cg->metrics.has_alpha;
-		for (int row = 0; row < h; row++) {
-			const uint8_t *src = cg->pixels + ((size_t)(src_y + row) * cg->metrics.w + src_x) * 4;
-			uint8_t *rgb = (uint8_t*)dst->pixels + (size_t)(dst_y + row) * dst->pitch + dst_x * 3;
-			uint8_t *alp = dst_surf->alpha + (size_t)(dst_y + row) * dst->w + dst_x;
-			for (int col = 0; col < w; col++, src += 4, rgb += 3) {
+		for (int row = 0; row < ch; row++) {
+			const uint8_t *src = cg->pixels + ((size_t)(src_y + row) * cg->metrics.w + (size_t)src_x) * 4;
+			uint8_t *rgb = (uint8_t*)dst->pixels + (size_t)(y + row) * dst->pitch + (size_t)x * 3;
+			uint8_t *alp = dst_surf->alpha + (size_t)(y + row) * dst->w + (size_t)x;
+			for (int col = 0; col < cw; col++, src += 4, rgb += 3) {
 				rgb[0] = src[0];
 				rgb[1] = src[1];
 				rgb[2] = src[2];
@@ -2330,8 +2387,9 @@ static void gfx_direct_draw_cg_at(struct gfx_surface *dst_surf, struct cg *cg,
 	SDL_Surface *src;
 	SDL_CTOR(SDL_CreateRGBSurfaceWithFormatFrom, src, cg->pixels, cg->metrics.w,
 			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
-	SDL_Rect dst_r = { dst_x, dst_y, cg->metrics.w, cg->metrics.h };
-	SDL_CALL(SDL_BlitSurface, src, NULL, dst, &dst_r);
+	SDL_Rect src_r = { src_x, src_y, cw, ch };
+	SDL_Rect dst_r = { x, y, cw, ch };
+	SDL_CALL(SDL_BlitSurface, src, &src_r, dst, &dst_r);
 	SDL_FreeSurface(src);
 }
 

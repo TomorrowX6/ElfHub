@@ -322,6 +322,9 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
         private val globalTxInProgress = AtomicBoolean(false)
 
+        @JvmStatic
+        fun isTransactionInProgress(): Boolean = globalTxInProgress.get()
+
         private fun isBackupableSaveFile(file: File): Boolean =
             file.isFile && !file.name.startsWith(".") && !SaveBackupRestore.isDiagnosticLogFile(file.name)
 
@@ -453,12 +456,20 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 AppStorage.notifyMigrationInProgress(this)
                 return@setOnClickListener
             }
+            if (AppStorage.isClearingCache()) {
+                AppStorage.notifyCacheClearInProgress(this)
+                return@setOnClickListener
+            }
             if (globalTxInProgress.get() || blockIfGameRunning()) return@setOnClickListener
             showImportChoiceDialog()
         }
         btnExport.setOnClickListener {
             if (AppStorage.isMigrationInProgress()) {
                 AppStorage.notifyMigrationInProgress(this)
+                return@setOnClickListener
+            }
+            if (AppStorage.isClearingCache()) {
+                AppStorage.notifyCacheClearInProgress(this)
                 return@setOnClickListener
             }
             if (globalTxInProgress.get()) return@setOnClickListener
@@ -502,6 +513,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 AppStorage.notifyMigrationInProgress(this)
                 return@setOnClickListener
             }
+            if (AppStorage.isClearingCache()) {
+                AppStorage.notifyCacheClearInProgress(this)
+                return@setOnClickListener
+            }
             if (globalTxInProgress.get() || blockIfGameRunning()) return@setOnClickListener
             if (files.isEmpty()) {
                 Toast.makeText(this, R.string.save_manager_empty, Toast.LENGTH_SHORT).show()
@@ -511,11 +526,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 .setTitle(R.string.save_manager_clear)
                 .setMessage(getString(R.string.save_clear_confirm_msg, files.size))
                 .setPositiveButton(R.string.confirm) { _, _ ->
-                    if (AppStorage.isMigrationInProgress()) {
-                        AppStorage.notifyMigrationInProgress(this)
-                        return@setPositiveButton
-                    }
-                    if (blockIfGameRunning() || !globalTxInProgress.compareAndSet(false, true)) return@setPositiveButton
+                    if (!tryAcquireSaveTxLock(checkGameRunning = true)) return@setPositiveButton
                     val dlg = InstallManager.showIndefiniteDialog(
                         this,
                         getString(R.string.save_manager_clear),
@@ -550,7 +561,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                         Toast.makeText(this, R.string.save_cleared_toast, Toast.LENGTH_SHORT).show()
                                     }
                                 }
-                            } catch (e: Exception) {
+                            } catch (e: Throwable) {
                                 runOnUiThread {
                                     safeDismissProgress(dlg)
                                     if (!isFinishing && !isDestroyed) {
@@ -563,9 +574,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                                 }
                             } finally {
                                 globalTxInProgress.set(false)
+                                runOnUiThread { safeDismissProgress(dlg) }
                             }
                         }
-                    } catch (_: RejectedExecutionException) {
+                    } catch (_: Throwable) {
                         globalTxInProgress.set(false)
                         safeDismissProgress(dlg)
                     }
@@ -871,12 +883,32 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
-    private fun deleteSingleFile(file: File) {
+    private fun tryAcquireSaveTxLock(checkGameRunning: Boolean = false): Boolean {
         if (AppStorage.isMigrationInProgress()) {
             AppStorage.notifyMigrationInProgress(this)
-            return
+            return false
         }
-        if (!globalTxInProgress.compareAndSet(false, true)) return
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
+            return false
+        }
+        if (checkGameRunning && blockIfGameRunning()) return false
+        if (!globalTxInProgress.compareAndSet(false, true)) return false
+        if (AppStorage.isMigrationInProgress()) {
+            globalTxInProgress.set(false)
+            AppStorage.notifyMigrationInProgress(this)
+            return false
+        }
+        if (AppStorage.isClearingCache()) {
+            globalTxInProgress.set(false)
+            AppStorage.notifyCacheClearInProgress(this)
+            return false
+        }
+        return true
+    }
+
+    private fun deleteSingleFile(file: File) {
+        if (!tryAcquireSaveTxLock()) return
         try {
             saveTxExecutor.execute {
                 try {
@@ -888,7 +920,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     if (!isFinishing && !isDestroyed) refresh()
                 }
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (_: Throwable) {
             globalTxInProgress.set(false)
         }
     }
@@ -1072,7 +1104,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun restoreFromBackup(backup: File) {
-        if (!globalTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireSaveTxLock(checkGameRunning = true)) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_import_title),
@@ -1100,7 +1132,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             ).show()
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     runOnUiThread {
                         safeDismissProgress(dlg)
                         if (!isFinishing && !isDestroyed) {
@@ -1116,9 +1148,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                 } finally {
                     globalTxInProgress.set(false)
+                    runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (_: Throwable) {
             globalTxInProgress.set(false)
             safeDismissProgress(dlg)
         }
@@ -1169,11 +1202,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun importDirectoryTreeUri(treeUri: Uri) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
-        if (blockIfGameRunning() || !globalTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireSaveTxLock(checkGameRunning = true)) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_import),
@@ -1186,28 +1215,24 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         val noSpaceMsg = getString(R.string.import_no_space)
         try {
             saveTxExecutor.execute {
-                val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 runStagedImportTx(
                     appCtx = appCtx,
                     dir = dir,
                     dlg = dlg,
                     stagePayload = { stageDir, workParent ->
+                        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                         stageDocumentTreeRecursive(appCtx, treeUri, rootDocId, stageDir, workParent, noSpaceMsg, 0)
                     }
                 )
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (_: Throwable) {
             globalTxInProgress.set(false)
             safeDismissProgress(dlg)
         }
     }
 
     private fun exportZip(uri: Uri) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
-        if (!globalTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireSaveTxLock()) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_export),
@@ -1250,7 +1275,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                             Toast.makeText(this, getString(R.string.save_export_done_toast, snapshot.size), Toast.LENGTH_SHORT).show()
                         }
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     runCatching { DocumentsContract.deleteDocument(appCtx.contentResolver, uri) }
                     runOnUiThread {
                         safeDismissProgress(dlg)
@@ -1266,9 +1291,10 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                 } finally {
                     globalTxInProgress.set(false)
+                    runOnUiThread { safeDismissProgress(dlg) }
                 }
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (_: Throwable) {
             globalTxInProgress.set(false)
             safeDismissProgress(dlg)
         }
@@ -1406,11 +1432,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun importUris(uris: List<Uri>) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
-        if (blockIfGameRunning() || !globalTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireSaveTxLock(checkGameRunning = true)) return
         val dlg = InstallManager.showIndefiniteDialog(
             this,
             getString(R.string.save_manager_import),
@@ -1451,7 +1473,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     }
                 )
             }
-        } catch (_: RejectedExecutionException) {
+        } catch (_: Throwable) {
             globalTxInProgress.set(false)
             safeDismissProgress(dlg)
         }
@@ -1463,23 +1485,27 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
         dlg: Dialog,
         stagePayload: (stageDir: File, workParent: File) -> Int
     ) {
-        dir.parentFile?.let { savesRoot ->
-            savesRoot.mkdirs()
-            AppStorage.ensureNoMedia(savesRoot)
-        }
-        dir.mkdirs()
-        val workParent = dir.parentFile?.takeIf { it.isDirectory || it.mkdirs() } ?: AppStorage.cacheDir(appCtx)
-        val stamp = System.currentTimeMillis()
-        val stageDir = File(workParent, ".import_stage_${dir.name}_$stamp")
-        val rollbackDir = File(workParent, ".import_rollback_${dir.name}_$stamp")
+        var stageDir: File? = null
+        var rollbackDir: File? = null
         var rollbackAttempted = false
         var rollbackComplete = true
         try {
-            stageDir.mkdirs()
-            val stagedCount = stagePayload(stageDir, workParent)
+            dir.parentFile?.let { savesRoot ->
+                savesRoot.mkdirs()
+                AppStorage.ensureNoMedia(savesRoot)
+            }
+            dir.mkdirs()
+            val workParent = dir.parentFile?.takeIf { it.isDirectory || it.mkdirs() } ?: AppStorage.cacheDir(appCtx)
+            val stamp = System.currentTimeMillis()
+            val resolvedStageDir = File(workParent, ".import_stage_${dir.name}_$stamp")
+            val resolvedRollbackDir = File(workParent, ".import_rollback_${dir.name}_$stamp")
+            stageDir = resolvedStageDir
+            rollbackDir = resolvedRollbackDir
+            resolvedStageDir.mkdirs()
+            val stagedCount = stagePayload(resolvedStageDir, workParent)
             if (stagedCount <= 0) throw IOException("Archive contains no valid save files")
 
-            val payloadRoot = unwrapSaveStageDir(stageDir, gameId)
+            val payloadRoot = unwrapSaveStageDir(resolvedStageDir, gameId)
             val canonSave = dir.canonicalFile
             val canonSavePrefix = canonSave.path + File.separator
             val liveResolver = ArchiveExtractor.CaseInsensitivePathResolver(canonSave)
@@ -1556,7 +1582,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     for (variant in variants) {
                         if (variant.isFile && backedUpPaths.add(variant.path)) {
                             val origRel = variant.relativeTo(canonSave).path.replace('\\', '/')
-                            val bak = File(rollbackDir, origRel)
+                            val bak = File(resolvedRollbackDir, origRel)
                             moveFile(variant, bak)
                             movedToRollback.add(bak to variant)
                         }
@@ -1587,7 +1613,7 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                     Toast.makeText(this, getString(R.string.save_import_done_toast, appliedCount), Toast.LENGTH_SHORT).show()
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             runOnUiThread {
                 safeDismissProgress(dlg)
                 if (!isFinishing && !isDestroyed) {
@@ -1602,11 +1628,12 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
                 }
             }
         } finally {
-            runCatching { stageDir.deleteRecursively() }
+            stageDir?.let { runCatching { it.deleteRecursively() } }
             if (!rollbackAttempted || rollbackComplete) {
-                runCatching { rollbackDir.deleteRecursively() }
+                rollbackDir?.let { runCatching { it.deleteRecursively() } }
             }
             globalTxInProgress.set(false)
+            runOnUiThread { safeDismissProgress(dlg) }
         }
     }
 

@@ -458,26 +458,38 @@ static bool on_menu_action(void *ctx, RuntimeMenuAction action, int delta,
         return take_screenshot(status);
     case RT_ACT_SKIP:
 #if defined(ELFHUB_SWITCH_AI6)
-        ai6_cmd_toggle_skip();
-        snprintf(status, 96, "%s",
-                 (ai6_cmd_get_skip_auto_state() & 1)
-                     ? hub_tr("快进：已开启", "スキップ：オン", "Skip: ON")
-                     : hub_tr("快进：已关闭", "スキップ：オフ", "Skip: OFF"));
+    {
+        int next = !(ai6_cmd_get_skip_auto_state() & 1);
+        ai6_cmd_set_skip(next);
+        if (status) {
+            snprintf(status, 96, "%s",
+                     next
+                         ? hub_tr("快进：已开启", "スキップ：オン", "Skip: ON")
+                         : hub_tr("快进：已关闭", "スキップ：オフ", "Skip: OFF"));
+        }
+    }
 #elif defined(ELFHUB_SWITCH_AI5)
         ai5_cmd_toggle_skip();
-        snprintf(status, 96, "%s",
-                 ai5_cmd_get_skip_state()
-                     ? hub_tr("快进：已开启", "スキップ：オン", "Skip: ON")
-                     : hub_tr("快进：已关闭", "スキップ：オフ", "Skip: OFF"));
+        if (status) {
+            snprintf(status, 96, "%s",
+                     ai5_cmd_get_skip_state()
+                         ? hub_tr("快进：已开启", "スキップ：オン", "Skip: ON")
+                         : hub_tr("快进：已关闭", "スキップ：オフ", "Skip: OFF"));
+        }
 #endif
         return true;
     case RT_ACT_AUTO:
 #if defined(ELFHUB_SWITCH_AI6)
-        ai6_cmd_toggle_auto();
-        snprintf(status, 96, "%s",
-                 (ai6_cmd_get_skip_auto_state() & 2)
-                     ? hub_tr("自动阅读：已开启", "オート：オン", "Auto: ON")
-                     : hub_tr("自动阅读：已关闭", "オート：オフ", "Auto: OFF"));
+    {
+        int next = !(ai6_cmd_get_skip_auto_state() & 2);
+        ai6_cmd_set_auto(next);
+        if (status) {
+            snprintf(status, 96, "%s",
+                     next
+                         ? hub_tr("自动阅读：已开启", "オート：オン", "Auto: ON")
+                         : hub_tr("自动阅读：已关闭", "オート：オフ", "Auto: OFF"));
+        }
+    }
 #endif
         return true;
     case RT_ACT_SPEED:

@@ -51,7 +51,6 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicBoolean
 
 class SettingsActivity : ThemedActivity() {
 
@@ -59,7 +58,6 @@ class SettingsActivity : ThemedActivity() {
         const val RECENT_SHARED_REPORT_PROTECT_MS = 3_600_000L
         const val SETTINGS_LINK_DIR_REQ = 41
         const val STATE_PENDING_LINK_PERMISSION = "STATE_PENDING_LINK_PERMISSION"
-        val clearingCache = AtomicBoolean(false)
         val cacheClearExecutor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "SettingsCacheClear").apply { isDaemon = true }
         }
@@ -94,6 +92,7 @@ class SettingsActivity : ThemedActivity() {
     private var lastBuiltPaletteKey: String? = null
     private val trackedDialogs = mutableListOf<Dialog>()
     private var migrationDialog: Dialog? = null
+    private var cacheClearDialog: Dialog? = null
     private val migrationListener: (StorageMigrationState) -> Unit = { st ->
         renderMigrationState(st)
     }
@@ -239,6 +238,11 @@ class SettingsActivity : ThemedActivity() {
         activeInstance = WeakReference(this)
         AppStorage.addMigrationListener(migrationListener)
         renderMigrationState(AppStorage.migrationState)
+        if (AppStorage.isClearingCache()) {
+            showCacheClearDialog()
+        } else {
+            dismissCacheClearDialog()
+        }
         if (skipNextResumeRefresh) {
             skipNextResumeRefresh = false
         } else {
@@ -256,6 +260,7 @@ class SettingsActivity : ThemedActivity() {
         if (activeInstance?.get() === this) activeInstance = null
         AppStorage.removeMigrationListener(migrationListener)
         dismissMigrationDialog()
+        dismissCacheClearDialog()
         super.onPause()
     }
 
@@ -309,6 +314,7 @@ class SettingsActivity : ThemedActivity() {
     override fun onDestroy() {
         AppStorage.removeMigrationListener(migrationListener)
         dismissMigrationDialog()
+        dismissCacheClearDialog()
         dismissTrackedDialogs()
         scope.cancel()
         ioExecutor.shutdownNow()
@@ -644,13 +650,69 @@ class SettingsActivity : ThemedActivity() {
         }
     }
 
+    private fun hasActiveStorageOperations(): Boolean =
+        AppStorage.isMigrationInProgress() ||
+            InstallManager.isInstalling() ||
+            SaveManagerActivity.isTransactionInProgress() ||
+            ModManagerActivity.isTransactionInProgress() ||
+            AppUpdater.isDownloadActive()
+
+    private fun shouldSkipTargetDueToActiveOps(target: File): Boolean {
+        if (AppStorage.isMigrationInProgress()) return true
+        val n = target.name
+        if (n == "elfhub_tmp") {
+            return InstallManager.isInstalling() ||
+                SaveManagerActivity.isTransactionInProgress() ||
+                ModManagerActivity.isTransactionInProgress()
+        }
+        if (n == UpdateApkProvider.UPDATES_DIR_NAME) {
+            return AppUpdater.isDownloadActive() || AppUpdater.hasPendingInstall()
+        }
+        if (n.startsWith(".import_stage_") || n.startsWith(".import_rollback_")) {
+            return SaveManagerActivity.isTransactionInProgress()
+        }
+        if (n.startsWith(".import_") || n.startsWith(".staging_")) {
+            return InstallManager.isInstalling()
+        }
+        if (n.endsWith(".tmp")) {
+            return InstallManager.isInstalling() ||
+                SaveManagerActivity.isTransactionInProgress() ||
+                ModManagerActivity.isTransactionInProgress() ||
+                AppUpdater.isDownloadActive()
+        }
+        return false
+    }
+
+    private fun showCacheClearDialog() {
+        if (isFinishing || isDestroyed) return
+        if (cacheClearDialog?.isShowing == true) return
+        cacheClearDialog = InstallManager.showIndefiniteDialog(
+            this,
+            getString(R.string.settings_clear_cache),
+            GamepadBridge.tr(this, "正在清理缓存…", "キャッシュを消去中…", "Clearing cache..."),
+            UiKit.primaryColor(this)
+        )
+    }
+
+    private fun dismissCacheClearDialog() {
+        cacheClearDialog?.let { dlg ->
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        cacheClearDialog = null
+    }
+
     private fun onClearCacheClicked() {
-        if (clearingCache.get()) return
+        if (AppStorage.isClearingCache()) return
         if (AppStorage.isMigrationInProgress()) {
             AppStorage.notifyMigrationInProgress(this)
             return
         }
-        if (InstallManager.isInstalling() || AppUpdater.isDownloadActive()) {
+        if (hasActiveStorageOperations()) {
             Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
             return
         }
@@ -730,8 +792,17 @@ class SettingsActivity : ThemedActivity() {
     }
 
     private fun performClearCache(includeResumable: Boolean, includeRoutine: Boolean = true) {
-        if (AppStorage.isMigrationInProgress() || InstallManager.isInstalling() || AppUpdater.isDownloadActive()) return
-        if (!clearingCache.compareAndSet(false, true)) return
+        if (hasActiveStorageOperations()) {
+            Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!AppStorage.tryBeginCacheClear()) return
+        if (hasActiveStorageOperations()) {
+            AppStorage.endCacheClear()
+            Toast.makeText(this, R.string.settings_clear_cache_busy_toast, Toast.LENGTH_SHORT).show()
+            return
+        }
+        showCacheClearDialog()
         val appCtx = applicationContext
         val fallbackRef = WeakReference(this)
         try {
@@ -742,6 +813,8 @@ class SettingsActivity : ThemedActivity() {
                     if (includeRoutine) toDelete.addAll(before.routineTargets)
                     if (includeResumable) toDelete.addAll(before.resumableTargets)
                     for (target in toDelete) {
+                        if (AppStorage.isMigrationInProgress()) break
+                        if (shouldSkipTargetDueToActiveOps(target)) continue
                         if (target.name.startsWith(".staging_")) {
                             val st = OnlineInstaller.inspectStagingDir(target)
                             if (st == OnlineInstaller.StagingDirState.ACTIVE) continue
@@ -758,10 +831,16 @@ class SettingsActivity : ThemedActivity() {
                     val after = scanCacheTargets(appCtx)
                     before.totalBytes to after.totalBytes
                 } finally {
-                    clearingCache.set(false)
+                    AppStorage.endCacheClear()
                 }
                 mainHandler.post {
-                    val targetActivity = activeInstance?.get() ?: fallbackRef.get()
+                    val active = activeInstance?.get()
+                    val fallback = fallbackRef.get()
+                    active?.dismissCacheClearDialog()
+                    if (fallback != null && fallback !== active) {
+                        fallback.dismissCacheClearDialog()
+                    }
+                    val targetActivity = active ?: fallback
                     if (targetActivity != null && !targetActivity.isFinishing && !targetActivity.isDestroyed) {
                         targetActivity.findViewById<TextView>(R.id.value_settings_clear_cache)?.text =
                             targetActivity.formatCacheSize(afterTotal)
@@ -775,8 +854,9 @@ class SettingsActivity : ThemedActivity() {
                     }
                 }
             }
-        } catch (_: RejectedExecutionException) {
-            clearingCache.set(false)
+        } catch (_: Throwable) {
+            AppStorage.endCacheClear()
+            dismissCacheClearDialog()
         }
     }
 
@@ -793,6 +873,12 @@ class SettingsActivity : ThemedActivity() {
                         out.add(rep)
                     }
                 }
+            } else if (child.isDirectory && child.name == "elfhub_tmp" &&
+                (InstallManager.isInstalling() ||
+                    SaveManagerActivity.isTransactionInProgress() ||
+                    ModManagerActivity.isTransactionInProgress())
+            ) {
+                continue
             } else if (child.isDirectory && child.name == UpdateApkProvider.UPDATES_DIR_NAME &&
                 (AppUpdater.isDownloadActive() || AppUpdater.hasPendingInstall())
             ) {
@@ -855,7 +941,9 @@ class SettingsActivity : ThemedActivity() {
                             addRoutine(f)
                         }
                     }
-                } else if (n.startsWith(".import_") || n.startsWith(".trash_") || n.endsWith(".tmp")) {
+                } else if (n.startsWith(".import_")) {
+                    if (!InstallManager.isInstalling()) addRoutine(f)
+                } else if (n.startsWith(".trash_") || n.endsWith(".tmp")) {
                     addRoutine(f)
                 }
             }
@@ -867,9 +955,9 @@ class SettingsActivity : ThemedActivity() {
             if (!seenSaveRoots.add(rootKey)) continue
             root.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n.startsWith(".import_stage_") || n.startsWith(".import_rollback_") ||
-                    n.startsWith(".trash_") || n.endsWith(".tmp")
-                ) {
+                if (n.startsWith(".import_stage_") || n.startsWith(".import_rollback_")) {
+                    if (!SaveManagerActivity.isTransactionInProgress()) addRoutine(f)
+                } else if (n.startsWith(".trash_") || n.endsWith(".tmp")) {
                     addRoutine(f)
                 }
             }

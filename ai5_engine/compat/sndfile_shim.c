@@ -8,6 +8,7 @@
 
 #include "sndfile.h"
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -767,19 +768,38 @@ sf_count_t sf_readf_float(SNDFILE *sndfile, float *ptr, sf_count_t frames)
 	if (sndfile->kind == KIND_OGG) {
 		sf_count_t done = 0;
 		int ch = sndfile->info.channels;
+		if (ch <= 0)
+			return 0;
 		int bitstream = 0;
 		while (done < frames) {
 			float **pcm = NULL;
-			long got = ov_read_float(&sndfile->ov, &pcm, (int)(frames - done), &bitstream);
+			sf_count_t rem = frames - done;
+			int req = rem > INT_MAX ? INT_MAX : (int)rem;
+			long got = ov_read_float(&sndfile->ov, &pcm, req, &bitstream);
+			if (got == OV_HOLE)
+				continue;
 			if (got <= 0)
 				break;
+			vorbis_info *vi = ov_info(&sndfile->ov, bitstream);
+			if (!vi || vi->channels <= 0 || !pcm)
+				break;
+			int src_ch = vi->channels;
 			float *dst = ptr + done * ch;
 			if (ch == 1) {
 				memcpy(dst, pcm[0], (size_t)got * sizeof(float));
-			} else {
+			} else if (src_ch == 1) {
 				for (long i = 0; i < got; i++) {
+					float s = pcm[0][i];
 					for (int c = 0; c < ch; c++)
+						dst[i * ch + c] = s;
+				}
+			} else {
+				int copy_ch = src_ch < ch ? src_ch : ch;
+				for (long i = 0; i < got; i++) {
+					for (int c = 0; c < copy_ch; c++)
 						dst[i * ch + c] = pcm[c][i];
+					for (int c = copy_ch; c < ch; c++)
+						dst[i * ch + c] = 0.0f;
 				}
 			}
 			done += got;

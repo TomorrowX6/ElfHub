@@ -511,12 +511,19 @@ static bool launch_worker(bool install_mode)
         pthread_mutex_unlock(&g_upd_mu);
         return false;
     }
+    g_upd_thread_active = true;
+    if (g_upd_thread_joinable) {
+        pthread_t old_th = g_upd_thread;
+        g_upd_thread_joinable = false;
+        pthread_mutex_unlock(&g_upd_mu);
+        (void)pthread_join(old_th, NULL);
+        pthread_mutex_lock(&g_upd_mu);
+    }
     g_upd_stop = false;
     g_upd_install_mode = install_mode;
     g_upd_error[0] = '\0';
     if (!install_mode)
         g_upd_state = UPD_CHECKING;
-    g_upd_thread_active = true;
     if (!hub_thread_create(&g_upd_thread, upd_thread_main, NULL)) {
         g_upd_thread_active = false;
         g_upd_state = UPD_ERROR;

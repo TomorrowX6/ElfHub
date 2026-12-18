@@ -59,7 +59,42 @@ enum WebDavError: LocalizedError {
     }
 }
 
+private actor WebDavSlugSyncGate {
+    private var lockedSlugs: Set<String> = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+
+    func acquire(slug: String) async {
+        if !lockedSlugs.contains(slug) {
+            lockedSlugs.insert(slug)
+            return
+        }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            waiters[slug, default: []].append(continuation)
+        }
+    }
+
+    func release(slug: String) {
+        if var queue = waiters[slug], !queue.isEmpty {
+            let next = queue.removeFirst()
+            if queue.isEmpty {
+                waiters.removeValue(forKey: slug)
+            } else {
+                waiters[slug] = queue
+            }
+            next.resume()
+        } else {
+            lockedSlugs.remove(slug)
+        }
+    }
+
+    func waitUntilIdle(slug: String) async {
+        await acquire(slug: slug)
+        release(slug: slug)
+    }
+}
+
 enum WebDavSync {
+    private static let syncGate = WebDavSlugSyncGate()
     private static let configDefaultsKey = "hub.webdav.config"
     private static let keychainService = "io.github.elfhub.webdav"
     private static let keychainAccount = "password"
@@ -139,6 +174,11 @@ enum WebDavSync {
         }
     }
 
+    static func waitForPendingSync(gameID: String) async {
+        let slug = HubPaths.sanitizeSlug(gameID)
+        await syncGate.waitUntilIdle(slug: slug)
+    }
+
     static func syncGame(
         gameID: String,
         config: WebDavConfig = loadConfig(),
@@ -147,6 +187,28 @@ enum WebDavSync {
     ) async throws -> WebDavSyncSummary {
         guard config.isActive else { throw WebDavError.notConfigured }
         let slug = HubPaths.sanitizeSlug(gameID)
+        await syncGate.acquire(slug: slug)
+        do {
+            let summary = try await performSyncGame(
+                slug: slug,
+                config: config,
+                password: password,
+                requestTimeout: requestTimeout
+            )
+            await syncGate.release(slug: slug)
+            return summary
+        } catch {
+            await syncGate.release(slug: slug)
+            throw error
+        }
+    }
+
+    private static func performSyncGame(
+        slug: String,
+        config: WebDavConfig,
+        password: String,
+        requestTimeout: TimeInterval
+    ) async throws -> WebDavSyncSummary {
         let remoteBase = config.normalizedRemotePath()
         let remoteGamePath = "\(remoteBase)/\(slug)"
         try await ensureRemoteCollection(config: config, password: password, path: remoteGamePath, timeout: requestTimeout)
@@ -157,6 +219,12 @@ enum WebDavSync {
         var state: [String: SyncRecord] = (try? Data(contentsOf: stateFile)).flatMap {
             try? JSONDecoder().decode([String: SyncRecord].self, from: $0)
         } ?? [:]
+        var stateDirty = false
+        defer {
+            if stateDirty, let encoded = try? JSONEncoder().encode(state) {
+                try? encoded.write(to: stateFile, options: .atomic)
+            }
+        }
 
         let localFiles = Dictionary(
             SaveManager.listSaveFiles(for: slug).map { ($0.relativePath, $0) },
@@ -221,6 +289,7 @@ enum WebDavSync {
                     timeout: requestTimeout
                 )
                 state[key] = SyncRecord(localSha256: localHash, remoteEtag: meta.etag, remoteModified: meta.lastModified)
+                stateDirty = true
                 summary.pushed += 1
             } else if localItem == nil, let remoteItem {
                 // Download new remote file
@@ -234,6 +303,7 @@ enum WebDavSync {
                 )
                 try data.write(to: dest, options: .atomic)
                 state[key] = SyncRecord(localSha256: sha256Hex(data: data), remoteEtag: remoteItem.etag, remoteModified: remoteItem.lastModified)
+                stateDirty = true
                 summary.pulled += 1
             } else if let localItem, let localHash, let remoteItem {
                 if !localChanged && !remoteChanged {
@@ -252,6 +322,7 @@ enum WebDavSync {
                         remoteEtag: meta.etag ?? remoteItem.etag,
                         remoteModified: meta.lastModified ?? remoteItem.lastModified
                     )
+                    stateDirty = true
                     summary.pushed += 1
                 } else if !localChanged && remoteChanged {
                     let data = try await downloadFile(
@@ -269,6 +340,7 @@ enum WebDavSync {
                         summary.skipped += 1
                     }
                     state[key] = SyncRecord(localSha256: remoteHash, remoteEtag: remoteItem.etag, remoteModified: remoteItem.lastModified)
+                    stateDirty = true
                 } else {
                     // Conflict: compare content first; if truly different, create at most ONE safety backup before pulling remote
                     let data = try await downloadFile(
@@ -291,14 +363,12 @@ enum WebDavSync {
                         summary.pulled += 1
                     }
                     state[key] = SyncRecord(localSha256: remoteHash, remoteEtag: remoteItem.etag, remoteModified: remoteItem.lastModified)
+                    stateDirty = true
                 }
             }
         }
 
-        if let encoded = try? JSONEncoder().encode(state) {
-            try? encoded.write(to: stateFile, options: .atomic)
-        }
-        var updated = config
+        var updated = loadConfig()
         updated.lastSyncTime = Date()
         saveConfig(updated)
         return summary

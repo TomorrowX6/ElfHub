@@ -2302,6 +2302,7 @@ static void ai5_reset_subsystems(void)
 	input_reset();
 	ai5_ai_capture_reset();
 	texthook_reset();
+	dbg_reset();
 	asset_effect_is_bgm = true;
 	text_antialias = false;
 	text_shadow = TEXT_SHADOW_NONE;

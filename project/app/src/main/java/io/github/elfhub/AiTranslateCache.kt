@@ -131,6 +131,7 @@ class AiTranslateCache private constructor(
     }
 
     private val lock = Any()
+    private val diskFlushLock = Any()
     private val entries = object : LinkedHashMap<String, String>(128, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean {
             if (size > MAX_ENTRIES) {
@@ -239,7 +240,7 @@ class AiTranslateCache private constructor(
         loadedClearGen = readClearGen(clearGenFile)
     }
 
-    fun flushToDisk() {
+    fun flushToDisk() = synchronized(diskFlushLock) {
         val snapshot: LinkedHashMap<String, String>
         synchronized(lock) {
             val diskGen = readClearGen(clearGenFile)

@@ -467,8 +467,8 @@ internal class FloatingTranslatorOverlay(
         flushCacheNowAsync()
     }
 
-    fun destroy() {
-        if (isDestroyed) return
+    fun destroy(): Thread? {
+        if (isDestroyed) return null
         isDestroyed = true
         stopPolling()
         cancelInFlight()
@@ -479,8 +479,10 @@ internal class FloatingTranslatorOverlay(
         AiTranslateBridge.setInjectTranslator(null)
         val c = cache
         cache = null
-        if (c != null) {
-            Thread { c.flushToDisk() }.start()
+        val flushThread = if (c != null) {
+            Thread({ c.flushToDisk() }, "ElfHubAiCacheFlush").apply { start() }
+        } else {
+            null
         }
         urgentExecutor.shutdownNow()
         prefetchExecutor.shutdownNow()
@@ -491,6 +493,7 @@ internal class FloatingTranslatorOverlay(
             (v.parent as? ViewGroup)?.removeView(v)
         }
         rootContainer = null
+        return flushThread
     }
 
     private fun cacheKeyFor(source: String, cfg: AiTranslateConfig.EffectiveConfig): String =

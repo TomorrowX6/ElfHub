@@ -1159,23 +1159,25 @@ static int dj3_tm_bfs_path(int idx, int dst_gx, int dst_gy, bool block_npc,
 	int gw = dj3_tm.grid_w, gh = dj3_tm.grid_h;
 	int cw = dj3_tm.cell_w > 0 ? dj3_tm.cell_w : 4;
 	int ch = dj3_tm.cell_h > 0 ? dj3_tm.cell_h : 4;
-	int total = gw * gh;
-	if (total <= 0 || total > 100000)
+	int total = (gw > 0 && gh > 0 && (int64_t)gw * gh <= 100000) ? gw * gh : 0;
+	if (total <= 0)
 		return 0;
 
 	int sx = (c->x + c->col.l) / cw;
 	int sy = (c->y + c->col.t) / ch;
 	int bw = max(1, (c->col.r - c->col.l + cw - 1) / cw);
 	int bh = max(1, (c->col.b - c->col.t + ch - 1) / ch);
+	if (bw > gw) bw = gw;
+	if (bh > gh) bh = gh;
 
-	if (sx < 0) sx = 0;
-	if (sy < 0) sy = 0;
 	if (sx >= gw) sx = gw - 1;
 	if (sy >= gh) sy = gh - 1;
-	if (dst_gx < 0) dst_gx = 0;
-	if (dst_gy < 0) dst_gy = 0;
+	if (sx < 0) sx = 0;
+	if (sy < 0) sy = 0;
 	if (dst_gx >= gw - bw) dst_gx = gw - bw;
 	if (dst_gy >= gh - bh) dst_gy = gh - bh;
+	if (dst_gx < 0) dst_gx = 0;
+	if (dst_gy < 0) dst_gy = 0;
 	if (sx == dst_gx && sy == dst_gy)
 		return 0;
 
@@ -2299,12 +2301,33 @@ static void dj3_util_rule_wipe(struct param_list *params)
 	char fn[32];
 	snprintf(fn, sizeof(fn), "%02u.bin", pat);
 	struct archive_data *rule = asset_data_load(fn);
-	if (!rule || rule->size < (size_t)DJ3_VIEW_W * DJ3_VIEW_H || !gfx.surface[13].alpha) {
+	if (!rule || rule->size < (size_t)DJ3_VIEW_W * DJ3_VIEW_H
+			|| !gfx.surface[13].s || !gfx.surface[13].alpha) {
 		if (rule) archive_data_release(rule);
-		gfx_copy(rx, ry, rw, rh, 13, rx, ry, 0);
-		gfx_update();
+		if (gfx.surface[13].s) {
+			gfx_copy(rx, ry, rw, rh, 13, rx, ry, 0);
+			gfx_update();
+		}
 		return;
 	}
+
+	int w13 = gfx.surface[13].s->w;
+	int h13 = gfx.surface[13].s->h;
+	int64_t x0 = rx > 0 ? rx : 0;
+	int64_t y0 = ry > 0 ? ry : 0;
+	int64_t max_x = DJ3_VIEW_W < w13 ? DJ3_VIEW_W : w13;
+	int64_t max_y = DJ3_VIEW_H < h13 ? DJ3_VIEW_H : h13;
+	int64_t x1 = (int64_t)rx + rw;
+	int64_t y1 = (int64_t)ry + rh;
+	if (x1 > max_x) x1 = max_x;
+	if (y1 > max_y) y1 = max_y;
+	if (rw <= 0 || rh <= 0 || x0 >= x1 || y0 >= y1) {
+		archive_data_release(rule);
+		return;
+	}
+
+	int cx = (int)x0, cy = (int)y0;
+	int cw = (int)(x1 - x0), ch = (int)(y1 - y0);
 
 	gfx_copy(0, 0, DJ3_VIEW_W, DJ3_VIEW_H, 0, 0, 0, 14);
 	int eff = d2008_ini_get_public("DispEffect", "IsPlay", 1);
@@ -2312,24 +2335,25 @@ static void dj3_util_rule_wipe(struct param_list *params)
 
 	for (int prog = step; prog <= 384 && !vm_restart_requested(); prog += step) {
 		uint8_t *a13 = gfx.surface[13].alpha;
-		int w13 = gfx.surface[13].s->w;
-		for (int y = ry; y < ry + rh && y < DJ3_VIEW_H; y++) {
+		if (!a13 || !gfx.surface[13].s || gfx.surface[13].s->w != w13 || gfx.surface[13].s->h != h13)
+			break;
+		for (int64_t y = y0; y < y1; y++) {
 			const uint8_t *rr = rule->data + (size_t)y * DJ3_VIEW_W;
-			uint8_t *ar = a13 + (size_t)y * w13;
-			for (int x = rx; x < rx + rw && x < DJ3_VIEW_W; x++) {
+			uint8_t *ar = a13 + (size_t)y * (size_t)w13;
+			for (int64_t x = x0; x < x1; x++) {
 				int v = prog - (int)rr[x];
 				ar[x] = (v <= 0) ? 0 : (v >= 255 ? 255 : (uint8_t)v);
 			}
 		}
-		gfx_copy(rx, ry, rw, rh, 14, rx, ry, 0);
-		gfx_copy_alpha(rx, ry, rw, rh, 13, rx, ry, 0);
+		gfx_copy(cx, cy, cw, ch, 14, cx, cy, 0);
+		gfx_copy_alpha(cx, cy, cw, ch, 13, cx, cy, 0);
 		gfx_update();
 		vm_peek();
 		if (input_down(INPUT_SHIFT) || input_down(INPUT_CTRL))
 			break;
 		vm_delay(15);
 	}
-	gfx_copy(rx, ry, rw, rh, 13, rx, ry, 0);
+	gfx_copy(cx, cy, cw, ch, 13, cx, cy, 0);
 	gfx_update();
 	archive_data_release(rule);
 }

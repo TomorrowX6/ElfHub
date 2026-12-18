@@ -678,6 +678,8 @@ static void update_draw_title_kawa2(Ai6Runtime *rt) {
             rt->title_hover = 0;
         } else if (chosen == 3) { /* Quit */
             rt->prev_mode = AI6_MODE_TITLE;
+            rt->ui_confirm_kind = 0;
+            rt->ui_confirm_hover = 1;
             rt->mode = AI6_MODE_CONFIRM_EXIT;
         }
     } else {
@@ -1336,6 +1338,8 @@ static void update_draw_title_otto(Ai6Runtime *rt) {
         if (chosen >= 0) {
             if (chosen == 3) {
                 rt->prev_mode = AI6_MODE_TITLE;
+                rt->ui_confirm_kind = 0;
+                rt->ui_confirm_hover = 1;
                 rt->mode = AI6_MODE_CONFIRM_EXIT;
             } else {
                 ai6_vm_push_int(rt->vm, chosen + 1);
@@ -1408,6 +1412,8 @@ static void update_draw_title_otto(Ai6Runtime *rt) {
         title_open_load_modal(rt);
     } else if (chosen == 4) {
         rt->prev_mode = AI6_MODE_TITLE;
+        rt->ui_confirm_kind = 0;
+        rt->ui_confirm_hover = 1;
         rt->mode = AI6_MODE_CONFIRM_EXIT;
     } else {
         ai6_vm_push_int(rt->vm, chosen + 1);
@@ -2274,10 +2280,10 @@ static const char *k_k2_cg_tab_name[7] = { "杏奈", "真纪", "铃音", "美香
 static int k2_cg_read_tab(const Ai6Runtime *rt, int tab, int *out_pages, int *out_groups, uint32_t *out_goffs) {
     if (!rt || !rt->k2_cglist || rt->k2_cglist_sz < 28u || tab < 0 || tab >= 7) return 0;
     uint32_t off = k2_le32(rt->k2_cglist + (size_t)tab * 4u);
-    if ((size_t)off + 2u > rt->k2_cglist_sz) return 0;
+    if ((uint64_t)off + 2ULL > (uint64_t)rt->k2_cglist_sz) return 0;
     int pages = (int)rt->k2_cglist[off];
     int groups = (int)rt->k2_cglist[off + 1u];
-    if ((size_t)off + 2u + (size_t)groups * 4u > rt->k2_cglist_sz) return 0;
+    if ((uint64_t)off + 2ULL + (uint64_t)(unsigned)groups * 4ULL > (uint64_t)rt->k2_cglist_sz) return 0;
     if (out_pages) *out_pages = (pages > 0) ? pages : 1;
     if (out_groups) *out_groups = groups;
     if (out_goffs) *out_goffs = off + 2u;
@@ -2289,11 +2295,11 @@ static int k2_cg_read_group(const Ai6Runtime *rt, int tab, int g,
     int groups = 0;
     uint32_t goffs = 0;
     if (!k2_cg_read_tab(rt, tab, NULL, &groups, &goffs) || g < 0 || g >= groups) return 0;
-    uint32_t goff = k2_le32(rt->k2_cglist + goffs + (size_t)g * 4u);
-    if ((size_t)goff + 3u > rt->k2_cglist_sz) return 0;
+    uint32_t goff = k2_le32(rt->k2_cglist + (size_t)goffs + (size_t)g * 4u);
+    if ((uint64_t)goff + 3ULL > (uint64_t)rt->k2_cglist_sz) return 0;
     uint16_t hdr = k2_le16(rt->k2_cglist + goff);
     int vc = (int)rt->k2_cglist[goff + 2u];
-    if ((size_t)goff + 3u + (size_t)vc * 6u > rt->k2_cglist_sz) return 0;
+    if ((uint64_t)goff + 3ULL + (uint64_t)(unsigned)vc * 6ULL > (uint64_t)rt->k2_cglist_sz) return 0;
     if (out_hdr) *out_hdr = hdr;
     if (out_vc) *out_vc = vc;
     if (out_vars_off) *out_vars_off = goff + 3u;
@@ -7523,7 +7529,12 @@ void ai6_ui_update_and_draw(Ai6Runtime *rt, float dt_sec) {
     int W = rt->screen.w, H = rt->screen.h;
     switch (rt->mode) {
     case AI6_MODE_MOVIE_WAIT:   break;
-    case AI6_MODE_TITLE:        update_draw_title(rt); break;
+    case AI6_MODE_TITLE:
+        update_draw_title(rt);
+        if (rt->mode != AI6_MODE_TITLE && rt->mode != AI6_MODE_SAVE_LOAD) {
+            rt->sl_from_title = 0;
+        }
+        break;
     case AI6_MODE_CHOICE:
         draw_message_box(rt, dt_sec);
         if (!handle_message_toolbar_click(rt)) update_draw_choice(rt);

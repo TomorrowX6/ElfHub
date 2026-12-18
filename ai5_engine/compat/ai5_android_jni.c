@@ -39,6 +39,7 @@ void ai5_android_reset_state(void)
 	atomic_store(&g_touch_x, 0);
 	atomic_store(&g_touch_y, 0);
 	atomic_store(&g_touch_tap_seq, 0);
+	cursor_record_pos(0, 0);
 	g_ai5_exit_code = 0;
 }
 
@@ -47,6 +48,7 @@ void ai5_touch_set_pos(unsigned x, unsigned y)
 	atomic_store(&g_touch_x, x);
 	atomic_store(&g_touch_y, y);
 	atomic_store(&g_touch_active, true);
+	cursor_record_pos(x, y);
 }
 
 bool ai5_touch_get_pos(unsigned *x_out, unsigned *y_out)
@@ -165,7 +167,7 @@ void ai5_inject_mouse_button(int button, int pressed, int logical_x, int logical
 		ai5_touch_set_pos(lx, ly);
 		cursor_mark_dirty();
 	} else {
-		cursor_get_pos(&lx, &ly);
+		cursor_get_last_pos(&lx, &ly);
 	}
 	if (pressed && button == SDL_BUTTON_LEFT)
 		ai5_touch_mark_tap();

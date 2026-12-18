@@ -493,8 +493,10 @@ static void controller_update_analog(void)
 	int move_ix, move_iy;
 	SDL_RenderLogicalToWindow(gfx.renderer, move_fx, move_fy, &move_ix, &move_iy);
 
-	if (mouse_ix != move_ix || mouse_iy != move_iy)
+	if (mouse_ix != move_ix || mouse_iy != move_iy) {
+		cursor_record_pos((unsigned)move_fx, (unsigned)move_fy);
 		SDL_WarpMouseInWindow(gfx.window, move_ix, move_iy);
+	}
 #endif
 }
 #else
@@ -749,7 +751,9 @@ void handle_events(void)
 				ai5_touch_set_pos((unsigned)clamp(0, max_x, e.motion.x),
 						(unsigned)clamp(0, max_y, e.motion.y));
 			} else {
+				unsigned cx, cy;
 				ai5_touch_clear_active();
+				cursor_get_pos(&cx, &cy);
 			}
 			cursor_mark_dirty();
 			break;
@@ -762,7 +766,9 @@ void handle_events(void)
 				ai5_touch_set_pos((unsigned)clamp(0, max_x, e.button.x),
 						(unsigned)clamp(0, max_y, e.button.y));
 			} else {
+				unsigned cx, cy;
 				ai5_touch_clear_active();
+				cursor_get_pos(&cx, &cy);
 			}
 			cursor_mark_dirty();
 			mouse_event(&e.button, true);

@@ -55,6 +55,9 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             Thread(r, "ModManagerIO").apply { isDaemon = true }
         }
         private val globalModTxInProgress = AtomicBoolean(false)
+
+        @JvmStatic
+        fun isTransactionInProgress(): Boolean = globalModTxInProgress.get()
     }
 
     private enum class ApplyResult { APPLIED, WIN_ONLY }
@@ -303,9 +306,36 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
+    private fun tryAcquireModTxLock(): Boolean {
+        if (AppStorage.isMigrationInProgress()) {
+            AppStorage.notifyMigrationInProgress(this)
+            return false
+        }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
+            return false
+        }
+        if (blockIfGameRunning() || !globalModTxInProgress.compareAndSet(false, true)) return false
+        if (AppStorage.isMigrationInProgress()) {
+            globalModTxInProgress.set(false)
+            AppStorage.notifyMigrationInProgress(this)
+            return false
+        }
+        if (AppStorage.isClearingCache()) {
+            globalModTxInProgress.set(false)
+            AppStorage.notifyCacheClearInProgress(this)
+            return false
+        }
+        return true
+    }
+
     private fun pickPatchArchive() {
         if (AppStorage.isMigrationInProgress()) {
             AppStorage.notifyMigrationInProgress(this)
+            return
+        }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
             return
         }
         if (globalModTxInProgress.get() || blockIfGameRunning()) return
@@ -358,6 +388,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             AppStorage.notifyMigrationInProgress(this)
             return
         }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
+            return
+        }
         if (globalModTxInProgress.get() || blockIfGameRunning()) return
         if (requireGameRootOrToast() == null) return
         if (!AppSettings.isOnlineInstallEnabled(this)) {
@@ -378,12 +412,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun installOnlineCnPatch(cdnBase: String) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
         val root = requireGameRootOrToast() ?: return
-        if (blockIfGameRunning() || !globalModTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireModTxLock()) return
         val cancelled = AtomicBoolean(false)
         val opState = AtomicInteger(STATE_RUNNING)
         val activeConns = Collections.synchronizedSet(HashSet<HttpURLConnection>())
@@ -565,12 +595,8 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun installPatchArchive(uri: Uri) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
         val root = requireGameRootOrToast() ?: return
-        if (blockIfGameRunning() || !globalModTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireModTxLock()) return
         val cancelled = AtomicBoolean(false)
         val opState = AtomicInteger(STATE_RUNNING)
         activeCancelFlag = cancelled
@@ -1013,6 +1039,10 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             AppStorage.notifyMigrationInProgress(this)
             return
         }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
+            return
+        }
         val root = requireGameRootOrToast() ?: return
         if (globalModTxInProgress.get() || blockIfGameRunning()) return
         val snap = latestSnapshot
@@ -1044,11 +1074,7 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun performRestore(root: File) {
-        if (AppStorage.isMigrationInProgress()) {
-            AppStorage.notifyMigrationInProgress(this)
-            return
-        }
-        if (blockIfGameRunning() || !globalModTxInProgress.compareAndSet(false, true)) return
+        if (!tryAcquireModTxLock()) return
         val noSpaceMsg = getString(R.string.import_no_space)
         val readOnlyMsg = getString(R.string.linked_path_read_only_error)
         val appCtx = applicationContext

@@ -916,7 +916,11 @@ int ai6_runtime_load_script(Ai6Runtime *rt, const char *name) {
     }
     free(buf);
 
-    if (id < 0) log_msg("[ai6] Failed to parse script %s: %s", lookup_name, rt->vm->error);
+    if (id >= 0) {
+        rt->vm->error[0] = 0;
+    } else {
+        log_msg("[ai6] Failed to parse script %s: %s", lookup_name, rt->vm->error);
+    }
     return id;
 }
 
@@ -3484,6 +3488,7 @@ int ai6_runtime_load_slot(Ai6Runtime *rt, int slot) {
     rt->sl_from_title = 0;
     rt->sl_cache_valid = 0;
     rt->config_from_script = 0;
+    rt->ui_confirm_kind = 0;
     rt->ui_cfg_drag_id = -1;
     rt->ui_backlog_drag = 0;
     rt->vm_err_streak = 0;
@@ -3902,7 +3907,10 @@ static void handle_exec_syscall_biniku(Ai6Runtime *rt, int sub) {
     }
     case 3: /* Exit confirmation */
         if (!is_overlay_mode(rt->mode)) rt->prev_mode = rt->mode;
+        rt->ui_confirm_kind = 0;
+        rt->ui_confirm_hover = 1;
         rt->mode = AI6_MODE_CONFIRM_EXIT;
+        rt->frame_dirty = 1;
         break;
     case 4:
         rt->mode = AI6_MODE_QUIT;
@@ -4415,7 +4423,10 @@ static void handle_exec_common_basic(Ai6Runtime *rt, int sub) {
     }
     case 3:
         if (!is_overlay_mode(rt->mode)) rt->prev_mode = rt->mode;
+        rt->ui_confirm_kind = 0;
+        rt->ui_confirm_hover = 1;
         rt->mode = AI6_MODE_CONFIRM_EXIT;
+        rt->frame_dirty = 1;
         break;
     case 4:
         rt->mode = AI6_MODE_QUIT;
@@ -5477,7 +5488,10 @@ static void handle_exec_syscall_ww(Ai6Runtime *rt, int sub) {
         break;
     case 26:
         if (!is_overlay_mode(rt->mode)) rt->prev_mode = rt->mode;
+        rt->ui_confirm_kind = 0;
+        rt->ui_confirm_hover = 1;
         rt->mode = AI6_MODE_CONFIRM_EXIT;
+        rt->frame_dirty = 1;
         break;
     case 20: case 21: case 30: pop_discard(v, 1); break;
     case 22: case 23: case 39: ai6_vm_push_int(v, 1); break;
@@ -6461,7 +6475,10 @@ static void dispatch_syscall(Ai6Runtime *rt) {
             int slot = pop_i(v);
             if (slot >= 0 && slot <= 101) {
                 ai6_savedata_clear(&rt->savedata);
-                (void)ai6_savedata_read(rt->save_dir, slot, &rt->savedata);
+                ai6_savedata_clear(&rt->ckpt_savedata);
+                if (ai6_savedata_read(rt->save_dir, slot, &rt->savedata) == 0) {
+                    ai6_savedata_copy(&rt->ckpt_savedata, &rt->savedata);
+                }
             }
             break;
         }
@@ -6525,6 +6542,7 @@ static void dispatch_syscall(Ai6Runtime *rt) {
         }
         case 7: /* ClearAll */
             ai6_savedata_clear(&rt->savedata);
+            ai6_savedata_clear(&rt->ckpt_savedata);
             break;
         case 8: { /* Save script call stack to cat=0xFFFF */
             uint32_t ckpt = (uint32_t)v->globals[0][48].number;
@@ -6854,6 +6872,11 @@ static void step_vm(Ai6Runtime *rt) {
              * that terminate via OP_END from losing flags when startup clears game variables). */
             ai6_save_merge_global(rt->save_dir, rt->vm);
             ai6_onemes_save(rt->save_dir, rt->onemes, sizeof(rt->onemes));
+            ai6_savedata_clear(&rt->savedata);
+            ai6_savedata_clear(&rt->ckpt_savedata);
+            rt->last_ckpt_valid = 0;
+            rt->last_ckpt_id = 0;
+            rt->last_ckpt_script[0] = 0;
             /* Script ended -> return to open.mes (kawa2), main.mes, or startup script */
             int m = -1;
             if (rt->profile == AI6_PROFILE_KAWA2 && ai6_vm_find_module(rt->vm, "liblary.lib") >= 0) {
@@ -7235,6 +7258,7 @@ void ai6_runtime_return_title(Ai6Runtime *rt) {
     rt->extra_ret_val = 0;
     rt->sl_from_title = 0;
     rt->config_from_script = 0;
+    rt->ui_confirm_kind = 0;
     rt->otto_prefix[0] = 0;
     if (rt->profile == AI6_PROFILE_OTTO) {
         rt->vm->bytes[4095] = 0;
@@ -7250,6 +7274,8 @@ void ai6_runtime_return_title(Ai6Runtime *rt) {
     rt->auto_mode = 0;
     rt->auto_timer = 0.0f;
     rt->vm_err_streak = 0;
+    ai6_savedata_clear(&rt->savedata);
+    ai6_savedata_clear(&rt->ckpt_savedata);
     rt->last_ckpt_valid = 0;
     rt->last_ckpt_id = 0;
     rt->last_ckpt_script[0] = 0;

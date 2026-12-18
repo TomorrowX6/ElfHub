@@ -1067,6 +1067,10 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             AppStorage.notifyMigrationInProgress(this)
             return
         }
+        if (AppStorage.isClearingCache()) {
+            AppStorage.notifyCacheClearInProgress(this)
+            return
+        }
         if (GameList.isDeletingGame(gameId)) return
         if (currentGame?.isInstalled == true &&
             blockIfThisGameRunning("重新导入游戏", "ゲームを再インポートする", "re-importing this game")
@@ -1161,16 +1165,28 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 AppStorage.notifyMigrationInProgress(this)
                 return
             }
+            if (AppStorage.isClearingCache()) {
+                AppStorage.notifyCacheClearInProgress(this)
+                return
+            }
             if ((requestCode == REQ_IMPORT_ARCHIVE || requestCode == REQ_IMPORT_FOLDER || requestCode == REQ_LINK_FOLDER) &&
                 currentGame?.isInstalled == true &&
                 blockIfThisGameRunning("重新导入游戏", "ゲームを再インポートする", "re-importing this game")
             ) return
             when (requestCode) {
                 REQ_IMPORT_ARCHIVE -> {
+                    if (!ElfRuntimeUtils.isBuiltInGameId(gameId) && currentGame?.isLinked == true) {
+                        Toast.makeText(this, InstallManager.linkedCustomOverwriteMessage(this), Toast.LENGTH_LONG).show()
+                        return
+                    }
                     InstallForegroundService.requestNotificationPermissionIfNeeded(this)
                     InstallManager.startLocalArchiveImport(this, uri, targetGameId = gameId)
                 }
                 REQ_IMPORT_FOLDER -> {
+                    if (!ElfRuntimeUtils.isBuiltInGameId(gameId) && currentGame?.isLinked == true) {
+                        Toast.makeText(this, InstallManager.linkedCustomOverwriteMessage(this), Toast.LENGTH_LONG).show()
+                        return
+                    }
                     InstallForegroundService.requestNotificationPermissionIfNeeded(this)
                     InstallManager.startLocalFolderImport(this, uri, targetGameId = gameId)
                 }

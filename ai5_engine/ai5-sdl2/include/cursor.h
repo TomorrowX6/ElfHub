@@ -36,6 +36,8 @@ void cursor_invalidate_textures(void);
 void cursor_render_software(struct SDL_Renderer *renderer);
 void cursor_set_pos(unsigned x, unsigned y);
 void cursor_get_pos(unsigned *x, unsigned *y);
+void cursor_record_pos(unsigned x, unsigned y);
+void cursor_get_last_pos(unsigned *x, unsigned *y);
 void cursor_swap(void);
 
 enum cursor_direction {

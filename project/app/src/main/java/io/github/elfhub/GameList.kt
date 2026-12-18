@@ -275,7 +275,7 @@ object GameList {
         }
     }
 
-    private fun buildCustomGameId(folderName: String): String {
+    internal fun buildCustomGameId(folderName: String): String {
         val slug = folderName.lowercase(Locale.ROOT)
             .replace(CUSTOM_SLUG_REGEX, "_")
             .trim('_')
@@ -299,7 +299,7 @@ object GameList {
         return if (slug.isNotEmpty()) "custom_${slug}_$hash8" else "custom_$hash8"
     }
 
-    private fun buildLegacyCustomGameId(folderName: String): String =
+    internal fun buildLegacyCustomGameId(folderName: String): String =
         "custom_" + folderName.lowercase(Locale.ROOT).replace(LEGACY_SLUG_REGEX, "_")
 
     private fun hasAnyFileRecursively(dir: File): Boolean {

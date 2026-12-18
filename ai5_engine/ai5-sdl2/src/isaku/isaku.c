@@ -415,9 +415,9 @@ static void isaku_dungeon(struct param_list *params)
 		uint32_t off7 = vm_expr_param(params, 7);
 		uint32_t off8 = vm_expr_param(params, 8);
 		uint32_t off9 = vm_expr_param(params, 9);
-		if (off1 >= sizeof(struct memory) || off5 >= sizeof(struct memory) ||
+		if (off1 > sizeof(struct memory) - 4 || off5 >= sizeof(struct memory) ||
 				off6 >= sizeof(struct memory) || off7 >= sizeof(struct memory) ||
-				off8 >= sizeof(struct memory) || off9 >= sizeof(struct memory)) {
+				off8 > sizeof(struct memory) - 32 || off9 >= sizeof(struct memory)) {
 			WARNING("Out-of-bounds offset in System.Dungeon[0]");
 			break;
 		}

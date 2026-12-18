@@ -20,6 +20,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArraySet
@@ -127,11 +128,21 @@ object InstallManager {
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
             return
         }
+        if (AppStorage.isClearingCache()) {
+            val appCtx = context.applicationContext
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
+            return
+        }
         if (!installLock.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         if (AppStorage.isMigrationInProgress()) {
             installLock.set(false)
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
+            return
+        }
+        if (AppStorage.isClearingCache()) {
+            installLock.set(false)
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
             return
         }
         val lctx = AppSettings.wrapThemeContext(appCtx)
@@ -306,6 +317,11 @@ object InstallManager {
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
             return
         }
+        if (AppStorage.isClearingCache()) {
+            val appCtx = context.applicationContext
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
+            return
+        }
         if (!installLock.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         if (AppStorage.isMigrationInProgress()) {
@@ -313,10 +329,14 @@ object InstallManager {
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
             return
         }
+        if (AppStorage.isClearingCache()) {
+            installLock.set(false)
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
+            return
+        }
         val lctx = AppSettings.wrapThemeContext(appCtx)
         if (!targetGameId.isNullOrBlank() &&
-            ElfRuntimeUtils.isGameProcessRunning(appCtx) &&
-            AppSettings.getRunningGameId(appCtx) == targetGameId
+            isTargetGameRunning(appCtx, targetGameId, targetGameId)
         ) {
             installLock.set(false)
             mainHandler.post {
@@ -374,6 +394,9 @@ object InstallManager {
             val gamesDir = AppStorage.gamesDir(appCtx)
             val staging = File(gamesDir, ".import_${System.currentTimeMillis()}")
             try {
+                if (!targetGameId.isNullOrBlank() && !ElfRuntimeUtils.isBuiltInGameId(targetGameId)) {
+                    resolveNonBuiltInTarget(lctx, gamesDir, targetGameId)
+                }
                 staging.mkdirs()
                 AppStorage.ensureNoMedia(staging)
                 var lastLocalUiReportMs = 0L
@@ -507,9 +530,9 @@ object InstallManager {
                     }
                     displayName?.let { add(it) }
                 }
-                val (destId, matchedEntry) = resolveImportTarget(lctx, gameRoot, detectedEngine, hints, targetGameId)
+                val resolved = resolveImportTarget(lctx, gamesDir, gameRoot, detectedEngine, hints, targetGameId)
                 if (cancelled.get()) throw InstallCancelledException()
-                if (ElfRuntimeUtils.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
+                if (isTargetGameRunning(appCtx, resolved.gameId, resolved.destFolderName)) {
                     throw IOException(
                         GamepadBridge.tr(
                             lctx,
@@ -521,14 +544,15 @@ object InstallManager {
                 }
 
                 promoteLocalImport(
-                    gameRoot, File(gamesDir, destId), staging,
-                    encoding = AppSettings.getGameEncodingOverride(appCtx, destId)
+                    gameRoot, File(gamesDir, resolved.destFolderName), staging,
+                    encoding = AppSettings.getGameEncodingOverride(appCtx, resolved.gameId)
                 )
+                GameList.invalidateScanCache(appCtx)
 
-                val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
+                val successMsg = buildImportSuccessMessage(lctx, resolved.matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
                 InstallForegroundService.finishSessionSucceeded(appCtx, postResultNotification = wasBackgrounded || listeners.isEmpty())
-                publish(InstallState.Succeeded(destId, successMsg))
+                publish(InstallState.Succeeded(resolved.gameId, successMsg))
             } catch (_: InstallCancelledException) {
                 InstallForegroundService.finishSessionCancelled(appCtx)
                 publish(InstallState.Cancelled(targetGameId, paused = false))
@@ -594,13 +618,94 @@ object InstallManager {
             (a == "words_worth_classic" && b == "words_worth")
     }
 
-    private fun resolveImportTarget(
+    internal data class ResolvedImportTarget(
+        val destFolderName: String,
+        val gameId: String,
+        val matchedEntry: ElfCatalogEntry?
+    )
+
+    internal fun linkedCustomOverwriteMessage(lctx: Context): String = GamepadBridge.tr(
+        lctx,
+        "此外部链接游戏无法直接覆盖导入，请使用“直接链接路径”重新链接目录",
+        "外部リンクされたゲームは直接上書きインポートできません。「パスを直接リンク」からフォルダを再リンクしてください",
+        "Linked external games cannot be overwritten by import. Please use \"Link folder directly\" to re-link the folder."
+    )
+
+    private fun missingCustomOverwriteMessage(lctx: Context): String = GamepadBridge.tr(
+        lctx,
+        "未找到要覆盖的自定义游戏目录，请返回主界面重新导入或重新链接",
+        "上書き対象のカスタムゲームフォルダが見つかりません。ホーム画面から再インポートまたは再リンクしてください",
+        "Existing custom game directory was not found. Please import it from the home screen or re-link it."
+    )
+
+    internal fun isTargetGameRunning(appCtx: Context, gameId: String?, destFolderName: String): Boolean {
+        if (!ElfRuntimeUtils.isGameProcessRunning(appCtx)) return false
+        val runningId = AppSettings.getRunningGameId(appCtx) ?: return false
+        return matchesRunningGameId(runningId, gameId, destFolderName)
+    }
+
+    internal fun matchesRunningGameId(runningId: String?, gameId: String?, destFolderName: String): Boolean {
+        if (runningId.isNullOrBlank()) return false
+        if (runningId == destFolderName) return true
+        if (!gameId.isNullOrBlank() && runningId == gameId) return true
+        if (destFolderName.isNotBlank()) {
+            if (runningId == GameList.buildCustomGameId(destFolderName)) return true
+            if (runningId == GameList.buildLegacyCustomGameId(destFolderName)) return true
+        }
+        return false
+    }
+
+    private fun managedGameRoots(lctx: Context, gamesDir: File): List<File> =
+        (listOf(gamesDir) + AppStorage.gameRoots(lctx))
+            .distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+
+    private fun resolveManagedTopLevelDirName(gamesRoots: List<File>, gameRoot: File): String? {
+        val canonRoot = runCatching { gameRoot.canonicalFile }.getOrNull() ?: gameRoot
+        for (root in gamesRoots) {
+            val canonGames = runCatching { root.canonicalFile }.getOrNull() ?: continue
+            var cur: File? = canonRoot
+            while (cur != null && cur.parentFile != null && cur.parentFile != canonGames) {
+                cur = cur.parentFile
+            }
+            if (cur != null && cur.parentFile == canonGames && cur.name.isNotBlank() && !cur.name.startsWith(".")) {
+                return cur.name
+            }
+        }
+        return null
+    }
+
+    private fun resolveNonBuiltInTarget(lctx: Context, gamesDir: File, targetGameId: String): Pair<String, String> {
+        val existing = GameList.findInstalledById(lctx, targetGameId)
+        val existingRoot = existing?.gameRoot
+        if (existing == null || existingRoot == null) {
+            throw IOException(missingCustomOverwriteMessage(lctx))
+        }
+        if (existing.isLinked || LinkedGameStorage.isLinkedPath(lctx, existingRoot)) {
+            throw IOException(linkedCustomOverwriteMessage(lctx))
+        }
+        val topDirName = resolveManagedTopLevelDirName(managedGameRoots(lctx, gamesDir), existingRoot)
+            ?: throw IOException(linkedCustomOverwriteMessage(lctx))
+        return topDirName to existing.entry.id
+    }
+
+    private fun shortSha256Hex(input: String, hexChars: Int = 8): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val byteCount = (hexChars + 1) / 2
+        val sb = StringBuilder(byteCount * 2)
+        for (i in 0 until minOf(byteCount, digest.size)) {
+            sb.append(String.format(Locale.ROOT, "%02x", digest[i]))
+        }
+        return sb.substring(0, minOf(hexChars, sb.length))
+    }
+
+    internal fun resolveImportTarget(
         lctx: Context,
+        gamesDir: File,
         gameRoot: File,
         detectedEngine: ElfEngine?,
         hints: List<String>,
         targetGameId: String?
-    ): Pair<String, ElfCatalogEntry?> {
+    ): ResolvedImportTarget {
         var matched = GameCatalog.matchDirectory(gameRoot, hints)
         if (matched == null) {
             for (h in hints) {
@@ -624,21 +729,63 @@ object InstallManager {
                 if (matched == null && hintMatchedIds.isNotEmpty() && !exactHintMatches) {
                     throw IOException(lctx.getString(R.string.import_wrong_game))
                 }
+                return ResolvedImportTarget(
+                    destFolderName = targetGameId,
+                    gameId = targetGameId,
+                    matchedEntry = GameCatalog.findById(targetGameId) ?: matched
+                )
             }
-            return targetGameId to (GameCatalog.findById(targetGameId) ?: matched)
+            val (topDirName, resolvedGameId) = resolveNonBuiltInTarget(lctx, gamesDir, targetGameId)
+            return ResolvedImportTarget(
+                destFolderName = topDirName,
+                gameId = resolvedGameId,
+                matchedEntry = null
+            )
         }
-        if (matched != null) return matched.id to matched
-        val baseHint = (hints.firstOrNull()?.substringBeforeLast('.') ?: gameRoot.name)
+        if (matched != null) {
+            return ResolvedImportTarget(
+                destFolderName = matched.id,
+                gameId = matched.id,
+                matchedEntry = matched
+            )
+        }
+        val cleanHints = hints.map { it.trim() }.filter { it.isNotEmpty() }
+        val primaryRaw = cleanHints.firstOrNull()
+            ?: gameRoot.name.takeIf { it.isNotBlank() && !it.startsWith(".import_") }
+            ?: ""
+        val fullSourceKey = if (cleanHints.isNotEmpty()) {
+            cleanHints.joinToString("\u0000")
+        } else {
+            primaryRaw
+        }
+        val baseHint = primaryRaw.substringBeforeLast('.')
             .lowercase(Locale.ROOT)
             .replace(Regex("[^a-z0-9_]"), "_")
             .trim('_')
-            .take(36)
-        val id = if (baseHint.isNotBlank() && !baseHint.startsWith("import_")) {
-            "imported_$baseHint"
-        } else {
-            "imported_${System.currentTimeMillis()}"
+            .take(28)
+        val shortHash = if (fullSourceKey.isNotBlank()) shortSha256Hex(fullSourceKey, 8) else ""
+        val baseId = when {
+            baseHint.isNotBlank() && !baseHint.startsWith("import_") && shortHash.isNotEmpty() ->
+                "imported_${baseHint}_$shortHash"
+            baseHint.isNotBlank() && !baseHint.startsWith("import_") ->
+                "imported_$baseHint"
+            shortHash.isNotEmpty() ->
+                "imported_$shortHash"
+            else ->
+                "imported_${System.currentTimeMillis()}"
         }
-        return id to null
+        val existingRoots = managedGameRoots(lctx, gamesDir)
+        var candidate = baseId
+        var suffix = 2
+        while (existingRoots.any { File(it, candidate).exists() }) {
+            candidate = "${baseId}_$suffix"
+            suffix++
+        }
+        return ResolvedImportTarget(
+            destFolderName = candidate,
+            gameId = GameList.buildCustomGameId(candidate),
+            matchedEntry = null
+        )
     }
 
     private fun buildImportSuccessMessage(
@@ -817,6 +964,11 @@ object InstallManager {
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
             return
         }
+        if (AppStorage.isClearingCache()) {
+            val appCtx = context.applicationContext
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
+            return
+        }
         if (!installLock.compareAndSet(false, true)) return
         val appCtx = context.applicationContext
         if (AppStorage.isMigrationInProgress()) {
@@ -824,10 +976,14 @@ object InstallManager {
             mainHandler.post { AppStorage.notifyMigrationInProgress(appCtx) }
             return
         }
+        if (AppStorage.isClearingCache()) {
+            installLock.set(false)
+            mainHandler.post { AppStorage.notifyCacheClearInProgress(appCtx) }
+            return
+        }
         val lctx = AppSettings.wrapThemeContext(appCtx)
         if (!targetGameId.isNullOrBlank() &&
-            ElfRuntimeUtils.isGameProcessRunning(appCtx) &&
-            AppSettings.getRunningGameId(appCtx) == targetGameId
+            isTargetGameRunning(appCtx, targetGameId, targetGameId)
         ) {
             installLock.set(false)
             mainHandler.post {
@@ -885,6 +1041,9 @@ object InstallManager {
             val gamesDir = AppStorage.gamesDir(appCtx)
             var staging: File? = null
             try {
+                if (!targetGameId.isNullOrBlank() && !ElfRuntimeUtils.isBuiltInGameId(targetGameId)) {
+                    resolveNonBuiltInTarget(lctx, gamesDir, targetGameId)
+                }
                 val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
                 val gameRoot = findSafGameRoot(appCtx, treeUri, rootDocId, cancelled)
                     ?: throw IOException(lctx.getString(R.string.directory_no_game))
@@ -1035,9 +1194,9 @@ object InstallManager {
                         add(rootFolderName)
                     }
                 }
-                val (destId, matchedEntry) = resolveImportTarget(lctx, stagedRoot, detectedEngine, folderHints, targetGameId)
+                val resolved = resolveImportTarget(lctx, gamesDir, stagedRoot, detectedEngine, folderHints, targetGameId)
 
-                if (ElfRuntimeUtils.isGameProcessRunning(appCtx) && AppSettings.getRunningGameId(appCtx) == destId) {
+                if (isTargetGameRunning(appCtx, resolved.gameId, resolved.destFolderName)) {
                     throw IOException(
                         GamepadBridge.tr(
                             lctx,
@@ -1049,14 +1208,15 @@ object InstallManager {
                 }
 
                 promoteLocalImport(
-                    stagedRoot, File(gamesDir, destId), stageDir, gameRoot.folderName, gameRoot.ancestorNames,
-                    AppSettings.getGameEncodingOverride(appCtx, destId)
+                    stagedRoot, File(gamesDir, resolved.destFolderName), stageDir, gameRoot.folderName, gameRoot.ancestorNames,
+                    AppSettings.getGameEncodingOverride(appCtx, resolved.gameId)
                 )
+                GameList.invalidateScanCache(appCtx)
 
-                val successMsg = buildImportSuccessMessage(lctx, matchedEntry, targetGameId)
+                val successMsg = buildImportSuccessMessage(lctx, resolved.matchedEntry, targetGameId)
                 val wasBackgrounded = isBackgrounded.get()
                 InstallForegroundService.finishSessionSucceeded(appCtx, postResultNotification = wasBackgrounded || listeners.isEmpty())
-                publish(InstallState.Succeeded(destId, successMsg))
+                publish(InstallState.Succeeded(resolved.gameId, successMsg))
             } catch (_: InstallCancelledException) {
                 InstallForegroundService.finishSessionCancelled(appCtx)
                 publish(InstallState.Cancelled(targetGameId, paused = false))

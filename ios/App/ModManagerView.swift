@@ -165,7 +165,7 @@ struct ModManagerView: View {
     }
 
     private func applyLocalPatch(_ url: URL, password: String?) {
-        guard let root = record.gameRoot else { return }
+        guard !isWorking, let root = record.gameRoot else { return }
         isWorking = true
         statusMessage = nil
         progressText = hubText("mod.online_applying")
@@ -198,7 +198,7 @@ struct ModManagerView: View {
     }
 
     private func applyOnlineCnPatch() {
-        guard let root = record.gameRoot else { return }
+        guard !isWorking, let root = record.gameRoot else { return }
         isWorking = true
         statusMessage = nil
         progressText = hubText("mod.online_fetching")
@@ -230,7 +230,7 @@ struct ModManagerView: View {
     }
 
     private func restoreOriginal() {
-        guard let root = record.gameRoot else { return }
+        guard !isWorking, let root = record.gameRoot else { return }
         isWorking = true
         progressText = hubText("mod.restoring")
         DispatchQueue.global(qos: .userInitiated).async {

@@ -117,10 +117,31 @@ enum ModManager {
             throw ModManagerError.emptyPatchArchive
         }
 
+        // Index existing game files/directories case-insensitively so patches with different casing
+        // replace existing files in place on physical iOS case-sensitive APFS.
+        var (existingFilesByLower, existingDirsByLower) = buildCaseInsensitiveIndex(in: gameRoot)
+        func resolveTargetRel(_ rel: String) -> String {
+            let lower = rel.lowercased()
+            if let existingFile = existingFilesByLower[lower] {
+                return existingFile
+            }
+            let parts = rel.split(separator: "/").map(String.init)
+            if parts.count > 1 {
+                for prefixLen in stride(from: parts.count - 1, through: 1, by: -1) {
+                    let prefixLower = parts[0..<prefixLen].joined(separator: "/").lowercased()
+                    if let actualDir = existingDirsByLower[prefixLower] {
+                        return ([actualDir] + Array(parts[prefixLen...])).joined(separator: "/")
+                    }
+                }
+            }
+            return rel
+        }
+
         // Check available free space before modifying the game directory.
         let requiredBytes = filesToApply.reduce(Int64(0)) { acc, item in
             let newSize = (try? fm.attributesOfItem(atPath: item.url.path)[.size] as? NSNumber)?.int64Value ?? 0
-            let dest = gameRoot.appendingPathComponent(item.rel)
+            let targetRel = resolveTargetRel(item.rel)
+            let dest = gameRoot.appendingPathComponent(targetRel)
             let origSize = fm.fileExists(atPath: dest.path)
                 ? ((try? fm.attributesOfItem(atPath: dest.path)[.size] as? NSNumber)?.int64Value ?? 0)
                 : 0
@@ -140,6 +161,7 @@ enum ModManager {
         for rel in existingAdded {
             addedByLower[rel.lowercased()] = rel
         }
+        var existingBackupsByLower = Set(inspect(gameRoot: gameRoot).backedUpFiles.map { $0.relativePath.lowercased() })
 
         let rollbackDir = HubPaths.tempDir.appendingPathComponent("mod_rb_\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: rollbackDir, withIntermediateDirectories: true)
@@ -158,15 +180,17 @@ enum ModManager {
                 let rel = item.rel
                 if rel.hasPrefix(".") || rel.hasPrefix("__MACOSX/") { continue }
                 let lowerKey = rel.lowercased()
-                let dest = gameRoot.appendingPathComponent(rel)
-                let backupTarget = bdir.appendingPathComponent(rel)
+                let targetRel = resolveTargetRel(rel)
+                let dest = gameRoot.appendingPathComponent(targetRel)
+                let backupTarget = bdir.appendingPathComponent(targetRel)
 
                 if fm.fileExists(atPath: dest.path) {
                     // Backup original once (never overwrite an existing pristine backup).
-                    if !fm.fileExists(atPath: backupTarget.path) && addedByLower[lowerKey] == nil {
+                    if !fm.fileExists(atPath: backupTarget.path) && !existingBackupsByLower.contains(lowerKey) && addedByLower[lowerKey] == nil {
                         try fm.createDirectory(at: backupTarget.deletingLastPathComponent(), withIntermediateDirectories: true)
                         try fm.copyItem(at: dest, to: backupTarget)
                         newlyBackedUp.append((dest, backupTarget))
+                        existingBackupsByLower.insert(lowerKey)
                     } else {
                         let snapURL = rollbackDir.appendingPathComponent("\(overwrittenSnapshots.count)_\(dest.lastPathComponent)")
                         try fm.copyItem(at: dest, to: snapURL)
@@ -174,12 +198,23 @@ enum ModManager {
                     }
                     try fm.removeItem(at: dest)
                 } else {
-                    addedByLower[lowerKey] = rel
+                    addedByLower[lowerKey] = targetRel
                     newlyCreatedFiles.append(dest)
                 }
 
                 try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.copyItem(at: item.url, to: dest)
+                existingFilesByLower[lowerKey] = targetRel
+                let parts = targetRel.split(separator: "/").map(String.init)
+                if parts.count > 1 {
+                    for prefixLen in 1..<parts.count {
+                        let dirRel = parts[0..<prefixLen].joined(separator: "/")
+                        let dirLower = dirRel.lowercased()
+                        if existingDirsByLower[dirLower] == nil {
+                            existingDirsByLower[dirLower] = dirRel
+                        }
+                    }
+                }
                 applied += 1
             }
 
@@ -256,6 +291,40 @@ enum ModManager {
             break
         }
         return current
+    }
+
+    private static func buildCaseInsensitiveIndex(in root: URL) -> (files: [String: String], dirs: [String: String]) {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+            options: []
+        ) else { return ([:], [:]) }
+        let base = root.standardizedFileURL.path
+        let basePrefix = base.hasSuffix("/") ? base : base + "/"
+        var files: [String: String] = [:]
+        var dirs: [String: String] = [:]
+        for case let url as URL in enumerator {
+            let std = url.standardizedFileURL.path
+            guard std.hasPrefix(basePrefix) else { continue }
+            var rel = String(std.dropFirst(basePrefix.count))
+            while rel.hasPrefix("/") { rel.removeFirst() }
+            if rel.isEmpty { continue }
+            if rel == backupDirName || rel.hasPrefix("\(backupDirName)/") {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey]) else {
+                continue
+            }
+            let lower = rel.lowercased()
+            if vals.isDirectory == true {
+                if dirs[lower] == nil { dirs[lower] = rel }
+            } else if vals.isRegularFile == true {
+                if files[lower] == nil { files[lower] = rel }
+            }
+        }
+        return (files, dirs)
     }
 
     private static func collectRegularFiles(in root: URL) -> [(rel: String, url: URL)] {

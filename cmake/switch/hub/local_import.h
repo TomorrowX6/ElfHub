@@ -43,6 +43,7 @@ bool import_update(const ImportCallbacks *cb, const char *detail, uint64_t done,
 
 /* Format classifiers & extractors */
 ImportSourceKind local_import_classify(const char *path);
+bool import_sanitize_archive_path(const char *raw, char out[HUB_PATH_SIZE]);
 bool import_archive_extract(const char *archive_path, const char *dest_dir, const ImportCallbacks *cb);
 bool import_iso(const char *iso_path, const char *dest_dir, const ImportCallbacks *cb);
 
