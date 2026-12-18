@@ -37,7 +37,7 @@ xcodebuild \
   HVF_LDFLAGS="$hvf_ldflags" \
   CURRENT_PROJECT_VERSION="${IOS_BUILD_NUMBER:-1}" \
   ELFHUB_GIT_COMMIT="$git_commit" \
-  MARKETING_VERSION="${IOS_MARKETING_VERSION:-1.1.26}" \
+  MARKETING_VERSION="${IOS_MARKETING_VERSION:-1.1.27}" \
   build
 
 app="$root/build/app-$sdk/Build/Products/$configuration-$sdk/ElfHub.app"

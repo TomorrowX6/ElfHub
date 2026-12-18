@@ -20,7 +20,7 @@ const char *hub_root(void);
 #endif
 
 #ifndef ELFHUB_APP_VERSION
-#define ELFHUB_APP_VERSION "1.1.26"
+#define ELFHUB_APP_VERSION "1.1.27"
 #endif
 
 #define HUB_NRO "sdmc:/switch/ElfHub.nro"

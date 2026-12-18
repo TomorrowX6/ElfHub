@@ -22,7 +22,7 @@ enum UpdateChecker {
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/TomorrowX6/ElfHub/releases/latest")!
 
     static var currentMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.26"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.27"
     }
 
     static var currentGitCommit: String {

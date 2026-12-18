@@ -30,7 +30,7 @@ android {
                 ?: System.getenv('APP_VERSION_NAME'))?.toString()?.trim()
         def fallbackVersionName = releaseBaseVersion
                 ? "${releaseBaseVersion}-" + readGitCommit(true)
-                : "1.1.26-" + readGitCommit(true)
+                : "1.1.27-" + readGitCommit(true)
         def resolvedVersionName = configuredVersionName ? configuredVersionName : fallbackVersionName
         def explicitVersionCode = (project.findProperty('APP_VERSION_CODE')
                 ?: System.getenv('APP_VERSION_CODE'))?.toString()?.trim()
@@ -39,7 +39,7 @@ android {
                 ? (semverMatch.group(1).toInteger() * 10000
                         + semverMatch.group(2).toInteger() * 100
                         + semverMatch.group(3).toInteger())
-                : 10126
+                : 10127
         versionCode (explicitVersionCode ? explicitVersionCode.toInteger() : semverVersionCode)
         versionName resolvedVersionName
         buildConfigField 'String', 'GIT_COMMIT', '"' + readGitCommit(false) + '"'
