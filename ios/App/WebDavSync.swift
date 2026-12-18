@@ -61,7 +61,7 @@ enum WebDavError: LocalizedError {
 
 private actor WebDavSlugSyncGate {
     private var lockedSlugs: Set<String> = []
-    private var waiters: [String: [CheckedContinuation<Void, Never>]] = []
+    private var waiters: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     func acquire(slug: String) async {
         if !lockedSlugs.contains(slug) {

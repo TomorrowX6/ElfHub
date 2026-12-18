@@ -644,11 +644,7 @@ final class GameLibrary: ObservableObject {
                     await prevTask.value
                 }
                 _ = try? await WebDavSync.syncGame(gameID: gameID, config: postSyncConfig)
-                await MainActor.run {
-                    if let self, self.pendingPostExitSyncs[slug]?.token == token {
-                        self.pendingPostExitSyncs.removeValue(forKey: slug)
-                    }
-                }
+                await self?.clearPendingPostExitSync(slug: slug, token: token)
             }
             pendingPostExitSyncs[slug] = (token, syncTask)
         }
@@ -658,5 +654,11 @@ final class GameLibrary: ObservableObject {
             launchError = hubText("error.engine_exit", rc)
         }
         reload()
+    }
+
+    private func clearPendingPostExitSync(slug: String, token: UUID) {
+        if pendingPostExitSyncs[slug]?.token == token {
+            pendingPostExitSyncs.removeValue(forKey: slug)
+        }
     }
 }
