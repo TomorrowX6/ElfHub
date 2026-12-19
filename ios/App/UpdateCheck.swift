@@ -29,9 +29,9 @@ enum UpdateChecker {
     static let bundleIdentifier = "io.github.elfhub"
     static let repoWebURL = URL(string: "https://github.com/TomorrowX6/ElfHub")!
     static let latestReleaseAPI = URL(string: "https://api.github.com/repos/TomorrowX6/ElfHub/releases/latest")!
-    static let storeAltSourceURL = URL(string: "https://elf.000.moe/altstore/source.json")!
-    static let sideStoreURL = URL(string: "sidestore://source?url=https%3A%2F%2Felf.000.moe%2Faltstore%2Fsource.json")!
-    static let altStoreURL = URL(string: "altstore://source?url=https%3A%2F%2Felf.000.moe%2Faltstore%2Fsource.json")!
+    static let storeAltSourceURL = URL(string: "https://elf.000.moe/store/files/altstore/source.json")!
+    static let sideStoreURL = URL(string: "sidestore://source?url=https%3A%2F%2Felf.000.moe%2Fstore%2Ffiles%2Faltstore%2Fsource.json")!
+    static let altStoreURL = URL(string: "altstore://source?url=https%3A%2F%2Felf.000.moe%2Fstore%2Ffiles%2Faltstore%2Fsource.json")!
 
     static var currentMarketingVersion: String {
         (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.27"

@@ -9,8 +9,8 @@ object UpdateCheck {
     const val REPO_WEB = "https://github.com/TomorrowX6/ElfHub"
     private const val API = "https://api.github.com/repos/TomorrowX6/ElfHub"
     private const val PACKAGE_ID = "io.github.elfhub"
-    const val STORE_FDROID_INDEX_URL = "https://elf.000.moe/fdroid/repo/index-v1.json"
-    private const val STORE_FDROID_REPO_BASE = "https://elf.000.moe/fdroid/repo/"
+    const val STORE_FDROID_INDEX_URL = "https://elf.000.moe/store/files/fdroid/repo/index-v1.json"
+    private const val STORE_FDROID_REPO_BASE = "https://elf.000.moe/store/files/fdroid/repo/"
 
     private val releaseTag = Regex("[A-Za-z0-9._-]{1,64}")
     private val buildCommit = Regex("[0-9a-fA-F]{40}")

@@ -46,9 +46,9 @@ Download the latest packages from [GitHub Releases](https://github.com/TomorrowX
 
 | Platform | Requirements | Package | Mirror / Repository |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid: `https://elf.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa` (unsigned) | SideStore / AltStore: `https://elf.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Atmosphere / hbmenu (Title Takeover / Full RAM) | `ElfHub-*-switch.zip` (3 NROs) | Switch Mirror: `https://elf.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid: `https://elf.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa` (unsigned) | SideStore / AltStore: `https://elf.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Atmosphere / hbmenu (Title Takeover / Full RAM) | `ElfHub-*-switch.zip` (3 NROs) | Switch Mirror: `https://elf.000.moe/store/files/switch/latest.json` |
 
 ## Installation & Usage Guides
 
@@ -57,7 +57,7 @@ Download the latest packages from [GitHub Releases](https://github.com/TomorrowX
 <details>
 <summary><strong>Android Installation &amp; Usage Guide</strong></summary>
 
-1. **Install**: Download `ElfHub-*-arm64-v8a.apk` from the [latest release](https://github.com/TomorrowX6/ElfHub/releases/latest), or add `https://elf.000.moe/fdroid/repo` in F-Droid for automatic updates.
+1. **Install**: Download `ElfHub-*-arm64-v8a.apk` from the [latest release](https://github.com/TomorrowX6/ElfHub/releases/latest), or add `https://elf.000.moe/store/files/fdroid/repo` in F-Droid for automatic updates.
 2. **Custom Storage (optional)**: In **Settings → Storage**, switch to shared storage or pick a custom public directory, or use **Link external directory** to load games directly from local folders / SD cards.
 3. **Import & Play**: Tap **`+`** to import folders, ZIP/RAR/7z/ISO/MDF archives or disc images. Open the floating in-game menu for Skip/Auto, 1x–4x speed, the 4-bus audio mixer, live AI translation, clean floating screenshot button, customizable virtual gamepad (**ABXY / BAYX** toggle), and Keep Screen On.
 4. **Saves & Cloud Sync**: Use **Save Manager** for local backups and cross-platform Save ZIP export/import, or configure **WebDAV Sync** in Settings.
@@ -68,7 +68,7 @@ Download the latest packages from [GitHub Releases](https://github.com/TomorrowX
 <summary><strong>iOS / iPadOS Installation &amp; Usage Guide</strong></summary>
 
 1. **Sideload (choose one)**:
-   - **SideStore / AltStore (recommended)**: Add `https://elf.000.moe/altstore/source.json` (or tap **Update in SideStore / AltStore** directly from the in-app update sheet).
+   - **SideStore / AltStore (recommended)**: Add `https://elf.000.moe/store/files/altstore/source.json` (or tap **Update in SideStore / AltStore** directly from the in-app update sheet).
    - **Manual Signing**: Download `ElfHub-*-ios-unsigned.ipa` and install via TrollStore, Sideloadly, or your own certificate (trust the certificate in **Settings → General → VPN & Device Management**, and enable **Developer Mode** on iOS 16+).
 2. **Import Games**: Tap **`+`** inside ElfHub to pick a folder, archive, or ISO/MDF image, or copy folders into `On My iPhone/iPad → ElfHub → Games` using the Files app or macOS Finder.
 3. **In-Game Tools & Controls**: Drag the floating `•••` button to open the quick menu with Skip, Auto, 1x–4x speed, the 4-bus audio mixer, Keep Screen On, toggleable clean floating screenshot button (with optional Photos saving), virtual gamepad (**ABXY / BAYX** layout toggle), and Bluetooth / MFi controller haptics. Active online downloads are protected with iOS background task keep-alive.

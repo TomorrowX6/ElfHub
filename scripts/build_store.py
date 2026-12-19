@@ -6,8 +6,9 @@ Build self-hosted update & store mirrors for ElfHub from GitHub Release assets:
   - Nintendo Switch mirror under switch/latest.json (when --switch-zip is provided)
 
 All outputs are staged into --out (never committed to git) so they can be uploaded
-under the fdroid/repo/, altstore/, and switch/ prefixes of the existing
-https://elf.000.moe Cloudflare R2 bucket without touching any game CDN directories.
+under store/{fdroid/repo/, altstore/, switch/} of the existing Hugging Face dataset
+(Po00/elf-assets, served via https://elf.000.moe/store/files/...) without touching
+any game CDN directories or Cloudflare Workers.
 """
 
 from __future__ import annotations
@@ -32,7 +33,7 @@ from typing import Any
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_BASE_URL = "https://elf.000.moe"
+DEFAULT_BASE_URL = "https://elf.000.moe/store/files"
 DEFAULT_GITHUB_REPO = "TomorrowX6/ElfHub"
 DEFAULT_WEBSITE = "https://github.com/TomorrowX6/ElfHub"
 DEFAULT_PACKAGE_ID = "io.github.elfhub"

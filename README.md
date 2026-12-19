@@ -46,9 +46,9 @@
 
 | 平台 | 系统要求 | 安装包 | 在线更新镜像 / 软件源 |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid 源：`https://elf.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa`（未签名） | SideStore / AltStore 源：`https://elf.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Atmosphere / hbmenu（Title Takeover 完整内存模式） | `ElfHub-*-switch.zip`（3 个 NRO） | Switch 镜像：`https://elf.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid 源：`https://elf.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa`（未签名） | SideStore / AltStore 源：`https://elf.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Atmosphere / hbmenu（Title Takeover 完整内存模式） | `ElfHub-*-switch.zip`（3 个 NRO） | Switch 镜像：`https://elf.000.moe/store/files/switch/latest.json` |
 
 ## 安装与使用指南
 
@@ -57,7 +57,7 @@
 <details>
 <summary><strong>Android 安装与使用指南</strong></summary>
 
-1. **安装应用**：从 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 下载 `ElfHub-*-arm64-v8a.apk` 安装，或在 F-Droid 中添加仓库 `https://elf.000.moe/fdroid/repo` 自动获取更新。
+1. **安装应用**：从 [最新 Release](https://github.com/TomorrowX6/ElfHub/releases/latest) 下载 `ElfHub-*-arm64-v8a.apk` 安装，或在 F-Droid 中添加仓库 `https://elf.000.moe/store/files/fdroid/repo` 自动获取更新。
 2. **自定义存储（可选）**：在「设置 → 存储位置」中可切换至共享存储并选择自定义公共目录，或使用「关联外部目录」直接加载手机/SD 卡中已有的游戏文件夹。
 3. **导入与游玩**：点击主页 **`+`** 导入本地文件夹、ZIP/RAR/7z/ISO/MDF 压缩包或镜像；游戏内点击悬浮菜单可调节倍速、快进/自动、四轨音频混音器、AI 实时翻译、悬浮纯净截图、虚拟手柄（支持 ABXY / BAYX 切换）及保持屏幕常亮。
 4. **存档与同步**：在游戏详情页「存档管理」中可创建本地备份、导出/导入跨平台存档 ZIP，或在设置中配置 WebDAV 实现多端自动云同步。
@@ -68,7 +68,7 @@
 <summary><strong>iOS / iPadOS 安装与使用指南</strong></summary>
 
 1. **侧载安装（任选一种）**：
-   - **SideStore / AltStore（推荐）**：添加软件源 `https://elf.000.moe/altstore/source.json`（也可在应用更新弹窗中点击「在 SideStore / AltStore 中更新」一键拉取）。
+   - **SideStore / AltStore（推荐）**：添加软件源 `https://elf.000.moe/store/files/altstore/source.json`（也可在应用更新弹窗中点击「在 SideStore / AltStore 中更新」一键拉取）。
    - **手动签名**：下载 `ElfHub-*-ios-unsigned.ipa`，使用 TrollStore、Sideloadly 或个人证书签名安装（个人 Apple ID 需在「设置 → 通用 → VPN 与设备管理」中信任证书，iOS 16+ 需开启开发者模式）。
 2. **导入游戏**：在 ElfHub 内点击 **`+`** 选择本地文件夹或压缩包/镜像，或通过系统「文件」App / Finder 将游戏放入 `我的 iPhone/iPad → ElfHub → Games`。
 3. **局内工具与操控**：拖动顶部悬浮 `•••` 按钮打开游戏菜单，支持快进、自动、倍速、四轨独立音频混音器、保持屏幕常亮、悬浮一键纯净截图按钮（可选同步保存到系统相册）、虚拟按键（支持 **ABXY / BAYX** 切换）与蓝牙 / MFi 手柄震动；在线下载时内置后台保活保护。

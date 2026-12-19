@@ -14,17 +14,17 @@ extern "C" {
 #endif
 
 #define ELFHUB_UPDATE_GITHUB_API   "https://api.github.com/repos/TomorrowX6/ElfHub/releases/latest"
-/* Expected JSON fields from https://elf.000.moe/switch/latest.json:
+/* Expected JSON fields from https://elf.000.moe/store/files/switch/latest.json:
  *   {
  *     "tag": "v1.1.28",          (also accepts GitHub-style "tag_name")
  *     "version": "1.1.28",       (optional; extracted from tag if omitted)
- *     "download_url": "https://elf.000.moe/switch/ElfHub-v1.1.28-switch.zip",
+ *     "download_url": "https://elf.000.moe/store/files/switch/ElfHub-v1.1.28-switch.zip",
  *     "sha256": "<64-hex>",      (optional; falls back to SHA256SUMS.txt)
  *     "size": 12345678,          (optional uint64 byte count)
  *     "notes": "Release notes"   (optional; also accepts "body")
  *   }
  */
-#define ELFHUB_UPDATE_MIRROR_URL   "https://elf.000.moe/switch/latest.json"
+#define ELFHUB_UPDATE_MIRROR_URL   "https://elf.000.moe/store/files/switch/latest.json"
 #define ELFHUB_UPDATE_RELEASES_URL "https://github.com/TomorrowX6/ElfHub/releases"
 
 typedef struct {
