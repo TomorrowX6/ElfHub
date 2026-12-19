@@ -16,7 +16,9 @@ typedef enum {
     HUB_ACTION,
     HUB_PREV_PAGE,
     HUB_NEXT_PAGE,
-    HUB_SECONDARY
+    HUB_SECONDARY,
+    HUB_FILTER,
+    HUB_FAVORITE
 } HubInput;
 
 typedef struct {
@@ -57,6 +59,8 @@ const HubLibrary *hub_library(const HubApp *);
 bool hub_refresh_library(HubApp *);
 HubSettings *hub_settings(HubApp *);
 bool hub_apply_settings(HubApp *, const HubSettings *);
+bool hub_is_favorite(const HubApp *, const HubGame *);
+bool hub_toggle_favorite(HubApp *, const HubGame *);
 const char *hub_returned_instance(const HubApp *);
 void hub_launch(HubApp *, const HubGame *);
 void hub_request_quit(HubApp *);

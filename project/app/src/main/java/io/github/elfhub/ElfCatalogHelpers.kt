@@ -56,6 +56,8 @@ fun ElfCatalogEntry.resolveCoverResId(context: Context): Int {
 }
 
 object ElfRuntimeUtils {
+    const val ACTION_GAME_PROCESS_EXITED = "io.github.elfhub.ACTION_GAME_PROCESS_EXITED"
+
     fun formatSize(bytes: Long): String {
         if (bytes < 0L) return ""
         val kb = 1024.0
@@ -97,6 +99,31 @@ object ElfRuntimeUtils {
         }
     }
 
+    internal fun removeGameTasks(context: Context) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        val gameClassName = ElfGameActivity::class.java.name
+        try {
+            for (task in am.appTasks.orEmpty()) {
+                val info = try {
+                    task.taskInfo
+                } catch (_: Throwable) {
+                    null
+                } ?: continue
+                val matchesGameTask =
+                    info.baseIntent.component?.className == gameClassName ||
+                        info.baseActivity?.className == gameClassName ||
+                        info.topActivity?.className == gameClassName
+                if (matchesGameTask) {
+                    try {
+                        task.finishAndRemoveTask()
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     fun killGameProcess(context: Context) {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
         val targetProc = "${context.packageName}:game"
@@ -106,6 +133,7 @@ object ElfRuntimeUtils {
             }
         } catch (_: Throwable) {
         }
+        removeGameTasks(context)
     }
 
     private val DEFAULT_SYSTEM_FONT_CANDIDATES = arrayOf(
@@ -193,23 +221,27 @@ object ElfRuntimeUtils {
                     onLinkDirectPath()
                     return@setItems
                 }
-                val intent = when (which) {
-                    0 -> Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    else -> Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                        addFlags(
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                if (which == 0) {
+                    if (!DocumentPickerLauncher.launch(
+                            activity = activity,
+                            requestCode = archiveReqCode,
+                            allowMultiple = false,
+                            fallbackChooserTitle = activity.getString(titleRes)
                         )
+                    ) {
+                        DocumentPickerLauncher.showUnavailable(activity)
                     }
+                    return@setItems
                 }
-                val reqCode = if (which == 0) archiveReqCode else dirReqCode
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    )
+                }
                 try {
                     @Suppress("DEPRECATION")
-                    activity.startActivityForResult(intent, reqCode)
+                    activity.startActivityForResult(intent, dirReqCode)
                 } catch (_: ActivityNotFoundException) {
                     Toast.makeText(activity, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
                 }

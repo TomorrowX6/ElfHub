@@ -31,6 +31,12 @@ struct GamepadEditorView: View {
                 Section(hubText("pad.section_virtual")) {
                     Toggle(hubText("pad.show_virtual"), isOn: $profile.touchEnabled)
 
+                    Picker(hubText("pad.virtual_face_layout"), selection: $profile.virtualNintendoLayout) {
+                        Text(hubText("pad.layout_abxy")).tag(false)
+                        Text(hubText("pad.layout_bayx")).tag(true)
+                    }
+                    .pickerStyle(.segmented)
+
                     VStack(alignment: .leading) {
                         HStack {
                             Text(hubText("pad.opacity"))
@@ -181,6 +187,7 @@ struct GamepadEditorView: View {
                     let side = min(56, 26 * ctrl.scale * profile.scale)
                     let width = ctrl.shape == .pill ? side * 1.45 : side
                     let isSelected = selectedID == ctrl.id
+                    let shownTitle = profile.effectiveControl(ctrl).title
                     ZStack {
                         RoundedRectangle(cornerRadius: ctrl.shape == .square ? 6 : side / 2)
                             .fill(isSelected ? HubTheme.primary.opacity(0.85) : Color.white.opacity(0.24 * profile.opacity))
@@ -188,7 +195,7 @@ struct GamepadEditorView: View {
                                 RoundedRectangle(cornerRadius: ctrl.shape == .square ? 6 : side / 2)
                                     .stroke(isSelected ? Color.white : Color.white.opacity(0.55), lineWidth: isSelected ? 2 : 1)
                             )
-                        Text(ctrl.title)
+                        Text(shownTitle)
                             .font(.system(size: 10, weight: .bold))
                             .foregroundColor(.white)
                             .lineLimit(1)

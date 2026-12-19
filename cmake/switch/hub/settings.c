@@ -8,12 +8,16 @@ enum {
     SET_THEME,
     SET_PALETTE,
     SET_ENCODING,
+    SET_FILTER,
     SET_SORT,
+    SET_TARGET_FPS,
+    SET_VSYNC,
     SET_RESCAN,
     SET_STATIC_COUNT
 };
 
 static char g_lang_sub[64];
+static char g_fps_sub[32];
 
 static const char *sort_label(HubSort sort)
 {
@@ -22,6 +26,29 @@ static const char *sort_label(HubSort sort)
     case HUB_SORT_CATALOG: return hub_tr("按官方目录", "カタログ順", "By Catalog");
     default:               return hub_tr("按名称", "名前順", "By Name");
     }
+}
+
+static const char *fps_label(int target_fps)
+{
+    if (target_fps == 30 || target_fps == 60) {
+        snprintf(g_fps_sub, sizeof(g_fps_sub), "%d FPS", target_fps);
+        return g_fps_sub;
+    }
+    return hub_tr("自动", "自動", "Auto");
+}
+
+static int cycle_target_fps(int current, int delta)
+{
+    static const int options[3] = {0, 30, 60};
+    int idx = 0;
+    for (int i = 0; i < 3; ++i) {
+        if (options[i] == current) {
+            idx = i;
+            break;
+        }
+    }
+    idx = (idx + 3 + delta) % 3;
+    return options[idx];
 }
 
 static size_t count_actions(HubApp *app)
@@ -51,8 +78,17 @@ static HubItem settings_item(const void *data, size_t index)
     case SET_ENCODING:
         return (HubItem){hub_tr("默认文字编码", "既定の文字コード", "Default Encoding"),
                          hub_text_encoding_label(cfg->default_encoding)};
+    case SET_FILTER:
+        return (HubItem){hub_tr("游戏库筛选", "ライブラリ表示", "Library Filter"),
+                         hub_filter_name(cfg->filter)};
     case SET_SORT:
         return (HubItem){hub_tr("游戏库排序", "並び順", "Library Sort"), sort_label(cfg->sort)};
+    case SET_TARGET_FPS:
+        return (HubItem){hub_tr("目标帧率 (Target FPS)", "目標フレームレート (FPS)", "Target FPS"),
+                         fps_label(cfg->target_fps)};
+    case SET_VSYNC:
+        return (HubItem){hub_tr("垂直同步 (VSync)", "垂直同期 (VSync)", "VSync"),
+                         hub_vsync_name(cfg->vsync_mode)};
     case SET_RESCAN:
         return (HubItem){hub_tr("重新扫描游戏库", "ライブラリを再スキャン", "Rescan Game Library"),
                          hub_storage_label()};
@@ -106,8 +142,17 @@ static bool input(HubApp *app, size_t *focus, const HubGame *unused, HubInput ev
         case SET_ENCODING:
             next.default_encoding = (HubTextEncoding)(((int)next.default_encoding + HUB_ENCODING_COUNT + delta) % HUB_ENCODING_COUNT);
             break;
+        case SET_FILTER:
+            next.filter = (HubLibraryFilter)(((int)next.filter + HUB_FILTER_COUNT + delta) % HUB_FILTER_COUNT);
+            break;
         case SET_SORT:
             next.sort = (HubSort)(((int)next.sort + HUB_SORT_COUNT + delta) % HUB_SORT_COUNT);
+            break;
+        case SET_TARGET_FPS:
+            next.target_fps = cycle_target_fps(next.target_fps, delta);
+            break;
+        case SET_VSYNC:
+            next.vsync_mode = (HubVsyncMode)(((int)next.vsync_mode + HUB_VSYNC_COUNT + delta) % HUB_VSYNC_COUNT);
             break;
         default:
             break;

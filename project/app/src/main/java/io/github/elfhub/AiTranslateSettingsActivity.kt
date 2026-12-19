@@ -3,6 +3,7 @@ package io.github.elfhub
 import android.app.AlertDialog
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.text.method.HideReturnsTransformationMethod
 import android.text.method.PasswordTransformationMethod
 import android.view.MenuItem
@@ -48,7 +49,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         val apiBaseUrl: String = AiTranslateConfig.DEFAULT_BASE_URL,
         val apiKey: String = "",
         val model: String = AiTranslateConfig.DEFAULT_MODEL,
-        val targetLanguage: String = AiTranslateConfig.DEFAULT_TARGET_LANG,
+        val targetLanguage: String = "",
         val sourceLanguage: String = AiTranslateConfig.SOURCE_AUTO,
         val contextTurns: Int = AiTranslateConfig.DEFAULT_CONTEXT_TURNS,
         val prefetchCount: Int = AiTranslateConfig.DEFAULT_PREFETCH_COUNT,
@@ -68,7 +69,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
     private var globalConfig: AiTranslateConfig.GlobalConfig = AiTranslateConfig.GlobalConfig()
     private var savedSnapshot: FormSnapshot = FormSnapshot()
     private var selectedDisplayMode: String = AiTranslateConfig.MODE_INJECT
-    private var selectedTargetLang: String = AiTranslateConfig.DEFAULT_TARGET_LANG
+    private var selectedTargetLang: String = ""
     private var selectedSourceLang: String = AiTranslateConfig.SOURCE_AUTO
     private var apiKeyVisible = false
     private var testInFlight = false
@@ -140,9 +141,9 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             savedInstanceState.getString(STATE_DISPLAY_MODE)?.let {
                 selectedDisplayMode = AiTranslateConfig.normalizeDisplayMode(it)
             }
-            savedInstanceState.getString(STATE_TARGET_LANG)?.takeIf { it.isNotBlank() }?.let {
-                selectedTargetLang = it
-                btnTargetLang.text = it
+            savedInstanceState.getString(STATE_TARGET_LANG)?.let {
+                selectedTargetLang = it.trim()
+                btnTargetLang.text = targetLanguageDisplayLabel(selectedTargetLang)
             }
             savedInstanceState.getString(STATE_SOURCE_LANG)?.takeIf { it.isNotBlank() }?.let {
                 selectedSourceLang = it
@@ -338,8 +339,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         apiBaseUrl = config.apiBaseUrl.trim(),
         apiKey = config.apiKey.trim(),
         model = config.model.trim(),
-        targetLanguage = game.targetLanguageOverride.trim()
-            .ifEmpty { config.targetLanguage.trim().ifEmpty { AiTranslateConfig.DEFAULT_TARGET_LANG } },
+        targetLanguage = game.targetLanguageOverride.trim().ifEmpty { config.targetLanguage.trim() },
         sourceLanguage = game.sourceLanguage.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO },
         contextTurns = config.contextTurns.coerceIn(
             AiTranslateConfig.MIN_CONTEXT_TURNS,
@@ -372,7 +372,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         apiBaseUrl = inputBaseUrl.text?.toString()?.trim().orEmpty(),
         apiKey = inputApiKey.text?.toString()?.trim().orEmpty(),
         model = inputModel.text?.toString()?.trim().orEmpty(),
-        targetLanguage = selectedTargetLang.trim().ifEmpty { AiTranslateConfig.DEFAULT_TARGET_LANG },
+        targetLanguage = selectedTargetLang.trim(),
         sourceLanguage = selectedSourceLang.trim().ifEmpty { AiTranslateConfig.SOURCE_AUTO },
         contextTurns = (AiTranslateConfig.MIN_CONTEXT_TURNS + seekContextTurns.progress)
             .coerceIn(AiTranslateConfig.MIN_CONTEXT_TURNS, AiTranslateConfig.MAX_CONTEXT_TURNS),
@@ -401,7 +401,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         inputModel.setText(savedSnapshot.model)
         selectedTargetLang = savedSnapshot.targetLanguage
         selectedSourceLang = savedSnapshot.sourceLanguage
-        btnTargetLang.text = selectedTargetLang
+        btnTargetLang.text = targetLanguageDisplayLabel(selectedTargetLang)
         btnSourceLang.text = sourceLanguageDisplayLabel(selectedSourceLang)
 
         seekContextTurns.progress = (savedSnapshot.contextTurns - AiTranslateConfig.MIN_CONTEXT_TURNS)
@@ -546,7 +546,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             headerSummary.text = getString(
                 R.string.ai_translate_header_summary,
                 model,
-                selectedTargetLang,
+                effectiveSelectedTargetLanguage(),
                 cached
             )
         }
@@ -567,7 +567,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
             apiBaseUrl = inputBaseUrl.text?.toString()?.trim().orEmpty(),
             apiKey = inputApiKey.text?.toString()?.trim().orEmpty(),
             model = inputModel.text?.toString()?.trim().orEmpty(),
-            targetLanguage = selectedTargetLang,
+            targetLanguage = selectedTargetLang.trim(),
             contextTurns = AiTranslateConfig.MIN_CONTEXT_TURNS + seekContextTurns.progress,
             prefetchCount = AiTranslateConfig.MIN_PREFETCH_COUNT + seekPrefetch.progress,
             timeoutSeconds = AiTranslateConfig.MIN_TIMEOUT_SECONDS + seekTimeout.progress,
@@ -590,7 +590,7 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private fun runConnectionTest() {
         if (testInFlight) return
-        val draft = buildConfigFromInputs().effectiveForGame(gameKey)
+        val draft = buildConfigFromInputs().effectiveForGame(this, gameKey)
         if (!draft.isEndpointConfigured()) {
             showTestMessage(getString(R.string.ai_translate_err_missing_endpoint), isError = true)
             return
@@ -662,17 +662,93 @@ class AiTranslateSettingsActivity : ThemedActivity(), GameAccentHost {
         )
     }
 
-    private fun showTargetLanguagePicker() {
-        val options = AiTranslateConfig.TARGET_LANGUAGE_OPTIONS.toTypedArray()
-        val checked = options.indexOf(selectedTargetLang).coerceAtLeast(0)
+    private fun effectiveSelectedTargetLanguage(): String =
+        AiTranslateConfig.effectiveTargetLanguage(this, selectedTargetLang)
+
+    private fun followAppTargetLanguageLabel(): String =
+        getString(R.string.ai_translate_target_lang_follow_app, AiTranslateConfig.defaultTargetLanguage(this))
+
+    private fun targetLanguageDisplayLabel(rawTarget: String): String {
+        val trimmed = rawTarget.trim()
+        return if (trimmed.isEmpty()) followAppTargetLanguageLabel() else trimmed
+    }
+
+    private fun applySelectedTargetLanguage(value: String) {
+        selectedTargetLang = value.trim()
+        btnTargetLang.text = targetLanguageDisplayLabel(selectedTargetLang)
+        refreshHeaderSummary()
+    }
+
+    private fun showTargetLanguageInputDialog() {
+        val hintView = TextView(this).apply {
+            text = getString(
+                R.string.ai_translate_target_lang_hint,
+                AiTranslateConfig.defaultTargetLanguage(this@AiTranslateSettingsActivity)
+            )
+            textSize = 13f
+            setTextColor(getColor(R.color.ui_text_secondary))
+        }
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            isSingleLine = true
+            setText(selectedTargetLang)
+            setSelection(text.length)
+            hint = getString(R.string.ai_translate_target_lang_example)
+        }
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                hintView,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = UiKit.dpInt(this@AiTranslateSettingsActivity, 8)
+                }
+            )
+            addView(
+                input,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            )
+        }
         showTrackedDialog(
             AlertDialog.Builder(this)
                 .setTitle(R.string.ai_translate_target_lang)
-                .setSingleChoiceItems(options, checked) { dialog, which ->
-                    selectedTargetLang = options[which]
-                    btnTargetLang.text = selectedTargetLang
+                .setView(UiKit.dialogContent(this, container))
+                .setPositiveButton(R.string.ok) { _, _ ->
+                    applySelectedTargetLanguage(input.text?.toString().orEmpty())
+                }
+                .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun showTargetLanguagePicker() {
+        val options = AiTranslateConfig.TARGET_LANGUAGE_OPTIONS
+        val labels = buildList {
+            add(followAppTargetLanguageLabel())
+            addAll(options)
+            add(getString(R.string.ai_translate_target_lang_custom))
+        }
+        val trimmed = selectedTargetLang.trim()
+        val presetIdx = options.indexOf(trimmed)
+        val checked = when {
+            trimmed.isEmpty() -> 0
+            presetIdx >= 0 -> presetIdx + 1
+            else -> options.size + 1
+        }
+        showTrackedDialog(
+            AlertDialog.Builder(this)
+                .setTitle(R.string.ai_translate_target_lang)
+                .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
                     dialog.dismiss()
-                    refreshHeaderSummary()
+                    when {
+                        which == 0 -> applySelectedTargetLanguage("")
+                        which == options.size + 1 -> showTargetLanguageInputDialog()
+                        else -> applySelectedTargetLanguage(options[which - 1])
+                    }
                 }
                 .setNegativeButton(R.string.cancel, null)
         )

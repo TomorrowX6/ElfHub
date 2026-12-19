@@ -23,12 +23,19 @@
             android:id="@+id/storage_public_path"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginStart="18dp"
+            android:layout_marginEnd="4dp"
+            android:layout_marginBottom="6dp"
+            android:background="@drawable/bg_storage_path_pill"
+            android:clickable="true"
+            android:focusable="true"
             android:fontFamily="monospace"
             android:lineSpacingExtra="2dp"
-            android:paddingStart="32dp"
-            android:paddingEnd="4dp"
-            android:paddingBottom="6dp"
-            android:textColor="@color/ui_text_tertiary"
+            android:paddingStart="14dp"
+            android:paddingTop="10dp"
+            android:paddingEnd="14dp"
+            android:paddingBottom="10dp"
+            android:textColor="@color/ui_text_secondary"
             android:textSize="12sp" />
 
         <TextView

@@ -10,23 +10,28 @@ struct LauncherView: View {
     @AppStorage("hub.gameSort") private var sortRaw = HubGameSort.catalog.rawValue
     @AppStorage("hub.gameFilter") private var filterRaw = HubGameFilter.all.rawValue
     @AppStorage("hub.onboardingDone") private var onboardingDone = false
+    @AppStorage(UpdateChecker.storageKey) private var autoCheckUpdates = true
 
     private enum ActiveSheet: Identifiable {
         case settings
         case onboarding
         case password(URL)
+        case updateRelease(GitHubReleaseInfo)
 
         var id: String {
             switch self {
             case .settings: return "settings"
             case .onboarding: return "onboarding"
             case .password(let url): return "password:\(url.path)"
+            case .updateRelease(let rel): return "update:\(rel.tag)"
             }
         }
     }
 
     @State private var query = ""
     @State private var activeSheet: ActiveSheet?
+    @State private var didCheckUpdates = false
+    @State private var availableUpdate: GitHubReleaseInfo?
     @State private var showImportMenu = false
     @State private var showFileImporter = false
     @State private var importTypes: [UTType] = [.folder]
@@ -87,6 +92,9 @@ struct LauncherView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if autoCheckUpdates, let rel = availableUpdate {
+                        updateBanner(rel)
+                    }
                     searchBar
                     filterChipsRow
 
@@ -158,6 +166,17 @@ struct LauncherView: View {
             .onChange(of: pendingExternalImportURL) { _ in
                 consumeExternalURLIfNeeded()
             }
+            .onChange(of: autoCheckUpdates) { enabled in
+                if !enabled { availableUpdate = nil }
+            }
+            .task {
+                guard !didCheckUpdates else { return }
+                didCheckUpdates = true
+                guard autoCheckUpdates else { return }
+                if case .updateAvailable(let rel) = await UpdateChecker.checkForUpdates(), autoCheckUpdates {
+                    availableUpdate = rel
+                }
+            }
             .confirmationDialog(hubText("import.choose_source"), isPresented: $showImportMenu) {
                 Button(hubText("import.from_folder")) {
                     importTypes = [.folder]
@@ -180,6 +199,8 @@ struct LauncherView: View {
                 switch sheet {
                 case .settings:
                     SettingsView(onlineCatalog: onlineCatalog)
+                case .updateRelease(let rel):
+                    UpdateReleaseSheet(release: rel)
                 case .onboarding:
                     OnboardingSheet(onlineCatalog: onlineCatalog) {
                         onboardingDone = true
@@ -222,6 +243,33 @@ struct LauncherView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func updateBanner(_ release: GitHubReleaseInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundColor(HubTheme.primary)
+                Text(hubText("update.banner_title", release.tag))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(HubTheme.primaryText)
+                Spacer()
+            }
+            HStack(spacing: 12) {
+                Button(hubText("update.now")) {
+                    activeSheet = .updateRelease(release)
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(HubTheme.primary)
+                Spacer()
+                Button(hubText("common.close")) {
+                    availableUpdate = nil
+                }
+                .font(.subheadline)
+                .foregroundColor(HubTheme.secondary)
+            }
+        }
+        .hubCard()
     }
 
     private var searchBar: some View {

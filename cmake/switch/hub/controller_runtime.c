@@ -7,8 +7,10 @@
 
 #if defined(ELFHUB_SWITCH_AI6)
 #include "../../../engine/ai6_bridge.h"
+#include "../../../engine/ai6_audio.h"
 #elif defined(ELFHUB_SWITCH_AI5)
 #include "../../../ai5_engine/compat/ai5_bridge.h"
+#include "../../../ai5_engine/ai5-sdl2/include/mixer.h"
 #endif
 
 #include <math.h>
@@ -24,6 +26,38 @@
 static ControllerProfile g_profile;
 static bool g_profile_loaded;
 static int g_ai6_speed = 1;
+static HubAudioMixerConfig g_audio_mixer = {{100, 100, 100, 100}, 0};
+
+static void apply_audio_mixer(const HubAudioMixerConfig *cfg)
+{
+    if (!cfg)
+        return;
+    for (int bus = 0; bus < HUB_AUDIO_BUS_COUNT; ++bus) {
+        int pct = cfg->volume_pct[bus];
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        float gain = (float)pct / 100.0f;
+        int muted = (cfg->mute_mask & (1u << bus)) ? 1 : 0;
+#if defined(ELFHUB_SWITCH_AI6)
+        ai6_audio_set_user_bus(bus, gain, muted);
+#elif defined(ELFHUB_SWITCH_AI5)
+        mixer_set_user_bus(bus, gain, muted);
+#else
+        (void)gain;
+        (void)muted;
+#endif
+    }
+}
+
+static void persist_audio_mixer(void)
+{
+    HubSettings s;
+    hub_settings_defaults(&s);
+    (void)hub_settings_load(HUB_ROOT, &s);
+    s.audio = g_audio_mixer;
+    hub_audio_mixer_normalize(&s.audio);
+    (void)hub_settings_save(HUB_ROOT, &s);
+}
 
 static uint32_t g_new_touch_buttons;
 static struct {
@@ -122,6 +156,9 @@ void switch_controls_load(const char *engine, const char *game_folder)
     HubSettings settings;
     hub_settings_defaults(&settings);
     (void)hub_settings_load(HUB_ROOT, &settings);
+    g_audio_mixer = settings.audio;
+    hub_audio_mixer_normalize(&g_audio_mixer);
+    apply_audio_mixer(&g_audio_mixer);
     int sys_lang = 0;
 #ifdef __SWITCH__
     if (R_SUCCEEDED(setInitialize())) {
@@ -503,6 +540,49 @@ static bool on_menu_action(void *ctx, RuntimeMenuAction action, int delta,
         (void)delta;
 #endif
         return true;
+    case RT_ACT_AUDIO_MASTER:
+    case RT_ACT_AUDIO_BGM:
+    case RT_ACT_AUDIO_SE:
+    case RT_ACT_AUDIO_VOICE: {
+        int bus = (action == RT_ACT_AUDIO_MASTER) ? HUB_AUDIO_BUS_MASTER
+                : (action == RT_ACT_AUDIO_BGM)    ? HUB_AUDIO_BUS_BGM
+                : (action == RT_ACT_AUDIO_SE)     ? HUB_AUDIO_BUS_SE
+                : HUB_AUDIO_BUS_VOICE;
+        if (delta == 0) {
+            g_audio_mixer.mute_mask ^= (1u << bus);
+        } else {
+            int next = g_audio_mixer.volume_pct[bus] + delta;
+            if (next < 0) next = 0;
+            if (next > 100) next = 100;
+            g_audio_mixer.volume_pct[bus] = next;
+            if (delta > 0)
+                g_audio_mixer.mute_mask &= ~(1u << bus);
+        }
+        hub_audio_mixer_normalize(&g_audio_mixer);
+        apply_audio_mixer(&g_audio_mixer);
+        persist_audio_mixer();
+        const char *bus_name = (bus == HUB_AUDIO_BUS_MASTER) ? hub_tr("主音量", "マスター", "Master")
+                             : (bus == HUB_AUDIO_BUS_BGM)    ? "BGM"
+                             : (bus == HUB_AUDIO_BUS_SE)     ? "SE"
+                             : hub_tr("语音", "ボイス", "Voice");
+        bool muted = (g_audio_mixer.mute_mask & (1u << bus)) != 0;
+        if (status) {
+            if (muted)
+                snprintf(status, 96, "%s: %s", bus_name, hub_tr("已静音", "ミュート", "Muted"));
+            else
+                snprintf(status, 96, "%s: %d%%", bus_name, g_audio_mixer.volume_pct[bus]);
+        }
+        return true;
+    }
+    case RT_ACT_AUDIO_RESET:
+        hub_audio_mixer_defaults(&g_audio_mixer);
+        apply_audio_mixer(&g_audio_mixer);
+        persist_audio_mixer();
+        if (status) {
+            snprintf(status, 96, "%s",
+                     hub_tr("音频混音器已重置为 100%", "ミキサーを 100% にリセットしました", "Audio mixer reset to 100%"));
+        }
+        return true;
     case RT_ACT_QUICKSAVE:
 #if defined(ELFHUB_SWITCH_AI6)
         ai6_cmd_quick_save();
@@ -563,6 +643,7 @@ static RuntimeMenuHost build_menu_host(void)
         .skip_active = false,
         .auto_active = false,
         .speed = g_ai6_speed,
+        .audio = g_audio_mixer,
         .on_action = on_menu_action,
         .ctx = NULL,
     };

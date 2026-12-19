@@ -258,6 +258,9 @@ class GamepadEditorActivity : Activity() {
         super.onResume()
         isResumedState = true
         applyImmersiveDarkWindow()
+        if (::virtualLayer.isInitialized) {
+            virtualLayer.reloadAbxyLayout()
+        }
         registerInputDeviceListener()
         refreshConnectedControllerStatus()
         updateLivePollSchedule()

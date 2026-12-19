@@ -12,8 +12,8 @@ import android.text.InputType
 import android.view.View
 import android.widget.Button
 import android.widget.EditText
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
@@ -108,7 +108,13 @@ object LinkedPathUi {
         initialPath: String? = null,
         accentColor: Int = UiKit.primaryColor(activity),
         onPathConfirmed: (File) -> Unit,
-        onTrackDialog: (AlertDialog) -> Unit = {}
+        onTrackDialog: (AlertDialog) -> Unit = {},
+        titleRes: Int = R.string.link_path_manual_title,
+        hintRes: Int = R.string.link_path_manual_hint,
+        placeholderRes: Int = R.string.link_path_manual_placeholder,
+        invalidMessageRes: Int = R.string.link_path_manual_invalid,
+        appendElfHubButton: Boolean = false,
+        readClipboardButton: Boolean = false
     ) {
         val roots = LinkedGameStorage.listMountedStorageRoots(activity)
         val defaultPrefill = initialPath?.takeIf { it.isNotBlank() }
@@ -126,7 +132,7 @@ object LinkedPathUi {
         }
 
         val hintView = TextView(activity).apply {
-            setText(R.string.link_path_manual_hint)
+            setText(hintRes)
             setTextColor(activity.getColor(R.color.ui_text_secondary))
             textSize = 13f
         }
@@ -134,47 +140,10 @@ object LinkedPathUi {
 
         val input = EditText(activity).apply {
             setText(defaultPrefill)
-            setHint(R.string.link_path_manual_placeholder)
+            setHint(placeholderRes)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             isSingleLine = true
             setSelection(text.length)
-        }
-
-        if (roots.isNotEmpty()) {
-            val chipRow = LinearLayout(activity).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            for ((idx, r) in roots.withIndex()) {
-                val btn = Button(activity).apply {
-                    text = "${r.label} (${r.root.absolutePath})"
-                    isAllCaps = false
-                    textSize = 12f
-                    setPadding(
-                        UiKit.dpInt(activity, 10),
-                        UiKit.dpInt(activity, 6),
-                        UiKit.dpInt(activity, 10),
-                        UiKit.dpInt(activity, 6)
-                    )
-                    setOnClickListener {
-                        val next = r.root.absolutePath.trimEnd('/') + "/"
-                        input.setText(next)
-                        input.setSelection(next.length)
-                    }
-                }
-                val lp = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    if (idx > 0) marginStart = UiKit.dpInt(activity, 8)
-                }
-                chipRow.addView(btn, lp)
-            }
-            val scroller = HorizontalScrollView(activity).apply {
-                isHorizontalScrollBarEnabled = false
-                setPadding(0, gap, 0, gap)
-                addView(chipRow)
-            }
-            container.addView(scroller)
         }
 
         val errorView = TextView(activity).apply {
@@ -182,12 +151,105 @@ object LinkedPathUi {
             textSize = 12f
             visibility = View.GONE
         }
+
+        val chipColumn = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        fun addChip(button: Button) {
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (chipColumn.childCount > 0) topMargin = UiKit.dpInt(activity, 8)
+            }
+            chipColumn.addView(button, lp)
+        }
+        for (r in roots) {
+            val btn = Button(activity).apply {
+                text = activity.getString(R.string.manual_path_prefill_root, r.root.absolutePath)
+                isAllCaps = false
+                textSize = 12f
+                setPadding(
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6),
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6)
+                )
+                setOnClickListener {
+                    val next = r.root.absolutePath.trimEnd('/') + "/"
+                    input.setText(next)
+                    input.setSelection(next.length)
+                    errorView.visibility = View.GONE
+                }
+            }
+            addChip(btn)
+        }
+        if (appendElfHubButton) {
+            val appendButton = Button(activity).apply {
+                text = activity.getString(R.string.public_storage_directory_append_elfhub)
+                isAllCaps = false
+                textSize = 12f
+                setPadding(
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6),
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6)
+                )
+                setOnClickListener {
+                    val current = input.text?.toString().orEmpty().trimEnd('/')
+                    val next = if (current.isEmpty()) "/ElfHub" else "$current/ElfHub"
+                    input.setText(next)
+                    input.setSelection(next.length)
+                    errorView.visibility = View.GONE
+                }
+            }
+            addChip(appendButton)
+        }
+        if (readClipboardButton) {
+            val clipboardButton = Button(activity).apply {
+                text = activity.getString(R.string.manual_path_read_clipboard)
+                isAllCaps = false
+                textSize = 12f
+                setPadding(
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6),
+                    UiKit.dpInt(activity, 10),
+                    UiKit.dpInt(activity, 6)
+                )
+                setOnClickListener {
+                    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    val content = try {
+                        val clip = clipboard?.primaryClip
+                        if (clip == null || clip.itemCount == 0) null
+                        else clip.getItemAt(0)?.coerceToText(activity)?.toString()?.trim()
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (content.isNullOrEmpty()) {
+                        errorView.setText(R.string.manual_path_clipboard_empty)
+                        errorView.visibility = View.VISIBLE
+                        return@setOnClickListener
+                    }
+                    input.setText(content)
+                    input.setSelection(input.text.length)
+                    errorView.visibility = View.GONE
+                }
+            }
+            addChip(clipboardButton)
+        }
+        if (chipColumn.childCount > 0) {
+            chipColumn.setPadding(0, gap, 0, gap)
+            container.addView(chipColumn)
+        }
         container.addView(input)
         container.addView(errorView)
 
+        val scrollContainer = ScrollView(activity).apply {
+            addView(container)
+        }
         val dlg = AlertDialog.Builder(activity)
-            .setTitle(R.string.link_path_manual_title)
-            .setView(container)
+            .setTitle(titleRes)
+            .setView(scrollContainer)
             .setPositiveButton(R.string.ok, null)
             .setNegativeButton(R.string.cancel, null)
             .create()
@@ -196,7 +258,7 @@ object LinkedPathUi {
             dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
                 val resolved = LinkedGameStorage.resolveManualPath(input.text?.toString().orEmpty())
                 if (resolved == null) {
-                    errorView.setText(R.string.link_path_manual_invalid)
+                    errorView.setText(invalidMessageRes)
                     errorView.visibility = View.VISIBLE
                     return@setOnClickListener
                 }

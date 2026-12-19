@@ -47,6 +47,7 @@ struct HubApp {
     bool artwork_pending;
     bool dirty;
     HubLibrary library;
+    HubFavorites favorites;
     HubSettings settings;
     HubHandoff returned;
     const HubScreen *screens[64];
@@ -207,6 +208,23 @@ bool hub_refresh_library(HubApp *app)
 }
 
 HubSettings *hub_settings(HubApp *app) { return &app->settings; }
+
+bool hub_is_favorite(const HubApp *app, const HubGame *game)
+{
+    if (!app || !game)
+        return false;
+    return hub_favorites_contains(&app->favorites, game->instance_id);
+}
+
+bool hub_toggle_favorite(HubApp *app, const HubGame *game)
+{
+    if (!app || !game)
+        return false;
+    bool ok = hub_favorites_toggle(hub_root(), &app->favorites, game->instance_id);
+    if (ok)
+        app->dirty = true;
+    return ok;
+}
 
 bool hub_apply_settings(HubApp *app, const HubSettings *settings)
 {
@@ -553,6 +571,7 @@ int main(int argc, char **argv)
     app.logo = hub_asset_path(logo_path, "elfhub.png") ? picker_art_load(logo_path, 58, 58) : NULL;
 
     bool settings_ok = hub_settings_load(hub_root(), &app.settings);
+    (void)hub_favorites_load(hub_root(), &app.favorites);
     hub_language_apply(app.settings.language, hub_system_language());
     picker_set_theme(&app.picker, hub_theme_colors(app.settings.theme, app.settings.palette));
 
@@ -611,6 +630,8 @@ int main(int argc, char **argv)
         {HidNpadButton_A, HUB_CONFIRM},
         {HidNpadButton_X, HUB_ACTION},
         {HidNpadButton_Y, HUB_SECONDARY},
+        {HidNpadButton_Minus | HidNpadButton_ZR, HUB_FILTER},
+        {HidNpadButton_ZL, HUB_FAVORITE},
         {HidNpadButton_L, HUB_PREV_PAGE},
         {HidNpadButton_R, HUB_NEXT_PAGE},
         {HidNpadButton_Up | HidNpadButton_StickLUp, HUB_UP},
@@ -668,6 +689,8 @@ int main(int argc, char **argv)
                 case SDLK_ESCAPE: case SDLK_BACKSPACE: dispatch(&app, HUB_BACK); break;
                 case SDLK_x:                   dispatch(&app, HUB_ACTION); break;
                 case SDLK_y:                   dispatch(&app, HUB_SECONDARY); break;
+                case SDLK_f: case SDLK_TAB:    dispatch(&app, HUB_FILTER); break;
+                case SDLK_v:                   dispatch(&app, HUB_FAVORITE); break;
                 case SDLK_PAGEUP: case SDLK_q: dispatch(&app, HUB_PREV_PAGE); break;
                 case SDLK_PAGEDOWN: case SDLK_e: dispatch(&app, HUB_NEXT_PAGE); break;
                 default: break;
@@ -701,6 +724,7 @@ finish:
     hub_details_invalidate();
     clear_artwork(&app);
     free(app.logo);
+    hub_favorites_free(&app.favorites);
     hub_library_free(&app.library);
     picker_close(&app.picker);
     hub_romfs_unmount();

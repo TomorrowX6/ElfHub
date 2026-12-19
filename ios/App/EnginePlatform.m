@@ -280,6 +280,7 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
                                                  queue:nil
                                             usingBlock:^(NSNotification *notification) {
         (void)notification;
+        UIApplication.sharedApplication.idleTimerDisabled = NO;
         SDL_OnApplicationDidEnterBackground();
     }];
 
@@ -299,6 +300,9 @@ void elfhub_ios_begin_window(struct SDL_Window *window)
         SDL_OnApplicationDidBecomeActive();
         UIWindow *win = g_game_window;
         if (win) {
+            NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+            BOOL keepAwake = ([defaults objectForKey:@"hub.keepScreenOn"] == nil) || [defaults boolForKey:@"hub.keepScreenOn"];
+            UIApplication.sharedApplication.idleTimerDisabled = keepAwake;
             if (@available(iOS 16.0, *)) {
                 [win.rootViewController setNeedsUpdateOfSupportedInterfaceOrientations];
                 if (win.bounds.size.width < win.bounds.size.height && win.windowScene) {
@@ -417,6 +421,7 @@ void elfhub_ios_end_game(void)
 
     SDL_iPhoneSetEventPump(SDL_FALSE);
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "Portrait LandscapeLeft LandscapeRight");
+    UIApplication.sharedApplication.idleTimerDisabled = NO;
 
     UIWindow *launcher = g_launcher_window ?: find_active_key_window();
     if (launcher) {

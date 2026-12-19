@@ -12,6 +12,7 @@
 #ifdef __ANDROID__
 #include <jni.h>
 #include <android/log.h>
+#include "mixer.h"
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, "ElfHub-AI5", __VA_ARGS__)
 #else
 #define ALOGI(...) ((void)0)
@@ -231,6 +232,14 @@ JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5SetEncodin
 	(void)env;
 	(void)clazz;
 	ai5_cmd_set_encoding(ai5_encoding_name((enum ai5_encoding)enc));
+}
+
+JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi5SetUserAudioBus(
+		JNIEnv *env, jclass clazz, jint bus, jfloat gain, jboolean muted)
+{
+	(void)env;
+	(void)clazz;
+	mixer_set_user_bus((int)bus, (float)gain, muted ? 1 : 0);
 }
 
 #endif /* __ANDROID__ */

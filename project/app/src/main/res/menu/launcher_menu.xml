@@ -6,6 +6,25 @@
         android:title="@string/action_search"
         android:showAsAction="always" />
     <item
+        android:id="@+id/action_sort"
+        android:icon="@drawable/ic_sort"
+        android:title="@string/settings_game_sort"
+        android:showAsAction="always">
+        <menu>
+            <group android:checkableBehavior="single">
+                <item
+                    android:id="@+id/action_sort_catalog"
+                    android:title="@string/game_sort_catalog" />
+                <item
+                    android:id="@+id/action_sort_name"
+                    android:title="@string/game_sort_name" />
+                <item
+                    android:id="@+id/action_sort_release_date"
+                    android:title="@string/game_sort_release_date" />
+            </group>
+        </menu>
+    </item>
+    <item
         android:id="@+id/action_settings"
         android:icon="@drawable/ic_settings"
         android:title="@string/action_settings"

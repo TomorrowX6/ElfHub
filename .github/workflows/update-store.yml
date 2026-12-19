@@ -1,0 +1,377 @@
+name: Update Self-Hosted Mirrors (elf.000.moe)
+
+on:
+  release:
+    types: [published, edited]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to publish (leave empty for latest release)'
+        required: false
+        default: ''
+      bucket:
+        description: 'Override Cloudflare R2 bucket name (defaults to CF_R2_BUCKET secret/var or elf)'
+        required: false
+        default: ''
+  # Reusable from release workflows because GITHUB_TOKEN releases do not fire the release event.
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish (leave empty for latest release)'
+        type: string
+        required: false
+        default: ''
+      bucket:
+        description: 'Override Cloudflare R2 bucket name (defaults to CF_R2_BUCKET secret/var or elf)'
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: update-elfhub-store-mirrors
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish-store-mirrors:
+    name: Build & Publish F-Droid / AltStore / Switch Mirrors (elf.000.moe)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check Cloudflare R2 credentials
+        id: creds
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          INPUT_BUCKET: ${{ inputs.bucket }}
+          SECRET_BUCKET: ${{ secrets.CF_R2_BUCKET }}
+          VAR_BUCKET: ${{ vars.CF_R2_BUCKET }}
+        run: |
+          if [ -z "${CF_ACCOUNT_ID}" ] || [ -z "${CF_API_TOKEN}" ]; then
+            echo "::notice::CF_ACCOUNT_ID / CF_API_TOKEN secrets are not configured; skipping elf.000.moe update mirror sync."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BUCKET="${INPUT_BUCKET:-${SECRET_BUCKET:-${VAR_BUCKET:-elf}}}"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "bucket=${BUCKET}" >> "$GITHUB_OUTPUT"
+
+      - name: Resolve target release
+        if: steps.creds.outputs.ready == 'true'
+        id: rel
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_PRERELEASE: ${{ github.event.release.prerelease }}
+          EVENT_DRAFT: ${{ github.event.release.draft }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          LATEST_TAG=$(retry gh release view --repo "${GITHUB_REPOSITORY}" --json tagName -q .tagName)
+          if [ "${EVENT_NAME}" = "release" ]; then
+            if [ "${EVENT_DRAFT}" = "true" ] || [ "${EVENT_PRERELEASE}" = "true" ]; then
+              echo "Skipping draft/prerelease ${EVENT_TAG}"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            if [ "${EVENT_TAG}" != "${LATEST_TAG}" ]; then
+              echo "Skipping non-latest release ${EVENT_TAG} (latest is ${LATEST_TAG})"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            TARGET_TAG="${EVENT_TAG}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TARGET_TAG="${INPUT_TAG}"
+          else
+            TARGET_TAG="${LATEST_TAG}"
+          fi
+
+          REL_JSON="${RUNNER_TEMP}/release.json"
+          retry gh release view "${TARGET_TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --json tagName,publishedAt,body,assets,targetCommitish > "${REL_JSON}"
+
+          PUB=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["publishedAt"])' "${REL_JSON}")
+          COMMIT=$(git rev-parse "${TARGET_TAG}^{commit}" 2>/dev/null || python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("targetCommitish") or "")' "${REL_JSON}")
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "tag=${TARGET_TAG}" >> "$GITHUB_OUTPUT"
+          echo "published=${PUB}" >> "$GITHUB_OUTPUT"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+          echo "Target release: ${TARGET_TAG} (${PUB})"
+
+      - name: Set up JDK 17
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Prepare Android build-tools & Pillow
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BT_DIR=$(ls -d "${SDK_ROOT}"/build-tools/* 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "${BT_DIR}" ] || [ ! -x "${BT_DIR}/apksigner" ] || [ ! -x "${BT_DIR}/aapt2" ]; then
+            echo "::error::Android build-tools (aapt2 + apksigner) not found under ${SDK_ROOT}"
+            exit 1
+          fi
+          echo "${BT_DIR}" >> "$GITHUB_PATH"
+          if ! python3 -c "import PIL" 2>/dev/null; then
+            python3 -m pip install --quiet pillow
+          fi
+
+      - name: Download release assets
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        id: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.rel.outputs.tag }}
+        run: |
+          set -euo pipefail
+          retry() {
+            local attempt=1 max=4 delay=3
+            while true; do
+              if "$@"; then return 0; fi
+              if [ "$attempt" -ge "$max" ]; then return 1; fi
+              sleep "$delay"
+              delay=$((delay * 2))
+              attempt=$((attempt + 1))
+            done
+          }
+          DL_DIR="${RUNNER_TEMP}/release_assets"
+          mkdir -p "${DL_DIR}"
+          retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+            --clobber \
+            --pattern '*.apk' \
+            --dir "${DL_DIR}"
+          APK=$(ls -1 "${DL_DIR}"/*arm64*.apk 2>/dev/null | head -n 1 || ls -1 "${DL_DIR}"/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -z "${APK}" ]; then
+            echo "::error::No .apk asset found in release ${TAG}"
+            exit 1
+          fi
+
+          IPA=""
+          IPA_ASSET=$(jq -r '[.assets[].name | select(endswith(".ipa"))][0] // empty' "${RUNNER_TEMP}/release.json")
+          if [ -n "${IPA_ASSET}" ]; then
+            retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --clobber --pattern "${IPA_ASSET}" --dir "${DL_DIR}"
+            IPA="${DL_DIR}/${IPA_ASSET}"
+          fi
+
+          SWITCH_ZIP=""
+          SWITCH_ASSET=$(jq -r '[.assets[].name | select((ascii_downcase | contains("switch")) and endswith(".zip"))][0] // empty' "${RUNNER_TEMP}/release.json")
+          if [ -n "${SWITCH_ASSET}" ]; then
+            retry gh release download "${TAG}" --repo "${GITHUB_REPOSITORY}" \
+              --clobber --pattern "${SWITCH_ASSET}" --dir "${DL_DIR}"
+            SWITCH_ZIP="${DL_DIR}/${SWITCH_ASSET}"
+          fi
+
+          echo "apk=${APK}" >> "$GITHUB_OUTPUT"
+          echo "ipa=${IPA}" >> "$GITHUB_OUTPUT"
+          echo "switch_zip=${SWITCH_ZIP}" >> "$GITHUB_OUTPUT"
+
+      - name: Build multi-platform mirror metadata
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        env:
+          FDROID_KEYSTORE_BASE64: ${{ secrets.FDROID_KEYSTORE_BASE64 }}
+          FDROID_KEYSTORE_PASSWORD: ${{ secrets.FDROID_KEYSTORE_PASSWORD }}
+          FDROID_KEY_ALIAS: ${{ secrets.FDROID_KEY_ALIAS }}
+          FDROID_KEY_PASSWORD: ${{ secrets.FDROID_KEY_PASSWORD }}
+          TAG: ${{ steps.rel.outputs.tag }}
+          PUBLISHED: ${{ steps.rel.outputs.published }}
+          COMMIT: ${{ steps.rel.outputs.commit }}
+          APK_PATH: ${{ steps.assets.outputs.apk }}
+          IPA_PATH: ${{ steps.assets.outputs.ipa }}
+          SWITCH_ZIP_PATH: ${{ steps.assets.outputs.switch_zip }}
+        run: |
+          set -euo pipefail
+          NOTES=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("body") or "")' "${RUNNER_TEMP}/release.json")
+          EXTRA_ARGS=()
+          KS_PATH="${RUNNER_TEMP}/fdroid-repo-keystore.p12"
+          trap 'rm -f "${KS_PATH}"' EXIT
+          if [ -n "${FDROID_KEYSTORE_BASE64:-}" ] && [ -n "${FDROID_KEYSTORE_PASSWORD:-}" ]; then
+            (umask 077 && printf '%s' "${FDROID_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > "${KS_PATH}")
+            chmod 600 "${KS_PATH}"
+            EXTRA_ARGS+=(--fdroid-keystore "${KS_PATH}")
+          fi
+          if [ -n "${IPA_PATH:-}" ] && [ -f "${IPA_PATH}" ]; then
+            EXTRA_ARGS+=(--ipa "${IPA_PATH}")
+          fi
+          if [ -n "${SWITCH_ZIP_PATH:-}" ] && [ -f "${SWITCH_ZIP_PATH}" ]; then
+            EXTRA_ARGS+=(--switch-zip "${SWITCH_ZIP_PATH}")
+          fi
+          if [ -n "${COMMIT:-}" ]; then
+            EXTRA_ARGS+=(--commit "${COMMIT}")
+          fi
+          python3 scripts/build_store.py \
+            --tag "${TAG}" \
+            --published "${PUBLISHED}" \
+            --release-notes "${NOTES}" \
+            --apk "${APK_PATH}" \
+            "${EXTRA_ARGS[@]}" \
+            --live-fdroid-index "https://elf.000.moe/fdroid/repo/index-v1.json" \
+            --out "${RUNNER_TEMP}/store_out"
+          rm -f "${KS_PATH}"
+
+      - name: Clean up F-Droid keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/fdroid-repo-keystore.p12"
+
+      - name: Upload mirrors to Cloudflare R2 (allowed prefixes only)
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          BUCKET: ${{ steps.creds.outputs.bucket }}
+        run: |
+          python3 scripts/upload_store_r2.py \
+            --dir "${RUNNER_TEMP}/store_out" \
+            --bucket "${BUCKET}" \
+            --workers 4 \
+            --allowed-prefix "fdroid/repo/" \
+            --allowed-prefix "altstore/" \
+            --allowed-prefix "switch/" \
+            --skip-summary
+
+      - name: Verify live elf.000.moe mirror endpoints
+        if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
+        env:
+          TAG: ${{ steps.rel.outputs.tag }}
+          APK_PATH: ${{ steps.assets.outputs.apk }}
+          IPA_PATH: ${{ steps.assets.outputs.ipa }}
+          SWITCH_ZIP_PATH: ${{ steps.assets.outputs.switch_zip }}
+        run: |
+          python3 - << 'PY'
+          import datetime, email.utils, hashlib, http.client, json, math, os, time, urllib.error, urllib.parse, urllib.request
+
+          root = "https://elf.000.moe"
+          tag = os.environ["TAG"]
+          transient_codes = {408, 429, 500, 502, 503, 504}
+
+          def parse_retry_after(header_value):
+              if not header_value:
+                  return None
+              raw = header_value.strip()
+              if not raw:
+                  return None
+              try:
+                  val = float(raw)
+                  if math.isfinite(val):
+                      return max(0.0, min(val, 60.0))
+              except ValueError:
+                  pass
+              try:
+                  dt = email.utils.parsedate_to_datetime(raw)
+                  if dt is not None:
+                      if dt.tzinfo is None:
+                          dt = dt.replace(tzinfo=datetime.timezone.utc)
+                      val = dt.timestamp() - time.time()
+                      if math.isfinite(val):
+                          return max(0.0, min(val, 60.0))
+              except (TypeError, ValueError, IndexError, OverflowError):
+                  pass
+              return None
+
+          def retry_delay(attempt, exc=None):
+              if isinstance(exc, urllib.error.HTTPError) and exc.headers:
+                  ra = parse_retry_after(exc.headers.get("Retry-After"))
+                  if ra is not None:
+                      return ra
+              return min(30.0, 3.0 * (2 ** (attempt - 1)))
+
+          def get(path, *, check=None, retries=5, timeout=60):
+              last_err = None
+              for attempt in range(1, retries + 1):
+                  cb = f"{int(time.time())}-{attempt}"
+                  req = urllib.request.Request(f"{root}{path}?cb={cb}", headers={"User-Agent": "ElfHub-CI/1.0"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          assert r.status == 200, f"{path} -> {r.status}"
+                          data = r.read()
+                      if check is not None:
+                          check(data)
+                      return data
+                  except urllib.error.HTTPError as exc:
+                      last_err = exc
+                      if exc.code not in transient_codes or attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt, exc))
+                  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, json.JSONDecodeError, AssertionError) as exc:
+                      last_err = exc
+                      if attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt))
+              raise last_err
+
+          def verify_download(path, expected_sha256, label, *, retries=5, timeout=120):
+              last_err = None
+              for attempt in range(1, retries + 1):
+                  url = f"{root}{path}" + ("" if attempt == 1 else f"?cb={int(time.time())}-{attempt}")
+                  req = urllib.request.Request(url, headers={"User-Agent": "ElfHub-CI/1.0"})
+                  try:
+                      with urllib.request.urlopen(req, timeout=timeout) as r:
+                          assert r.status == 200, f"{path} -> {r.status}"
+                          actual_sha = hashlib.file_digest(r, "sha256").hexdigest()
+                      assert actual_sha == expected_sha256, f"Live {label} SHA mismatch: {actual_sha} != {expected_sha256}"
+                      return actual_sha
+                  except urllib.error.HTTPError as exc:
+                      last_err = exc
+                      if exc.code not in transient_codes or attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt, exc))
+                  except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException, AssertionError) as exc:
+                      last_err = exc
+                      if attempt >= retries:
+                          raise
+                      time.sleep(retry_delay(attempt))
+              raise last_err
+
+          apk_name = os.path.basename(os.environ["APK_PATH"])
+          expected_apk_sha = hashlib.sha256(open(os.environ["APK_PATH"], "rb").read()).hexdigest()
+
+          def check_idx1(raw):
+              idx1 = json.loads(raw)
+              pkgs = idx1["packages"]["io.github.elfhub"]
+              assert any(p["apkName"] == apk_name and p["hash"] == expected_apk_sha for p in pkgs), "index-v1.json mismatch"
+
+          def check_idx2(raw):
+              idx2 = json.loads(raw)
+              assert "io.github.elfhub" in idx2["packages"], "index-v2.json missing package"
+
+          get("/fdroid/repo/index-v1.json", check=check_idx1)
+          get("/fdroid/repo/index-v2.json", check=check_idx2)
+          verify_download(f"/fdroid/repo/{urllib.parse.quote(apk_name, safe='')}", expected_apk_sha, "APK")
+
+          if os.environ.get("IPA_PATH"):
+              def check_alt(raw):
+                  alt = json.loads(raw)
+                  assert alt["apps"][0]["bundleIdentifier"] == "io.github.elfhub", "AltStore bundleIdentifier mismatch"
+              get("/altstore/source.json", check=check_alt)
+
+          if os.environ.get("SWITCH_ZIP_PATH"):
+              sw_name = os.path.basename(os.environ["SWITCH_ZIP_PATH"])
+              expected_sw_sha = hashlib.sha256(open(os.environ["SWITCH_ZIP_PATH"], "rb").read()).hexdigest()
+              def check_switch(raw):
+                  sw = json.loads(raw)
+                  assert sw["tag"] == tag and sw["asset_name"] == sw_name and sw["sha256"] == expected_sw_sha, f"switch/latest.json mismatch: {sw}"
+              get("/switch/latest.json", check=check_switch)
+              verify_download(f"/switch/{urllib.parse.quote(sw_name, safe='')}", expected_sw_sha, "Switch ZIP")
+
+          print(f"Verified live {root} mirrors for {tag} (APK={expected_apk_sha})")
+          PY

@@ -143,8 +143,11 @@ public class LinkedGameStorageTest {
 
     @Test
     public void resolveManualPath_normalizesQuotesAndSdcardShortcut() {
+        File primaryRoot = android.os.Environment.getExternalStorageDirectory();
         assertEquals("/storage/1A2B-3C4D/Games", LinkedGameStorage.resolveManualPath("  \"/storage/1A2B-3C4D/Games\"  ").getPath());
-        assertEquals("/sdcard/Games/yuno", LinkedGameStorage.resolveManualPath("sdcard/Games/yuno").getPath());
+        assertEquals(new File(primaryRoot, "Games/yuno").getPath(), LinkedGameStorage.resolveManualPath("sdcard/Games/yuno").getPath());
+        assertEquals(new File(primaryRoot, "Games/yuno").getPath(), LinkedGameStorage.resolveManualPath("/sdcard/Games/yuno").getPath());
+        assertEquals(primaryRoot.getPath(), LinkedGameStorage.resolveManualPath("sdcard").getPath());
         assertNull(LinkedGameStorage.resolveManualPath("relative/path"));
         assertNull(LinkedGameStorage.resolveManualPath("   "));
         assertNull(LinkedGameStorage.resolveManualPath("/bad/\u0000path"));

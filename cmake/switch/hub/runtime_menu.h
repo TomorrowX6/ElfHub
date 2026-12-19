@@ -1,6 +1,7 @@
 #ifndef ELFHUB_SWITCH_RUNTIME_MENU_H
 #define ELFHUB_SWITCH_RUNTIME_MENU_H
 
+#include "model.h"
 #include <SDL.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -24,6 +25,13 @@ typedef enum {
     RT_ACT_SKIP,
     RT_ACT_AUTO,
     RT_ACT_SPEED,
+    RT_ACT_AUDIO_MIXER,
+    RT_ACT_AUDIO_MASTER,
+    RT_ACT_AUDIO_BGM,
+    RT_ACT_AUDIO_SE,
+    RT_ACT_AUDIO_VOICE,
+    RT_ACT_AUDIO_RESET,
+    RT_ACT_AUDIO_BACK,
     RT_ACT_QUICKSAVE,
     RT_ACT_QUICKLOAD,
     RT_ACT_BACKLOG,
@@ -39,6 +47,7 @@ typedef struct {
     bool skip_active;
     bool auto_active;
     int speed; /* 1..4 */
+    HubAudioMixerConfig audio;
     bool (*on_action)(void *ctx, RuntimeMenuAction action, int delta, char status[96], bool *request_exit);
     void *ctx;
 } RuntimeMenuHost;

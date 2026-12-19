@@ -39,6 +39,8 @@ int mixer_fade(int n, int time, int volume, bool stop);
 int mixer_is_fading(int n);
 int mixer_get_mute(int n, int *mute);
 int mixer_set_mute(int n, int mute);
+void mixer_set_user_bus(int bus, float linear_gain, int muted);
+void mixer_get_user_bus(int bus, float *gain_out, int *muted_out);
 
 struct archive_data;
 struct mixer_stream;

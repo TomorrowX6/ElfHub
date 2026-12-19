@@ -34,8 +34,11 @@ struct SettingsView: View {
     @AppStorage(HubPalette.storageKey) private var paletteRaw = HubPalette.indigo.rawValue
     @AppStorage(HubPalette.customHexKey) private var customHex = HubPalette.defaultCustomHex
     @AppStorage(GameSettingsStore.defaultEncodingKey) private var defaultEncodingRaw = ElfTextEncoding.auto.rawValue
+    @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
+    @AppStorage(GameSettingsStore.floatingScreenshotEnabledKey) private var floatingScreenshot = false
     @AppStorage(GameSettingsStore.saveScreenshotToPhotosKey) private var saveToPhotos = false
     @AppStorage(OnlineCatalogStore.enabledStorageKey) private var onlineEnabled = false
+    @AppStorage(UpdateChecker.storageKey) private var autoCheckUpdates = true
 
     private enum ActiveSheet: Identifiable {
         case disclaimer
@@ -124,6 +127,8 @@ struct SettingsView: View {
                             Text(enc.displayName).tag(enc.rawValue)
                         }
                     }
+                    Toggle(hubText("settings.keep_screen_on"), isOn: $keepScreenOn)
+                    Toggle(hubText("settings.floating_screenshot"), isOn: $floatingScreenshot)
                     Toggle(hubText("settings.save_screenshots_photos"), isOn: $saveToPhotos)
                     NavigationLink {
                         GamepadEditorView(gameID: nil)
@@ -166,6 +171,8 @@ struct SettingsView: View {
                         Text("\(UpdateChecker.currentMarketingVersion) (\(UpdateChecker.currentGitCommit))")
                             .foregroundColor(HubTheme.secondary)
                     }
+
+                    Toggle(hubText("update.auto_check"), isOn: $autoCheckUpdates)
 
                     Button {
                         runUpdateCheck()

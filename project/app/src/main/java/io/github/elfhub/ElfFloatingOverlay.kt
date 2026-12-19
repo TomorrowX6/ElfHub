@@ -2,6 +2,7 @@ package io.github.elfhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -11,6 +12,7 @@ import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -25,7 +27,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Draggable in-game floating button (ElfHub crest icon + live speed badge)
+ * Draggable in-game floating button (ElfHub crest icon + live speed badge),
+ * optional draggable clean-screenshot camera button,
  * plus a rich dual-engine quick menu triggered from the floating button or Android Back button.
  */
 class ElfFloatingOverlay(
@@ -48,8 +51,52 @@ class ElfFloatingOverlay(
     private val onReturnToTitle: () -> Unit,
     private val onExitGame: () -> Unit
 ) {
+    companion object {
+        private const val SCREENSHOT_PREFS_NAME = "elfhub_screenshot_overlay"
+        private const val POS_UNSET = -1f
+
+        private fun keyPrefix(gameId: String?): String =
+            "game_${AudioMixerDialog.normalizeGameKey(gameId)}_"
+
+        @JvmStatic
+        fun isScreenshotOverlayEnabled(context: Context, gameId: String?): Boolean {
+            val prefs = context.getSharedPreferences(SCREENSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            return prefs.getBoolean("${keyPrefix(gameId)}enabled", false)
+        }
+
+        @JvmStatic
+        fun setScreenshotOverlayEnabled(context: Context, gameId: String?, enabled: Boolean) {
+            val prefs = context.getSharedPreferences(SCREENSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit().putBoolean("${keyPrefix(gameId)}enabled", enabled).apply()
+        }
+
+        @JvmStatic
+        fun getScreenshotOverlayPosition(context: Context, gameId: String?): Pair<Float, Float> {
+            val prefs = context.getSharedPreferences(SCREENSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val p = keyPrefix(gameId)
+            return prefs.getFloat("${p}pos_x", POS_UNSET) to prefs.getFloat("${p}pos_y", POS_UNSET)
+        }
+
+        @JvmStatic
+        fun setScreenshotOverlayPosition(context: Context, gameId: String?, nx: Float, ny: Float) {
+            val prefs = context.getSharedPreferences(SCREENSHOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val p = keyPrefix(gameId)
+            prefs.edit()
+                .putFloat("${p}pos_x", nx.coerceIn(0f, 1f))
+                .putFloat("${p}pos_y", ny.coerceIn(0f, 1f))
+                .apply()
+        }
+
+        @JvmStatic
+        fun hasCustomScreenshotOverlayPosition(pos: Pair<Float, Float>): Boolean =
+            pos.first in 0f..1f && pos.second in 0f..1f
+    }
+
     private var rootOverlay: FrameLayout? = null
     private var floatingBtn: View? = null
+    private var screenshotBtn: ImageView? = null
+    private var screenshotBtnDragging: Boolean = false
+    private var temporarilyHidden: Boolean = false
     private var speedBadge: TextView? = null
     private var speedBadgeBg: GradientDrawable? = null
     private var skipLatched: Boolean = false
@@ -71,13 +118,17 @@ class ElfFloatingOverlay(
         AppSettings.resolveThemeRes(activity)
     )
 
-    private fun showDialogSafely(builder: AlertDialog.Builder): AlertDialog? {
+    private fun showDialogSafely(
+        builder: AlertDialog.Builder,
+        onDismiss: (() -> Unit)? = null
+    ): AlertDialog? {
         if (activity.isFinishing || activity.isDestroyed) return null
         val accent = gameAccent()
         return try {
             val dlg = builder.create()
             dlg.setOnDismissListener {
                 trackedDialogs.remove(dlg)
+                onDismiss?.invoke()
                 activity.reapplyImmersiveFullscreen(scheduleFollowUps = true)
             }
             dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
@@ -92,6 +143,14 @@ class ElfFloatingOverlay(
             dlg
         } catch (_: WindowManager.BadTokenException) {
             null
+        }
+    }
+
+    fun dismissTrackedDialogs() {
+        val copy = trackedDialogs.toList()
+        trackedDialogs.clear()
+        for (dlg in copy) {
+            try { if (!activity.isDestroyed && dlg.isShowing) dlg.dismiss() } catch (_: Throwable) {}
         }
     }
 
@@ -110,6 +169,7 @@ class ElfFloatingOverlay(
             cutoutRight = nextR
             cutoutBottom = nextB
             applyFloatingButtonBounds(reapplyInitialPosition = !userDraggedButton)
+            applyScreenshotButtonPosition()
         }
     }
 
@@ -153,12 +213,17 @@ class ElfFloatingOverlay(
         floatingBtn = btn
         container.addView(btn)
 
+        val camBtn = buildScreenshotButton()
+        screenshotBtn = camBtn
+        container.addView(camBtn)
+
         container.setOnApplyWindowInsetsListener { v, insets ->
             updateCutoutInsets(insets)
             v.onApplyWindowInsets(insets)
         }
         container.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             applyFloatingButtonBounds(reapplyInitialPosition = !userDraggedButton)
+            applyScreenshotButtonPosition()
         }
 
         parent.addView(
@@ -168,24 +233,35 @@ class ElfFloatingOverlay(
         updateCutoutInsets(parent.rootWindowInsets)
         container.requestApplyInsets()
         syncVisibility()
+        applyScreenshotButtonPosition()
         refreshSpeedBadge()
     }
 
     fun detach() {
-        val copy = trackedDialogs.toList()
-        trackedDialogs.clear()
-        for (dlg in copy) {
-            try { if (!activity.isDestroyed && dlg.isShowing) dlg.dismiss() } catch (_: Throwable) {}
-        }
+        dismissTrackedDialogs()
         GamepadConfigDialog.dismissForContext(activity)
         speedBadge = null
         speedBadgeBg = null
         floatingBtn = null
+        screenshotBtn = null
         rootOverlay = null
+    }
+
+    fun setTemporarilyHidden(hidden: Boolean) {
+        temporarilyHidden = hidden
+        rootOverlay?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
     }
 
     fun syncVisibility() {
         floatingBtn?.visibility = if (AppSettings.isFloatingMenuEnabled(activity)) View.VISIBLE else View.GONE
+        val shotEnabled = isScreenshotOverlayEnabled(activity, gameId)
+        screenshotBtn?.visibility = if (shotEnabled) View.VISIBLE else View.GONE
+        if (shotEnabled) {
+            applyScreenshotButtonPosition()
+        }
+        if (temporarilyHidden) {
+            rootOverlay?.visibility = View.INVISIBLE
+        }
     }
 
     fun setSkipLatched(latched: Boolean) {
@@ -275,6 +351,156 @@ class ElfFloatingOverlay(
 
         attachDraggableClick(wrapper) { showMainMenuDialog() }
         return wrapper
+    }
+
+    private fun applyScreenshotButtonPosition() {
+        val container = rootOverlay ?: return
+        val btn = screenshotBtn ?: return
+        if (screenshotBtnDragging) return
+        val btnSizePx = dp(44)
+        val parentW = container.width.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+        val parentH = container.height.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
+        val btnW = btn.width.takeIf { it > 0 } ?: btnSizePx
+        val btnH = btn.height.takeIf { it > 0 } ?: btnSizePx
+        val minLeft = cutoutLeft
+        val minTop = cutoutTop
+        val maxLeft = (parentW - btnW - cutoutRight).coerceAtLeast(minLeft)
+        val maxTop = (parentH - btnH - cutoutBottom).coerceAtLeast(minTop)
+        val pos = getScreenshotOverlayPosition(activity, gameId)
+        val targetLeft: Int
+        val targetTop: Int
+        if (hasCustomScreenshotOverlayPosition(pos)) {
+            val spanX = (maxLeft - minLeft).coerceAtLeast(0)
+            val spanY = (maxTop - minTop).coerceAtLeast(0)
+            targetLeft = (minLeft + (pos.first * spanX).roundToInt()).coerceIn(minLeft, maxLeft)
+            targetTop = (minTop + (pos.second * spanY).roundToInt()).coerceIn(minTop, maxTop)
+        } else {
+            targetLeft = (parentW - btnW - cutoutRight - dp(16)).coerceIn(minLeft, maxLeft)
+            targetTop = (cutoutTop + dp(16)).coerceIn(minTop, maxTop)
+        }
+        val lp = btn.layoutParams as FrameLayout.LayoutParams
+        if (lp.leftMargin != targetLeft || lp.topMargin != targetTop) {
+            lp.leftMargin = targetLeft
+            lp.topMargin = targetTop
+            btn.layoutParams = lp
+        }
+    }
+
+    private fun buildScreenshotButton(): ImageView {
+        val btnSizePx = dp(44)
+        val iconPadPx = dp(11)
+        val touchSlop = ViewConfiguration.get(activity).scaledTouchSlop
+        val enabled = isScreenshotOverlayEnabled(activity, gameId)
+
+        val btn = ImageView(activity).apply {
+            setImageResource(R.drawable.ic_camera)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(iconPadPx, iconPadPx, iconPadPx, iconPadPx)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(0x8C000000.toInt())
+                setStroke(dp(1).coerceAtLeast(1), 0x66FFFFFF)
+            }
+            alpha = 0.85f
+            contentDescription = GamepadBridge.tr(
+                activity,
+                "一键纯净截图",
+                "ワンタップクリーンショット",
+                "One-Tap Clean Screenshot"
+            )
+            visibility = if (enabled) View.VISIBLE else View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                btnSizePx,
+                btnSizePx,
+                Gravity.TOP or Gravity.START
+            )
+        }
+
+        var downRawX = 0f
+        var downRawY = 0f
+        var startLeft = 0
+        var startTop = 0
+
+        btn.setOnTouchListener { v, event ->
+            val params = v.layoutParams as FrameLayout.LayoutParams
+            val container = rootOverlay
+            val parentW = container?.width?.takeIf { it > 0 } ?: activity.resources.displayMetrics.widthPixels
+            val parentH = container?.height?.takeIf { it > 0 } ?: activity.resources.displayMetrics.heightPixels
+            val btnW = v.width.takeIf { it > 0 } ?: btnSizePx
+            val btnH = v.height.takeIf { it > 0 } ?: btnSizePx
+            val minLeft = cutoutLeft
+            val minTop = cutoutTop
+            val maxLeft = (parentW - btnW - cutoutRight).coerceAtLeast(minLeft)
+            val maxTop = (parentH - btnH - cutoutBottom).coerceAtLeast(minTop)
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startLeft = params.leftMargin
+                    startTop = params.topMargin
+                    screenshotBtnDragging = false
+                    v.animate().cancel()
+                    v.animate().scaleX(0.90f).scaleY(0.90f).alpha(1.0f).setDuration(80L).start()
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!screenshotBtnDragging && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                        screenshotBtnDragging = true
+                    }
+                    if (screenshotBtnDragging) {
+                        val targetLeft = (startLeft + dx.roundToInt()).coerceIn(minLeft, maxLeft)
+                        val targetTop = (startTop + dy.roundToInt()).coerceIn(minTop, maxTop)
+                        v.translationX = (targetLeft - startLeft).toFloat()
+                        v.translationY = (targetTop - startTop).toFloat()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val wasDragging = screenshotBtnDragging
+                    screenshotBtnDragging = false
+                    v.animate().cancel()
+                    if (!wasDragging) {
+                        v.animate()
+                            .scaleX(1.06f)
+                            .scaleY(1.06f)
+                            .alpha(0.85f)
+                            .setDuration(70L)
+                            .withEndAction {
+                                v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(90L).start()
+                            }
+                            .start()
+                        onScreenshot()
+                    } else {
+                        v.animate().scaleX(1.0f).scaleY(1.0f).alpha(0.85f).setDuration(100L).start()
+                        val committedLeft = (startLeft + v.translationX).roundToInt().coerceIn(minLeft, maxLeft)
+                        val committedTop = (startTop + v.translationY).roundToInt().coerceIn(minTop, maxTop)
+                        v.translationX = 0f
+                        v.translationY = 0f
+                        params.leftMargin = committedLeft
+                        params.topMargin = committedTop
+                        v.layoutParams = params
+                        val spanX = (maxLeft - minLeft).coerceAtLeast(0)
+                        val spanY = (maxTop - minTop).coerceAtLeast(0)
+                        val nx = if (spanX > 0) ((committedLeft - minLeft).toFloat() / spanX.toFloat()).coerceIn(0f, 1f) else 0f
+                        val ny = if (spanY > 0) ((committedTop - minTop).toFloat() / spanY.toFloat()).coerceIn(0f, 1f) else 0f
+                        setScreenshotOverlayPosition(activity, gameId, nx, ny)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    screenshotBtnDragging = false
+                    v.animate().cancel()
+                    v.animate().scaleX(1.0f).scaleY(1.0f).alpha(0.85f).setDuration(100L).start()
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    true
+                }
+                else -> false
+            }
+        }
+        return btn
     }
 
     private fun attachDraggableClick(target: View, onClick: () -> Unit) {
@@ -397,6 +623,36 @@ class ElfFloatingOverlay(
         entries += activity.getString(R.string.ingame_gamepad) to { onOpenGamepadConfig() }
         entries += activity.getString(R.string.settings_touch_guide) to { onOpenTouchGuide() }
 
+        val mixerCfg = AudioMixerDialog.load(activity, gameId)
+        val mixerLabel = if (mixerCfg.isDefault()) {
+            GamepadBridge.tr(activity, "独立混音器", "オーディオミキサー", "Audio Mixer")
+        } else if (mixerCfg.isMuted(AudioMixerDialog.MUTE_MASTER)) {
+            GamepadBridge.tr(activity, "独立混音器 · 已静音", "オーディオミキサー · 消音", "Audio Mixer · Muted")
+        } else {
+            GamepadBridge.tr(
+                activity,
+                "独立混音器 · ${mixerCfg.masterPct}%",
+                "オーディオミキサー · ${mixerCfg.masterPct}%",
+                "Audio Mixer · ${mixerCfg.masterPct}%"
+            )
+        }
+        entries += mixerLabel to { openAudioMixerDialog() }
+
+        val keepScreenOn = DeveloperConfig.load(activity).keepScreenOn
+        entries += "${activity.getString(R.string.settings_keep_screen_on_title)} · ${if (keepScreenOn) "ON" else "OFF"}" to {
+            val updated = DeveloperConfig.update(activity) { it.copy(keepScreenOn = !it.keepScreenOn) }
+            activity.applyKeepScreenOn()
+            Toast.makeText(
+                activity,
+                if (updated.keepScreenOn) {
+                    GamepadBridge.tr(activity, "屏幕常亮已开启", "画面常時点灯 ON", "Keep Screen On: ON")
+                } else {
+                    GamepadBridge.tr(activity, "屏幕常亮已关闭", "画面常時点灯 OFF", "Keep Screen On: OFF")
+                },
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+
         val aiCfg = activity.currentAiTranslateEffectiveConfig()
         val aiModeShort = if (aiCfg.isInjectMode) {
             GamepadBridge.tr(activity, "注入", "注入", "Inject")
@@ -481,7 +737,44 @@ class ElfFloatingOverlay(
             }
         }
 
-        entries += activity.getString(R.string.ingame_screenshot) to { onScreenshot() }
+        entries += GamepadBridge.tr(
+            activity,
+            "一键纯净截图",
+            "ワンタップクリーンショット",
+            "One-Tap Clean Screenshot"
+        ) to {
+            dismissTrackedDialogs()
+            val decor = activity.window?.decorView
+            if (decor != null) {
+                decor.postDelayed({
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        onScreenshot()
+                    }
+                }, 120L)
+            } else {
+                onScreenshot()
+            }
+        }
+        val shotOverlayEnabled = isScreenshotOverlayEnabled(activity, gameId)
+        val shotOverlayLabel = if (shotOverlayEnabled) {
+            GamepadBridge.tr(activity, "纯净截图悬浮窗 · 开", "スクショ浮遊ボタン · ON", "Screenshot Overlay · ON")
+        } else {
+            GamepadBridge.tr(activity, "纯净截图悬浮窗 · 关", "スクショ浮遊ボタン · OFF", "Screenshot Overlay · OFF")
+        }
+        entries += shotOverlayLabel to {
+            val next = !isScreenshotOverlayEnabled(activity, gameId)
+            setScreenshotOverlayEnabled(activity, gameId, next)
+            syncVisibility()
+            Toast.makeText(
+                activity,
+                if (next) {
+                    GamepadBridge.tr(activity, "纯净截图悬浮窗已开启", "スクショ浮遊ボタンを表示しました", "Screenshot Overlay ON")
+                } else {
+                    GamepadBridge.tr(activity, "纯净截图悬浮窗已关闭", "スクショ浮遊ボタンを非表示にしました", "Screenshot Overlay OFF")
+                },
+                Toast.LENGTH_SHORT
+            ).show()
+        }
         if (engine == ElfEngine.AI6WIN) {
             entries += activity.getString(R.string.ingame_return_title) to { onReturnToTitle() }
         }
@@ -584,6 +877,26 @@ class ElfFloatingOverlay(
                 .setTitle(R.string.ingame_speed)
                 .setView(row)
                 .setNegativeButton(R.string.cancel, null)
+        )
+    }
+
+    private fun openAudioMixerDialog() {
+        val initial = AudioMixerDialog.load(activity, gameId)
+        AudioMixerDialog.show(
+            activity = activity,
+            accentColor = gameAccent(),
+            initialConfig = initial,
+            isLiveSession = true,
+            showDialog = { builder, onDismiss -> showDialogSafely(builder, onDismiss) },
+            onLivePreview = { cfg -> AudioMixerDialog.applyToEngine(cfg) },
+            onSave = { cfg, isReset ->
+                val saved = if (isReset) {
+                    AudioMixerDialog.reset(activity, gameId)
+                } else {
+                    AudioMixerDialog.save(activity, gameId, cfg)
+                }
+                AudioMixerDialog.applyToEngine(saved)
+            }
         )
     }
 }

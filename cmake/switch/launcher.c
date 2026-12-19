@@ -150,6 +150,23 @@ static int launch_game(const char *game_dir, char *save_dir)
     hub_settings_defaults(&settings);
     (void)hub_settings_load(HUB_ROOT, &settings);
 
+    if (settings.vsync_mode == HUB_VSYNC_ON) {
+        SDL_SetHint(SDL_HINT_RENDER_VSYNC, "1");
+        setenv("ELFHUB_FORCE_VSYNC", "on", 1);
+    } else if (settings.vsync_mode == HUB_VSYNC_OFF) {
+        SDL_SetHint(SDL_HINT_RENDER_VSYNC, "0");
+        setenv("ELFHUB_FORCE_VSYNC", "off", 1);
+    } else {
+        unsetenv("ELFHUB_FORCE_VSYNC");
+    }
+    if (settings.target_fps == 30 || settings.target_fps == 60) {
+        char fps_env[16];
+        snprintf(fps_env, sizeof(fps_env), "%d", settings.target_fps);
+        setenv("ELFHUB_TARGET_FPS", fps_env, 1);
+    } else {
+        unsetenv("ELFHUB_TARGET_FPS");
+    }
+
     HubTextEncoding enc = hub_game_encoding_get(game_dir);
     if (enc == HUB_ENCODING_AUTO)
         enc = settings.default_encoding;

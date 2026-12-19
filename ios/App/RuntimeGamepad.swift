@@ -100,6 +100,8 @@ final class RuntimeGamepadView: UIView {
     private var profile: GamepadProfile
     private var controls: [PadControlView] = []
     private let menuButton = UIButton(type: .system)
+    private let screenshotButton = UIButton(type: .system)
+    private var floatingScreenshotEnabled = GameSettingsStore.isFloatingScreenshotEnabled()
     private let cursorView = UIView()
     private var cursorPoint = CGPoint(x: 0.5, y: 0.5)
     private var cursorVisible = false
@@ -160,6 +162,17 @@ final class RuntimeGamepadView: UIView {
         menuButton.addGestureRecognizer(dragMenu)
         addSubview(menuButton)
 
+        screenshotButton.setImage(UIImage(systemName: "camera.fill"), for: .normal)
+        screenshotButton.tintColor = .white
+        screenshotButton.backgroundColor = UIColor.black.withAlphaComponent(0.52)
+        screenshotButton.layer.cornerRadius = 21
+        screenshotButton.accessibilityLabel = hubText("runtime.screenshot")
+        screenshotButton.addTarget(self, action: #selector(tapFloatingScreenshot), for: .touchUpInside)
+        let dragShot = UIPanGestureRecognizer(target: self, action: #selector(dragScreenshotButton(_:)))
+        screenshotButton.addGestureRecognizer(dragShot)
+        screenshotButton.isHidden = !floatingScreenshotEnabled
+        addSubview(screenshotButton)
+
         rebuildControls()
         attachPhysicalControllers()
 
@@ -179,6 +192,12 @@ final class RuntimeGamepadView: UIView {
             self,
             selector: #selector(releaseAllInputs),
             name: UIApplication.willResignActiveNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(appDidEnterBackground),
+            name: UIApplication.didEnterBackgroundNotification,
             object: nil
         )
         NotificationCenter.default.addObserver(
@@ -224,6 +243,7 @@ final class RuntimeGamepadView: UIView {
         } else {
             clampMenuButton(in: safe)
         }
+        layoutScreenshotButton(in: safe)
         for ctrl in controls {
             let spec = ctrl.spec
             let side = min(104, 46 * spec.scale * profile.scale)
@@ -253,12 +273,66 @@ final class RuntimeGamepadView: UIView {
         pan.setTranslation(.zero, in: self)
     }
 
+    private func layoutScreenshotButton(in safe: CGRect) {
+        let side: CGFloat = 42
+        guard safe.width > side, safe.height > side else { return }
+        if screenshotButton.frame.isEmpty {
+            let saved = GameSettingsStore.floatingScreenshotPosition()
+            let nx = CGFloat(saved?.x ?? 0.05)
+            let ny = CGFloat(saved?.y ?? 0.35)
+            let cx = max(safe.minX + side / 2, min(safe.maxX - side / 2, safe.minX + safe.width * nx))
+            let cy = max(safe.minY + side / 2, min(safe.maxY - side / 2, safe.minY + safe.height * ny))
+            screenshotButton.frame = CGRect(x: cx - side / 2, y: cy - side / 2, width: side, height: side)
+        } else {
+            clampScreenshotButton(in: safe)
+        }
+        syncFloatingScreenshotVisibility()
+    }
+
+    private func clampScreenshotButton(in safe: CGRect) {
+        let hw = screenshotButton.bounds.width / 2
+        let hh = screenshotButton.bounds.height / 2
+        guard safe.width > screenshotButton.bounds.width, safe.height > screenshotButton.bounds.height else { return }
+        screenshotButton.center = CGPoint(
+            x: max(safe.minX + hw, min(safe.maxX - hw, screenshotButton.center.x)),
+            y: max(safe.minY + hh, min(safe.maxY - hh, screenshotButton.center.y))
+        )
+    }
+
+    @objc private func dragScreenshotButton(_ pan: UIPanGestureRecognizer) {
+        let delta = pan.translation(in: self)
+        screenshotButton.center = CGPoint(x: screenshotButton.center.x + delta.x, y: screenshotButton.center.y + delta.y)
+        let safe = bounds.inset(by: safeAreaInsets)
+        clampScreenshotButton(in: safe)
+        pan.setTranslation(.zero, in: self)
+        if pan.state == .ended || pan.state == .cancelled, safe.width > 1, safe.height > 1 {
+            let nx = Double((screenshotButton.center.x - safe.minX) / safe.width)
+            let ny = Double((screenshotButton.center.y - safe.minY) / safe.height)
+            GameSettingsStore.setFloatingScreenshotPosition(x: nx, y: ny)
+        }
+    }
+
+    @objc private func tapFloatingScreenshot() {
+        takeCleanScreenshot()
+    }
+
+    private func syncFloatingScreenshotVisibility() {
+        screenshotButton.isHidden = !floatingScreenshotEnabled || movieHidden || menuPresented
+    }
+
+    func setFloatingScreenshotEnabled(_ enabled: Bool) {
+        floatingScreenshotEnabled = enabled
+        syncFloatingScreenshotVisibility()
+        setNeedsLayout()
+    }
+
     func syncRuntimeVisibility(moviePlaying: Bool) {
         guard moviePlaying != movieHidden else { return }
         movieHidden = moviePlaying
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.controls.forEach { $0.isHidden = self.movieHidden }
+            self.syncFloatingScreenshotVisibility()
             self.layoutCursor()
         }
     }
@@ -275,6 +349,14 @@ final class RuntimeGamepadView: UIView {
         rebuildControls()
     }
 
+    func toggleAbxyLayout() {
+        profile.virtualNintendoLayout.toggle()
+        let targetID: String? = GamepadProfiles.hasOverride(for: record.id) ? record.id : nil
+        GamepadProfiles.save(profile, for: targetID)
+        rebuildControls()
+        showToast(profile.virtualNintendoLayout ? hubText("pad.layout_bayx") : hubText("pad.layout_abxy"))
+    }
+
     private func rebuildControls() {
         releaseAllInputs()
         controls.forEach { $0.removeFromSuperview() }
@@ -282,7 +364,7 @@ final class RuntimeGamepadView: UIView {
             controls = []
             return
         }
-        controls = profile.controls.filter(\.visible).map { spec in
+        controls = profile.effectiveControls().map { spec in
             let view = PadControlView(spec: spec, opacity: profile.opacity) { [weak self] vector in
                 guard let self else { return }
                 let src = "touch:\(spec.id.uuidString)"
@@ -416,6 +498,8 @@ final class RuntimeGamepadView: UIView {
             }
         case .screenshot:
             if down { takeCleanScreenshot() }
+        case .toggleAbxy:
+            if down { toggleAbxyLayout() }
         case .backlog:
             if down {
                 if engine == .ai6win { ai6_cmd_open_backlog() }
@@ -583,8 +667,14 @@ final class RuntimeGamepadView: UIView {
         }
     }
 
+    @objc private func appDidEnterBackground() {
+        HubScreenAwake.handleAppBackground()
+    }
+
     @objc private func appDidBecomeActive() {
-        guard !isTornDown, profile.rumbleEnabled else { return }
+        guard !isTornDown, !isExiting else { return }
+        HubScreenAwake.applyEnabled(HubScreenAwake.isEnabled)
+        guard profile.rumbleEnabled else { return }
         if let engine = hapticEngine {
             try? engine.start()
         } else {
@@ -628,11 +718,13 @@ final class RuntimeGamepadView: UIView {
         guard !isTornDown, !isExiting, let host, host.presentedViewController == nil else { return }
         releaseAllInputs()
         menuPresented = true
+        syncFloatingScreenshotVisibility()
 
         weak var weakPanel: UIViewController?
         let restoreGame: () -> Void = { [weak self, weak window] in
             guard let self, !self.isTornDown, !self.isExiting else { return }
             self.menuPresented = false
+            self.syncFloatingScreenshotVisibility()
             guard let win = window else { return }
             win.makeKeyAndVisible()
             if #available(iOS 16.0, *) {
@@ -645,9 +737,18 @@ final class RuntimeGamepadView: UIView {
             engine: engine,
             initialState: stateProvider(),
             virtualPadEnabled: profile.touchEnabled,
+            virtualNintendoLayout: profile.virtualNintendoLayout,
+            floatingScreenshotEnabled: floatingScreenshotEnabled,
             onToggleVirtualPad: { [weak self] in
                 self?.toggleVirtualPad()
                 return self?.profile.touchEnabled ?? false
+            },
+            onToggleAbxyLayout: { [weak self] in
+                self?.toggleAbxyLayout()
+                return self?.profile.virtualNintendoLayout ?? false
+            },
+            onToggleFloatingScreenshot: { [weak self] enabled in
+                self?.setFloatingScreenshotEnabled(enabled)
             },
             onScreenshot: { [weak self] in
                 self?.takeCleanScreenshot()

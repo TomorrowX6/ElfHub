@@ -1558,6 +1558,46 @@ bool hub_dir_has_cn_backup(const char *dir)
  * Global Hub Settings
  * ========================================================================= */
 
+void hub_audio_mixer_defaults(HubAudioMixerConfig *cfg)
+{
+    if (!cfg)
+        return;
+    for (int i = 0; i < HUB_AUDIO_BUS_COUNT; ++i)
+        cfg->volume_pct[i] = 100;
+    cfg->mute_mask = 0;
+}
+
+void hub_audio_mixer_normalize(HubAudioMixerConfig *cfg)
+{
+    if (!cfg)
+        return;
+    for (int i = 0; i < HUB_AUDIO_BUS_COUNT; ++i) {
+        if (cfg->volume_pct[i] < 0)
+            cfg->volume_pct[i] = 0;
+        if (cfg->volume_pct[i] > 100)
+            cfg->volume_pct[i] = 100;
+    }
+    cfg->mute_mask &= (1u << HUB_AUDIO_BUS_COUNT) - 1u;
+}
+
+const char *hub_vsync_name(HubVsyncMode mode)
+{
+    switch (mode) {
+    case HUB_VSYNC_ON:  return hub_tr("开启", "オン", "On");
+    case HUB_VSYNC_OFF: return hub_tr("关闭", "オフ", "Off");
+    default:            return hub_tr("自动", "自動", "Auto");
+    }
+}
+
+const char *hub_filter_name(HubLibraryFilter filter)
+{
+    switch (filter) {
+    case HUB_FILTER_FAVORITES: return hub_tr("收藏", "お気に入り", "Favorites");
+    case HUB_FILTER_INSTALLED: return hub_tr("已安装", "導入済み", "Installed");
+    default:                   return hub_tr("全部", "すべて", "All");
+    }
+}
+
 void hub_settings_defaults(HubSettings *settings)
 {
     if (!settings)
@@ -1568,13 +1608,30 @@ void hub_settings_defaults(HubSettings *settings)
         .theme = HUB_THEME_SYSTEM,
         .palette = HUB_PALETTE_INDIGO,
         .default_encoding = HUB_ENCODING_AUTO,
+        .filter = HUB_FILTER_ALL,
+        .vsync_mode = HUB_VSYNC_AUTO,
+        .target_fps = 0,
     };
+    hub_audio_mixer_defaults(&settings->audio);
 }
 
 static bool settings_path(const char *root, char out[HUB_PATH_SIZE])
 {
     int n = snprintf(out, HUB_PATH_SIZE, "%s/settings.ini", root);
     return n > 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
+static bool parse_int_strict(const char *s, long min_val, long max_val, long *out)
+{
+    if (!s || !*s || !out)
+        return false;
+    char *end = NULL;
+    errno = 0;
+    long v = strtol(s, &end, 10);
+    if (errno != 0 || !end || *end != '\0' || v < min_val || v > max_val)
+        return false;
+    *out = v;
+    return true;
 }
 
 bool hub_settings_load(const char *root, HubSettings *settings)
@@ -1602,6 +1659,7 @@ bool hub_settings_load(const char *root, HubSettings *settings)
         *eq = '\0';
         const char *k = line;
         const char *v = eq + 1;
+        long parsed = 0;
         if (!strcmp(k, "sort")) {
             if (!strcmp(v, "engine")) settings->sort = HUB_SORT_ENGINE;
             else if (!strcmp(v, "catalog")) settings->sort = HUB_SORT_CATALOG;
@@ -1619,11 +1677,8 @@ bool hub_settings_load(const char *root, HubSettings *settings)
             else if (!strcmp(v, "system")) settings->theme = HUB_THEME_SYSTEM;
             else valid = false;
         } else if (!strcmp(k, "palette")) {
-            char *end = NULL;
-            errno = 0;
-            long p = strtol(v, &end, 10);
-            if (errno == 0 && v[0] != '\0' && end && *end == '\0' && p >= 0 && p < HUB_PALETTE_COUNT)
-                settings->palette = (HubPalette)p;
+            if (parse_int_strict(v, 0, HUB_PALETTE_COUNT - 1, &parsed))
+                settings->palette = (HubPalette)parsed;
             else
                 valid = false;
         } else if (!strcmp(k, "encoding")) {
@@ -1637,6 +1692,36 @@ bool hub_settings_load(const char *root, HubSettings *settings)
                 settings->default_encoding = HUB_ENCODING_UTF8;
             else
                 valid = false;
+        } else if (!strcmp(k, "filter")) {
+            if (!strcmp(v, "all")) settings->filter = HUB_FILTER_ALL;
+            else if (!strcmp(v, "favorites")) settings->filter = HUB_FILTER_FAVORITES;
+            else if (!strcmp(v, "installed")) settings->filter = HUB_FILTER_INSTALLED;
+            else valid = false;
+        } else if (!strcmp(k, "vsync")) {
+            if (!strcmp(v, "auto")) settings->vsync_mode = HUB_VSYNC_AUTO;
+            else if (!strcmp(v, "on")) settings->vsync_mode = HUB_VSYNC_ON;
+            else if (!strcmp(v, "off")) settings->vsync_mode = HUB_VSYNC_OFF;
+            else valid = false;
+        } else if (!strcmp(k, "target_fps")) {
+            if (parse_int_strict(v, 0, 60, &parsed) && (parsed == 0 || parsed == 30 || parsed == 60))
+                settings->target_fps = (int)parsed;
+            else
+                valid = false;
+        } else if (!strcmp(k, "audio_master")) {
+            if (parse_int_strict(v, 0, 100, &parsed)) settings->audio.volume_pct[HUB_AUDIO_BUS_MASTER] = (int)parsed;
+            else valid = false;
+        } else if (!strcmp(k, "audio_bgm")) {
+            if (parse_int_strict(v, 0, 100, &parsed)) settings->audio.volume_pct[HUB_AUDIO_BUS_BGM] = (int)parsed;
+            else valid = false;
+        } else if (!strcmp(k, "audio_se")) {
+            if (parse_int_strict(v, 0, 100, &parsed)) settings->audio.volume_pct[HUB_AUDIO_BUS_SE] = (int)parsed;
+            else valid = false;
+        } else if (!strcmp(k, "audio_voice")) {
+            if (parse_int_strict(v, 0, 100, &parsed)) settings->audio.volume_pct[HUB_AUDIO_BUS_VOICE] = (int)parsed;
+            else valid = false;
+        } else if (!strcmp(k, "audio_mute")) {
+            if (parse_int_strict(v, 0, 15, &parsed)) settings->audio.mute_mask = (unsigned)parsed;
+            else valid = false;
         }
     }
     bool err = ferror(fp) != 0;
@@ -1645,6 +1730,7 @@ bool hub_settings_load(const char *root, HubSettings *settings)
         hub_settings_defaults(settings);
         return false;
     }
+    hub_audio_mixer_normalize(&settings->audio);
     return true;
 }
 
@@ -1662,12 +1748,161 @@ bool hub_settings_save(const char *root, const HubSettings *settings)
                          : settings->language == HUB_LANG_EN ? "en" : "auto";
     const char *theme_str = settings->theme == HUB_THEME_LIGHT ? "light"
                           : settings->theme == HUB_THEME_DARK ? "dark" : "system";
-    char buf[256];
+    const char *filter_str = settings->filter == HUB_FILTER_FAVORITES ? "favorites"
+                           : settings->filter == HUB_FILTER_INSTALLED ? "installed" : "all";
+    const char *vsync_str = settings->vsync_mode == HUB_VSYNC_ON ? "on"
+                          : settings->vsync_mode == HUB_VSYNC_OFF ? "off" : "auto";
+    int fps = (settings->target_fps == 30 || settings->target_fps == 60) ? settings->target_fps : 0;
+    HubAudioMixerConfig audio = settings->audio;
+    hub_audio_mixer_normalize(&audio);
+
+    char buf[512];
     int n = snprintf(buf, sizeof(buf),
-                     "sort=%s\nlanguage=%s\ntheme=%s\npalette=%d\nencoding=%s\n",
+                     "sort=%s\nlanguage=%s\ntheme=%s\npalette=%d\nencoding=%s\n"
+                     "filter=%s\nvsync=%s\ntarget_fps=%d\n"
+                     "audio_master=%d\naudio_bgm=%d\naudio_se=%d\naudio_voice=%d\naudio_mute=%u\n",
                      sort_str, lang_str, theme_str, (int)settings->palette,
-                     hub_text_encoding_cli(settings->default_encoding));
+                     hub_text_encoding_cli(settings->default_encoding),
+                     filter_str, vsync_str, fps,
+                     audio.volume_pct[HUB_AUDIO_BUS_MASTER],
+                     audio.volume_pct[HUB_AUDIO_BUS_BGM],
+                     audio.volume_pct[HUB_AUDIO_BUS_SE],
+                     audio.volume_pct[HUB_AUDIO_BUS_VOICE],
+                     audio.mute_mask);
     return n > 0 && (size_t)n < sizeof(buf) && hub_atomic_write_file(path, buf, (size_t)n);
+}
+
+/* =========================================================================
+ * Favorites Persistence (favorites.txt)
+ * ========================================================================= */
+
+static bool favorites_path(const char *root, char out[HUB_PATH_SIZE])
+{
+    int n = snprintf(out, HUB_PATH_SIZE, "%s/favorites.txt", root);
+    return n > 0 && (size_t)n < HUB_PATH_SIZE;
+}
+
+void hub_favorites_free(HubFavorites *favs)
+{
+    if (!favs)
+        return;
+    for (size_t i = 0; i < favs->count; ++i)
+        free(favs->ids[i]);
+    free(favs->ids);
+    favs->ids = NULL;
+    favs->count = 0;
+}
+
+bool hub_favorites_contains(const HubFavorites *favs, const char *instance_id)
+{
+    if (!favs || !instance_id || !*instance_id)
+        return false;
+    for (size_t i = 0; i < favs->count; ++i) {
+        if (favs->ids[i] && strcmp(favs->ids[i], instance_id) == 0)
+            return true;
+    }
+    return false;
+}
+
+bool hub_favorites_load(const char *root, HubFavorites *favs)
+{
+    if (!root || !favs)
+        return false;
+    hub_favorites_free(favs);
+    char path[HUB_PATH_SIZE];
+    if (!favorites_path(root, path))
+        return false;
+    FILE *fp = fopen(path, "rb");
+    if (!fp)
+        return errno == ENOENT;
+    char line[HUB_ID_SIZE + 8];
+    size_t cap = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        line[strcspn(line, "\r\n")] = '\0';
+        if (!line[0] || hub_favorites_contains(favs, line))
+            continue;
+        if (favs->count == cap) {
+            size_t next = cap ? cap * 2 : 16;
+            char **grown = realloc(favs->ids, next * sizeof(*grown));
+            if (!grown) {
+                fclose(fp);
+                hub_favorites_free(favs);
+                return false;
+            }
+            favs->ids = grown;
+            cap = next;
+        }
+        char *dup = strdup(line);
+        if (!dup) {
+            fclose(fp);
+            hub_favorites_free(favs);
+            return false;
+        }
+        favs->ids[favs->count++] = dup;
+    }
+    bool err = ferror(fp) != 0;
+    fclose(fp);
+    if (err) {
+        hub_favorites_free(favs);
+        return false;
+    }
+    return true;
+}
+
+bool hub_favorites_save(const char *root, const HubFavorites *favs)
+{
+    if (!root || !favs || !hub_mkdir_p(root))
+        return false;
+    char path[HUB_PATH_SIZE];
+    if (!favorites_path(root, path))
+        return false;
+    size_t total = 0;
+    for (size_t i = 0; i < favs->count; ++i) {
+        if (favs->ids[i] && favs->ids[i][0])
+            total += strlen(favs->ids[i]) + 1;
+    }
+    char *buf = malloc(total + 1);
+    if (!buf)
+        return false;
+    size_t pos = 0;
+    for (size_t i = 0; i < favs->count; ++i) {
+        if (favs->ids[i] && favs->ids[i][0]) {
+            size_t len = strlen(favs->ids[i]);
+            memcpy(buf + pos, favs->ids[i], len);
+            pos += len;
+            buf[pos++] = '\n';
+        }
+    }
+    buf[pos] = '\0';
+    bool ok = hub_atomic_write_file(path, buf, pos);
+    free(buf);
+    return ok;
+}
+
+bool hub_favorites_toggle(const char *root, HubFavorites *favs, const char *instance_id)
+{
+    if (!root || !favs || !instance_id || !*instance_id)
+        return false;
+    for (size_t i = 0; i < favs->count; ++i) {
+        if (favs->ids[i] && strcmp(favs->ids[i], instance_id) == 0) {
+            free(favs->ids[i]);
+            if (i + 1 < favs->count)
+                memmove(&favs->ids[i], &favs->ids[i + 1], (favs->count - i - 1) * sizeof(*favs->ids));
+            favs->count--;
+            return hub_favorites_save(root, favs);
+        }
+    }
+    char *dup = strdup(instance_id);
+    if (!dup)
+        return false;
+    char **grown = realloc(favs->ids, (favs->count + 1) * sizeof(*grown));
+    if (!grown) {
+        free(dup);
+        return false;
+    }
+    favs->ids = grown;
+    favs->ids[favs->count++] = dup;
+    return hub_favorites_save(root, favs);
 }
 
 /* =========================================================================

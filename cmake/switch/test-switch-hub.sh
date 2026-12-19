@@ -216,6 +216,7 @@ cat > "$TMP/test_hub.c" <<'CEOF'
 #include "hub/online_manifest.h"
 #include "hub/platform.h"
 #include "hub/runtime_capture.h"
+#include "hub/runtime_menu.h"
 #include "hub/save_store.h"
 #include "hub/support_files.h"
 #include "hub/support_text.h"
@@ -249,6 +250,44 @@ static bool dummy_capture_cb(void *ctx, const char *path)
     (void)ctx;
     write_bytes(path, "BM", 2);
     return true;
+}
+
+typedef struct {
+    HubAudioMixerConfig audio;
+    int action_calls;
+} MockMenuCtx;
+
+static bool mock_menu_action(void *ctx, RuntimeMenuAction action, int delta, char status[96], bool *request_exit)
+{
+    MockMenuCtx *m = (MockMenuCtx *)ctx;
+    m->action_calls++;
+    (void)request_exit;
+    switch (action) {
+    case RT_ACT_AUDIO_MASTER:
+    case RT_ACT_AUDIO_BGM:
+    case RT_ACT_AUDIO_SE:
+    case RT_ACT_AUDIO_VOICE: {
+        int bus = (action == RT_ACT_AUDIO_MASTER) ? HUB_AUDIO_BUS_MASTER
+                : (action == RT_ACT_AUDIO_BGM)    ? HUB_AUDIO_BUS_BGM
+                : (action == RT_ACT_AUDIO_SE)     ? HUB_AUDIO_BUS_SE
+                : HUB_AUDIO_BUS_VOICE;
+        if (delta == 0)
+            m->audio.mute_mask ^= (1u << bus);
+        else {
+            m->audio.volume_pct[bus] += delta;
+            if (m->audio.volume_pct[bus] < 0) m->audio.volume_pct[bus] = 0;
+            if (m->audio.volume_pct[bus] > 100) m->audio.volume_pct[bus] = 100;
+        }
+        if (status) snprintf(status, 96, "bus %d = %d", bus, m->audio.volume_pct[bus]);
+        return true;
+    }
+    case RT_ACT_AUDIO_RESET:
+        hub_audio_mixer_defaults(&m->audio);
+        if (status) snprintf(status, 96, "reset");
+        return true;
+    default:
+        return true;
+    }
 }
 
 int main(int argc, char **argv)
@@ -304,16 +343,63 @@ int main(int argc, char **argv)
         assert(loaded.sort == HUB_SORT_ENGINE);
         assert(loaded.default_encoding == HUB_ENCODING_CP936);
 
-        /* Corrupt settings must fail AND reset all fields to defaults */
+        /* 2b. VSync, Target FPS, Filter, and Audio Mixer settings round-trip */
+        s.filter = HUB_FILTER_FAVORITES;
+        s.vsync_mode = HUB_VSYNC_OFF;
+        s.target_fps = 30;
+        s.audio.volume_pct[HUB_AUDIO_BUS_MASTER] = 85;
+        s.audio.volume_pct[HUB_AUDIO_BUS_BGM] = 60;
+        s.audio.volume_pct[HUB_AUDIO_BUS_SE] = 75;
+        s.audio.volume_pct[HUB_AUDIO_BUS_VOICE] = 95;
+        s.audio.mute_mask = (1u << HUB_AUDIO_BUS_BGM) | (1u << HUB_AUDIO_BUS_SE);
+        assert(hub_settings_save(root, &s));
+        assert(hub_settings_load(root, &loaded));
+        assert(loaded.filter == HUB_FILTER_FAVORITES);
+        assert(loaded.vsync_mode == HUB_VSYNC_OFF);
+        assert(loaded.target_fps == 30);
+        assert(loaded.audio.volume_pct[HUB_AUDIO_BUS_MASTER] == 85);
+        assert(loaded.audio.volume_pct[HUB_AUDIO_BUS_BGM] == 60);
+        assert(loaded.audio.volume_pct[HUB_AUDIO_BUS_SE] == 75);
+        assert(loaded.audio.volume_pct[HUB_AUDIO_BUS_VOICE] == 95);
+        assert(loaded.audio.mute_mask == ((1u << HUB_AUDIO_BUS_BGM) | (1u << HUB_AUDIO_BUS_SE)));
+
+        /* Invalid target_fps / audio values must fail and reset to defaults */
         char spath[HUB_PATH_SIZE];
         assert(hub_join(spath, sizeof(spath), root, "settings.ini"));
+        write_bytes(spath, "target_fps=144\n", 15);
+        HubSettings bad_fps;
+        assert(!hub_settings_load(root, &bad_fps));
+        assert(bad_fps.target_fps == 0);
+        assert(bad_fps.audio.volume_pct[HUB_AUDIO_BUS_MASTER] == 100);
+
+        /* Corrupt settings must fail AND reset all fields to defaults */
         write_bytes(spath, "language=zh\npalette=notanumber\n", 31);
         HubSettings bad;
         assert(!hub_settings_load(root, &bad));
         assert(bad.language == HUB_LANG_AUTO);
         assert(bad.palette == HUB_PALETTE_INDIGO);
+        assert(bad.vsync_mode == HUB_VSYNC_AUTO);
+        assert(bad.filter == HUB_FILTER_ALL);
         /* Restore valid settings */
         assert(hub_settings_save(root, &s));
+
+        /* 2c. Favorites toggle & persistence */
+        HubFavorites favs = {0};
+        assert(hub_favorites_load(root, &favs) && favs.count == 0);
+        assert(hub_favorites_toggle(root, &favs, "ai6win:TestAI6"));
+        assert(hub_favorites_contains(&favs, "ai6win:TestAI6"));
+        assert(hub_favorites_toggle(root, &favs, "ai5win:TestAI5"));
+        assert(favs.count == 2);
+        HubFavorites favs2 = {0};
+        assert(hub_favorites_load(root, &favs2));
+        assert(favs2.count == 2);
+        assert(hub_favorites_contains(&favs2, "ai6win:TestAI6"));
+        assert(hub_favorites_contains(&favs2, "ai5win:TestAI5"));
+        assert(hub_favorites_toggle(root, &favs2, "ai6win:TestAI6"));
+        assert(!hub_favorites_contains(&favs2, "ai6win:TestAI6"));
+        assert(favs2.count == 1);
+        hub_favorites_free(&favs);
+        hub_favorites_free(&favs2);
     }
 
     /* 3. Engine detection (AI5WIN vs AI6WIN) + per-game prefs */
@@ -530,7 +616,7 @@ int main(int argc, char **argv)
         read_text(sf, buf, sizeof(buf));
         assert(strcmp(buf, "SAVE_V1") == 0);
 
-        /* Export & re-import */
+        /* Export & re-import directory */
         char exp_root[HUB_PATH_SIZE], exp_out[HUB_PATH_SIZE];
         assert(hub_join(exp_root, sizeof(exp_root), tmp, "save_export"));
         assert(save_store_export_dir(root, g, exp_root, exp_out));
@@ -538,6 +624,41 @@ int main(int argc, char **argv)
         assert(save_store_import_dir(root, g, exp_out));
         read_text(sf, buf, sizeof(buf));
         assert(strcmp(buf, "SAVE_V1") == 0);
+
+        /* Cross-platform Save ZIP export, discovery & re-import */
+        char sub_dir[HUB_PATH_SIZE], sub_sf[HUB_PATH_SIZE], hidden_f[HUB_PATH_SIZE];
+        assert(hub_join(sub_dir, sizeof(sub_dir), save_dir, "nested"));
+        assert(hub_mkdir_p(sub_dir));
+        assert(hub_join(sub_sf, sizeof(sub_sf), sub_dir, "flag.dat"));
+        write_bytes(sub_sf, "FLAG_OK", 7);
+        assert(hub_join(hidden_f, sizeof(hidden_f), save_dir, ".webdav_sync_state.json"));
+        write_bytes(hidden_f, "{}", 2);
+
+        char zip_out[HUB_PATH_SIZE] = {0}, found_zip[HUB_PATH_SIZE] = {0};
+        assert(save_store_export_zip(root, g, exp_root, zip_out));
+        assert(strstr(zip_out, ".zip") != NULL);
+        assert(save_store_find_import_zip(exp_root, g, found_zip));
+        assert(strcmp(found_zip, zip_out) == 0);
+
+        /* Mutate saves and re-import from ZIP (verifying safety backup + full restore) */
+        write_bytes(sf, "OVERWRITTEN", 11);
+        write_bytes(sub_sf, "BAD", 3);
+        assert(save_store_import_zip(root, g, zip_out));
+        read_text(sf, buf, sizeof(buf));
+        assert(strcmp(buf, "SAVE_V1") == 0);
+        read_text(sub_sf, buf, sizeof(buf));
+        assert(strcmp(buf, "FLAG_OK") == 0);
+
+        /* Backup deletion */
+        SaveBackupList blist2 = {0};
+        assert(save_store_backup_list(root, g, &blist2));
+        assert(blist2.count >= 2);
+        size_t before_del = blist2.count;
+        assert(save_store_backup_delete(root, g, blist2.items[0].name));
+        save_store_backup_list_free(&blist2);
+        assert(save_store_backup_list(root, g, &blist2));
+        assert(blist2.count == before_del - 1);
+        save_store_backup_list_free(&blist2);
 
         save_store_backup_list_free(&blist);
         hub_library_free(&lib);
@@ -610,8 +731,20 @@ int main(int argc, char **argv)
         assert(!online_resume_matches("bytes 100-199/200", "\"def456\"", "\"abc123\"", 100, 200));
     }
 
-    /* 11. Update check (GitHub release + mirror + semver + NRO0 validation) */
+    /* 11. Update check (default-enabled, GitHub release, mirror, SHA256SUMS.txt, semver, NRO0) */
     {
+        /* Default must be opt-out true using update-check-disabled-v1 */
+        assert(hub_update_enabled(root));
+        assert(hub_update_set_enabled(root, false));
+        assert(!hub_update_enabled(root));
+        char dis_flag[HUB_PATH_SIZE];
+        struct stat dis_st;
+        assert(hub_join(dis_flag, sizeof(dis_flag), root, "update-check-disabled-v1"));
+        assert(stat(dis_flag, &dis_st) == 0);
+        assert(hub_update_set_enabled(root, true));
+        assert(hub_update_enabled(root));
+        assert(stat(dis_flag, &dis_st) != 0);
+
         assert(hub_update_compare_semver("1.1.25", "1.1.26") < 0);
         assert(hub_update_compare_semver("v1.1.25", "1.1.25") == 0);
         assert(hub_update_version_is_newer("1.1.25", "1.2.0"));
@@ -620,19 +753,49 @@ int main(int argc, char **argv)
         assert(!hub_update_valid_commit("NOT_HEX"));
 
         const char *gh =
-            "{\"tag_name\":\"v1.1.26\",\"html_url\":\"https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.26\","
+            "{\"tag_name\":\"v1.1.28\",\"body\":\"- Added audio mixer\\n- ZIP saves\","
+            "\"html_url\":\"https://github.com/TomorrowX6/ElfHub/releases/tag/v1.1.28\","
             "\"target_commitish\":\"0123456789abcdef0123456789abcdef01234567\","
-            "\"assets\":[{\"name\":\"ElfHub-Switch.zip\",\"size\":12345678,"
-            "\"browser_download_url\":\"https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-Switch.zip\"}]}";
+            "\"assets\":["
+            "{\"name\":\"SHA256SUMS.txt\",\"size\":256,"
+            "\"browser_download_url\":\"https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.28/SHA256SUMS.txt\"},"
+            "{\"name\":\"ElfHub-v1.1.28-switch.zip\",\"size\":12345678,"
+            "\"browser_download_url\":\"https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.28/ElfHub-v1.1.28-switch.zip\"}"
+            "]}";
         HubUpdateRelease rel;
         assert(hub_update_parse_github_release(gh, &rel));
-        assert(strcmp(rel.version, "1.1.26") == 0);
-        assert(rel.has_asset && strcmp(rel.asset_name, "ElfHub-Switch.zip") == 0);
+        assert(strcmp(rel.version, "1.1.28") == 0);
+        assert(rel.has_asset && strcmp(rel.asset_name, "ElfHub-v1.1.28-switch.zip") == 0);
+        assert(strstr(rel.checksums_url, "SHA256SUMS.txt") != NULL);
+        assert(strstr(rel.notes, "audio mixer") != NULL);
 
+        /* SHA256SUMS.txt parsing (standard, binary '*' prefix, path prefix, case-insensitive) */
+        const char *sums =
+            "# checksums\n"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa  ElfHub-v1.1.28-arm64-v8a.apk\n"
+            "0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef *dist/ElfHub-v1.1.28-switch.zip\n";
+        char parsed_sha[65] = {0};
+        assert(hub_update_parse_sha256sums(sums, rel.asset_name, parsed_sha));
+        assert(strcmp(parsed_sha, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == 0);
+        assert(!hub_update_parse_sha256sums(sums, "NonExistent.zip", parsed_sha));
+
+        /* switch/latest.json with standard fields + GitHub-style tag_name fallback */
         const char *mir =
-            "{\"version\":\"1.1.27\",\"download_url\":\"https://elf.000.moe/switch/ElfHub-Switch.zip\",\"size\":9999}";
+            "{\"tag\":\"v1.1.28\",\"version\":\"1.1.28\","
+            "\"download_url\":\"https://elf.000.moe/switch/ElfHub-v1.1.28-switch.zip\","
+            "\"sha256\":\"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\","
+            "\"size\":9999,\"notes\":\"Mirror release notes\"}";
         assert(hub_update_parse_switch_mirror(mir, &rel));
-        assert(strcmp(rel.version, "1.1.27") == 0 && rel.has_asset);
+        assert(strcmp(rel.tag, "v1.1.28") == 0);
+        assert(strcmp(rel.version, "1.1.28") == 0 && rel.has_asset);
+        assert(strcmp(rel.asset_name, "ElfHub-v1.1.28-switch.zip") == 0);
+        assert(strcmp(rel.sha256, "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210") == 0);
+        assert(strcmp(rel.notes, "Mirror release notes") == 0);
+
+        const char *mir_gh_tag =
+            "{\"tag_name\":\"v1.1.29\",\"download_url\":\"https://elf.000.moe/switch/ElfHub-Switch.zip\",\"size\":8888}";
+        assert(hub_update_parse_switch_mirror(mir_gh_tag, &rel));
+        assert(strcmp(rel.tag, "v1.1.29") == 0 && strcmp(rel.version, "1.1.29") == 0 && rel.has_asset);
 
         uint8_t good_nro[0x20] = {0};
         memcpy(good_nro + 0x10, "NRO0", 4);
@@ -765,7 +928,61 @@ int main(int argc, char **argv)
         assert(lstat(p, &st) != 0);
     }
 
-    printf("  OK: All 14 pure-C Hub unit test suites passed!\n");
+    /* 15. Runtime Audio Mixer subpage navigation, 5% step, mute toggle, reset, and back */
+    {
+        MockMenuCtx mctx;
+        hub_audio_mixer_defaults(&mctx.audio);
+        mctx.action_calls = 0;
+        RuntimeMenuHost host = {
+            .is_ai6 = false,
+            .skip_active = false,
+            .auto_active = false,
+            .speed = 1,
+            .audio = mctx.audio,
+            .on_action = mock_menu_action,
+            .ctx = &mctx,
+        };
+        runtime_menu_init("ai5win", "TestGame", &host);
+        runtime_menu_open();
+        assert(runtime_menu_is_open());
+        /* Release initial chord */
+        assert(!runtime_menu_step(0, 0, &host));
+        /* Main menu (AI5WIN): 0=Resume, 1=Screenshot, 2=Skip, 3=Audio Mixer */
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        /* Enter Audio Mixer subpage */
+        assert(!runtime_menu_step(0, RT_INPUT_ACCEPT, &host));
+        assert(runtime_menu_is_open());
+        /* Row 0 = Master: press Left (-5%) -> 95% */
+        assert(!runtime_menu_step(0, RT_INPUT_LEFT, &host));
+        assert(mctx.audio.volume_pct[HUB_AUDIO_BUS_MASTER] == 95);
+        /* Press Accept -> toggle Master mute */
+        assert(!runtime_menu_step(0, RT_INPUT_ACCEPT, &host));
+        assert((mctx.audio.mute_mask & (1u << HUB_AUDIO_BUS_MASTER)) != 0);
+        /* Move down to BGM (row 1), press Left twice -> 90% */
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_LEFT, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_LEFT, &host));
+        assert(mctx.audio.volume_pct[HUB_AUDIO_BUS_BGM] == 90);
+        /* Move down to Reset (row 4: BGM -> SE -> Voice -> Reset) */
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_DOWN, &host));
+        assert(!runtime_menu_step(0, RT_INPUT_ACCEPT, &host));
+        assert(mctx.audio.volume_pct[HUB_AUDIO_BUS_MASTER] == 100);
+        assert(mctx.audio.volume_pct[HUB_AUDIO_BUS_BGM] == 100);
+        assert(mctx.audio.mute_mask == 0);
+        /* Press Back -> returns to Main Menu (menu remains open) */
+        assert(!runtime_menu_step(0, RT_INPUT_BACK, &host));
+        assert(runtime_menu_is_open());
+        /* Press Back again -> closes Main Menu */
+        assert(!runtime_menu_step(0, RT_INPUT_BACK, &host));
+        assert(!runtime_menu_is_open());
+        runtime_menu_fini();
+    }
+
+    printf("  OK: All 15 pure-C Hub unit test suites passed!\n");
     return 0;
 }
 CEOF
@@ -774,8 +991,8 @@ HOST_CFLAGS=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2
     -DELFHUB_LINUX=1 -DELFHUB_HAS_CATALOG=1 -DELFHUB_BUNDLED_ARTWORK=1
     -DELFHUB_APP_VERSION=\"1.1.25\" -DELFHUB_GIT_COMMIT=\"test\"
     -I"$SW_DIR" -I"$HUB_DIR" -I"$TMP/gen")
-PKG_CFLAGS=($(pkg-config --cflags libarchive libcurl libpng libjpeg zlib))
-PKG_LIBS=($(pkg-config --libs libarchive libcurl libpng libjpeg zlib))
+PKG_CFLAGS=($(pkg-config --cflags sdl2 freetype2 libarchive libcurl libpng libjpeg zlib))
+PKG_LIBS=($(pkg-config --libs sdl2 freetype2 libarchive libcurl libpng libjpeg zlib))
 
 cc "${HOST_CFLAGS[@]}" "${PKG_CFLAGS[@]}" \
     "$TMP/test_hub.c" \
@@ -794,6 +1011,7 @@ cc "${HOST_CFLAGS[@]}" "${PKG_CFLAGS[@]}" \
     "$HUB_DIR/update_check.c" \
     "$HUB_DIR/webdav_sync.c" \
     "$HUB_DIR/runtime_capture.c" \
+    "$HUB_DIR/runtime_menu.c" \
     "$HUB_DIR/support_files.c" \
     "$HUB_DIR/support_text.c" \
     "$SW_DIR/picker_art.c" \
@@ -802,6 +1020,20 @@ cc "${HOST_CFLAGS[@]}" "${PKG_CFLAGS[@]}" \
     -o "$TMP/test_hub"
 
 "$TMP/test_hub" "$TMP" "$TMP/romfs" "$TMP/gen"
+
+python3 - "$TMP/save_export" <<'PYEOF'
+import sys, zipfile
+from pathlib import Path
+
+zips = sorted(Path(sys.argv[1]).glob("*.zip"))
+assert len(zips) == 1, f"Expected 1 exported save ZIP, found {zips}"
+with zipfile.ZipFile(zips[0], "r") as zf:
+    names = sorted(zf.namelist())
+    assert names == ["nested/flag.dat", "slot01.sav"], f"Unexpected ZIP entries: {names}"
+    assert zf.read("slot01.sav") == b"SAVE_V1"
+    assert zf.read("nested/flag.dat") == b"FLAG_OK"
+print(f"  OK: Cross-platform Save ZIP verified ({zips[0].name}: {names}).")
+PYEOF
 
 # ------------------------------------------------------------------
 # 4. Strict Switch C11 Syntax & Warning Check (-D__SWITCH__ -Werror)
@@ -1050,7 +1282,7 @@ ENG_SW_CFLAGS=(-std=c11 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -O2 -fsyntax-onl
     -D__SWITCH__=1 -DELFHUB_SWITCH=1 -DELFHUB_HAS_CATALOG=1 -DSDL_MAIN_HANDLED
     -DELFHUB_APP_VERSION=\"1.1.25\" -DELFHUB_GIT_COMMIT=\"test\"
     -I"$TMP/stub" -I"$SW_DIR" -I"$HUB_DIR" -I"$TMP/gen"
-    -I"$REPO_ROOT/engine" -I"$REPO_ROOT/ai5_engine/compat")
+    -I"$REPO_ROOT/engine" -I"$REPO_ROOT/ai5_engine/compat" -I"$REPO_ROOT/ai5_engine/ai5-sdl2/include")
 
 for ENG_MACRO in ELFHUB_SWITCH_AI5 ELFHUB_SWITCH_AI6; do
     for eng_src in \

@@ -285,6 +285,8 @@ isolate_engine(ai6_engine
   ai6_inject_mouse_wheel
   ai6_inject_key
   ai6_get_canvas_size
+  ai6_audio_set_user_bus
+  ai6_audio_get_user_bus
 )
 
 isolate_engine(ai5_engine
@@ -302,4 +304,6 @@ isolate_engine(ai5_engine
   ai5_get_canvas_size
   ai5_audio_set_paused
   ai5_audio_retry_device
+  mixer_set_user_bus
+  mixer_get_user_bus
 )

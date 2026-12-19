@@ -241,6 +241,10 @@
 "pad.action.toggle_touch" = "Toggle Virtual Pad";
 "pad.action.toggle_cursor" = "Toggle Virtual Cursor";
 "pad.action.screenshot" = "Take Screenshot";
+"pad.action.toggle_abxy" = "Swap ABXY / BAYX Layout";
+"pad.virtual_face_layout" = "Virtual Face Button Layout";
+"pad.layout_abxy" = "ABXY (Xbox)";
+"pad.layout_bayx" = "BAYX (Nintendo)";
 
 "pad.axis.none" = "Disabled";
 "pad.axis.cursor" = "Mouse Cursor";
@@ -276,6 +280,16 @@
 "runtime.virtual_pad" = "Virtual Pad";
 "runtime.screenshot" = "Screenshot";
 "runtime.screenshot_saved" = "Screenshot saved";
+"runtime.floating_screenshot" = "Floating Screenshot Button";
+"runtime.section_audio" = "Audio Mixer";
+"audio.master" = "Master";
+"audio.bgm" = "BGM";
+"audio.se" = "SE";
+"audio.voice" = "Voice";
+"audio.mute" = "Mute";
+"audio.unmute" = "Unmute";
+"audio.muted" = "Muted";
+"audio.reset" = "Reset Audio Mixer";
 "runtime.speed" = "Game Speed";
 "runtime.section_ai6_actions" = "AI6WIN Shortcuts";
 "runtime.backlog" = "Backlog";
@@ -298,6 +312,8 @@
 "settings.palette" = "Color Palette";
 "settings.section_engine" = "Engine & Controls";
 "settings.default_encoding" = "Default Text Encoding";
+"settings.keep_screen_on" = "Keep Screen On During Gameplay";
+"settings.floating_screenshot" = "Floating Screenshot Button";
 "settings.save_screenshots_photos" = "Also Save Screenshots to Photos";
 "settings.section_online" = "Online & Cloud";
 "settings.online_install" = "Online Install";
@@ -328,8 +344,31 @@
 "about.version" = "Version";
 "about.licenses" = "Open Source Licenses";
 "update.check" = "Check for Updates";
+"update.auto_check" = "Check for Updates on Startup";
 "update.up_to_date" = "Up to date";
 "update.failed" = "Check failed";
 "update.available_title" = "Update Available";
+"update.banner_title" = "ElfHub %@ is available.";
+"update.now" = "Update Now";
+"update.section_version" = "Version Info";
+"update.latest_version" = "Latest Version";
+"update.package_size" = "Package Size";
+"update.section_notes" = "Release Notes";
+"update.notes_fallback" = "A new version is ready. Update via SideStore / AltStore or download the IPA package.";
+"update.section_methods" = "Install Options";
+"update.open_sidestore" = "Update in SideStore";
+"update.open_altstore" = "Update in AltStore";
+"update.downloading_ipa" = "Downloading IPA...";
+"update.download_share_ipa" = "Download & Share IPA";
+"update.methods_footer" = "SideStore and AltStore can pull updates directly from elf.000.moe. For TrollStore, LiveContainer, or other signers, download and share the IPA.";
+"update.ipa_download_failed" = "IPA download or verification failed. Please try again or open the GitHub release page.";
 "update.open_release" = "Open GitHub Release";
 "update.error_parse" = "Could not parse GitHub release metadata.";
+"update.error_network" = "Unable to reach update server.";
+
+/* Background Downloads */
+"bg.download_preparing" = "Preparing...";
+"bg.download_done" = "Download Complete";
+"bg.download_failed" = "Download Failed";
+"bg.download_paused" = "Download Paused";
+"bg.download_paused_body" = "%@\nReturn to ElfHub to resume downloading.";

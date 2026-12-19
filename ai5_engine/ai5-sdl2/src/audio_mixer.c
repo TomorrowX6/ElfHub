@@ -14,6 +14,7 @@
  * along with this program; if not, see <http://gnu.org/licenses/>.
  */
 
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdatomic.h>
 #ifndef _WIN32
@@ -102,6 +103,46 @@ static _Atomic SDL_AudioDeviceID audio_device = 0;
 static atomic_bool mixer_paused = false;
 static atomic_bool g_user_audio_paused = false;
 static atomic_bool g_audio_retry_pending = false;
+static atomic_int g_ai5_user_permille[4] = { 1000, 1000, 1000, 1000 };
+static atomic_int g_ai5_user_muted[4] = { 0, 0, 0, 0 };
+
+static inline float ai5_user_bus_gain(int bus)
+{
+	if (bus < 0 || bus >= 4)
+		return 1.0f;
+	if (atomic_load_explicit(&g_ai5_user_muted[bus], memory_order_relaxed))
+		return 0.0f;
+	int pm = atomic_load_explicit(&g_ai5_user_permille[bus], memory_order_relaxed);
+	if (pm <= 0)
+		return 0.0f;
+	if (pm >= 1000)
+		return 1.0f;
+	return (float)pm * 0.001f;
+}
+
+void mixer_set_user_bus(int bus, float linear_gain, int muted)
+{
+	if (bus < 0 || bus >= 4)
+		return;
+	if (linear_gain < 0.0f)
+		linear_gain = 0.0f;
+	if (linear_gain > 1.0f)
+		linear_gain = 1.0f;
+	int pm = (int)(linear_gain * 1000.0f + 0.5f);
+	atomic_store_explicit(&g_ai5_user_permille[bus], pm, memory_order_relaxed);
+	atomic_store_explicit(&g_ai5_user_muted[bus], muted ? 1 : 0, memory_order_relaxed);
+}
+
+void mixer_get_user_bus(int bus, float *gain_out, int *muted_out)
+{
+	if (bus < 0 || bus >= 4) {
+		if (gain_out) *gain_out = 1.0f;
+		if (muted_out) *muted_out = 0;
+		return;
+	}
+	if (gain_out) *gain_out = (float)atomic_load_explicit(&g_ai5_user_permille[bus], memory_order_relaxed) * 0.001f;
+	if (muted_out) *muted_out = atomic_load_explicit(&g_ai5_user_muted[bus], memory_order_relaxed) ? 1 : 0;
+}
 #ifndef _WIN32
 static pthread_mutex_t audio_dev_mtx = PTHREAD_MUTEX_INITIALIZER;
 static inline void audio_dev_lock(void) { pthread_mutex_lock(&audio_dev_mtx); }
@@ -206,8 +247,15 @@ static void audio_callback(void *data, Uint8 *stream, int len)
 		}
 	}
 	sts_mixer_mix_audio(&master->mixer, stream, frames);
-	if (master->muted) {
+	float u_master = ai5_user_bus_gain(0);
+	if (master->muted || u_master <= 0.0f) {
 		memset(stream, 0, len);
+	} else if (u_master < 0.9995f) {
+		float *fbuf = (float *)stream;
+		unsigned count = (unsigned)(len / sizeof(float));
+		for (unsigned i = 0; i < count; i++) {
+			fbuf[i] *= u_master;
+		}
 	}
 }
 
@@ -415,9 +463,21 @@ static int refill_mixer(sts_mixer_sample_t *sample, void *data)
 
 	// mix child mixers/streams
 	sts_mixer_mix_audio(&mixer->mixer, &mixer->data, CHUNK_SIZE);
-	if (mixer->muted) {
+	int user_bus = -1;
+	if (mixers) {
+		ptrdiff_t idx = mixer - mixers;
+		if (idx == MIXER_MUSIC) user_bus = 1;
+		else if (idx == MIXER_EFFECT) user_bus = 2;
+		else if (idx == MIXER_VOICE || idx == MIXER_VOICESUB) user_bus = 3;
+	}
+	float u_gain = (user_bus >= 0) ? ai5_user_bus_gain(user_bus) : 1.0f;
+	if (mixer->muted || u_gain <= 0.0f) {
 		memset(mixer->data, 0, sizeof(float) * sample->length);
 		mixer->data_zeroed = true;
+	} else if (u_gain < 0.9995f) {
+		for (unsigned int i = 0; i < sample->length; i++) {
+			mixer->data[i] *= u_gain;
+		}
 	}
 
 	// set gain for fade

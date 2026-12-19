@@ -2,9 +2,12 @@ package io.github.elfhub
 
 import android.app.AlertDialog
 import android.app.Dialog
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
@@ -48,6 +51,40 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     private var skipNextResumeRefresh = false
     private var lastInstallingHere = false
     private var lastStyledChromeKey: String? = null
+    private var gameProcessExitReceiverRegistered = false
+
+    private val gameProcessExitReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == ElfRuntimeUtils.ACTION_GAME_PROCESS_EXITED &&
+                !isFinishing && !isDestroyed
+            ) {
+                refreshState()
+            }
+        }
+    }
+
+    private fun registerGameProcessExitReceiver() {
+        if (gameProcessExitReceiverRegistered) return
+        try {
+            val filter = IntentFilter(ElfRuntimeUtils.ACTION_GAME_PROCESS_EXITED)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(gameProcessExitReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(gameProcessExitReceiver, filter)
+            }
+            gameProcessExitReceiverRegistered = true
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterGameProcessExitReceiver() {
+        if (!gameProcessExitReceiverRegistered) return
+        gameProcessExitReceiverRegistered = false
+        try {
+            unregisterReceiver(gameProcessExitReceiver)
+        } catch (_: Throwable) {
+        }
+    }
 
     private val installListener: (InstallState) -> Unit = { st ->
         renderInstallState(st)
@@ -158,6 +195,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
     override fun onResume() {
         super.onResume()
         if (recreatingForTheme) return
+        registerGameProcessExitReceiver()
         InstallManager.addListener(installListener)
         AppStorage.addMigrationListener(migrationListener)
         renderMigrationState(AppStorage.migrationState)
@@ -187,6 +225,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         AppStorage.removeMigrationListener(migrationListener)
         dismissProgressDialog()
         dismissMigrationDialog()
+        unregisterGameProcessExitReceiver()
         super.onPause()
     }
 
@@ -198,6 +237,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         dismissProgressDialog()
         dismissMigrationDialog()
         dismissTrackedDialogs()
+        unregisterGameProcessExitReceiver()
         ioExecutor.shutdownNow()
         super.onDestroy()
     }
@@ -652,17 +692,18 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             return
         }
         if (gameRunning && runningId == g.entry.id) {
-            startGameActivityNow(g, root)
+            startGameActivityNow(g, root, clearTask = false)
             return
         }
         val saveDir = AppStorage.gameSaveDirPath(this, g.entry.id)
         WebDavSettingsDialog.syncBeforeLaunch(this, saveDir) {
             WebDavSaveSync.markGameSessionStarted(this, saveDir)
-            startGameActivityNow(g, root)
+            startGameActivityNow(g, root, clearTask = true)
         }
     }
 
-    internal fun buildGameLaunchIntent(g: InstalledGame, root: File): Intent {
+    @JvmOverloads
+    internal fun buildGameLaunchIntent(g: InstalledGame, root: File, clearTask: Boolean = false): Intent {
         val saveDir = AppStorage.gameSaveDirPath(this, g.entry.id)
         val effEngine = g.effectiveEngine(this)
         val effEncoding = g.effectiveEncoding(this)
@@ -676,7 +717,13 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         } else {
             ""
         }
+        val taskFlags = if (clearTask) {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        } else {
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
         return Intent(this, ElfGameActivity::class.java).apply {
+            addFlags(taskFlags)
             putExtra(ElfGameActivity.EXTRA_GAME_ID, g.entry.id)
             putExtra(ElfGameActivity.EXTRA_GAME_DIR, root.absolutePath)
             putExtra(ElfGameActivity.EXTRA_SAVE_DIR, saveDir.absolutePath)
@@ -688,9 +735,9 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
         }
     }
 
-    private fun startGameActivityNow(g: InstalledGame, root: File) {
+    private fun startGameActivityNow(g: InstalledGame, root: File, clearTask: Boolean = true) {
         AppSettings.setRunningGameIdSync(this, g.entry.id)
-        startActivity(buildGameLaunchIntent(g, root))
+        startActivity(buildGameLaunchIntent(g, root, clearTask = clearTask))
     }
 
     private fun showOtherGameRunningDialog(runningGameId: String, targetGame: InstalledGame, targetRoot: File) {
@@ -713,7 +760,7 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
                 ) { _, _ ->
                     if (ElfRuntimeUtils.isGameProcessRunning(this)) {
                         val resumeIntent = Intent(this, ElfGameActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                             putExtra(ElfGameActivity.EXTRA_GAME_ID, runningGameId)
                         }
                         startActivity(resumeIntent)
@@ -950,14 +997,20 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             AppSettings.ENCODING_CP936,
             AppSettings.ENCODING_UTF8
         )
-        val current = values.indexOf(AppSettings.getGameEncodingOverride(this, g.entry.id)).coerceAtLeast(0)
+        val currentValue = AppSettings.getGameEncodingOverride(this, g.entry.id)
+        val current = values.indexOf(currentValue).coerceAtLeast(0)
         trackDialog(
             AlertDialog.Builder(this)
                 .setTitle(R.string.encoding_dialog_title)
                 .setSingleChoiceItems(options, current) { dialog, which ->
-                    AppSettings.setGameEncodingOverride(this, g.entry.id, values[which])
+                    val chosen = values[which]
+                    val changed = chosen != currentValue
+                    AppSettings.setGameEncodingOverride(this, g.entry.id, chosen)
                     dialog.dismiss()
                     refreshState()
+                    if (changed) {
+                        GameRestartHint.showIfSameGameRunning(this, g.entry.id)
+                    }
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()
@@ -977,14 +1030,20 @@ class GameHubActivity : ThemedActivity(), GameAccentHost {
             AppSettings.ENGINE_AI6WIN,
             AppSettings.ENGINE_AI5WIN
         )
-        val current = values.indexOf(AppSettings.getGameEngineOverride(this, g.entry.id)).coerceAtLeast(0)
+        val currentValue = AppSettings.getGameEngineOverride(this, g.entry.id)
+        val current = values.indexOf(currentValue).coerceAtLeast(0)
         trackDialog(
             AlertDialog.Builder(this)
                 .setTitle(R.string.engine_dialog_title)
                 .setSingleChoiceItems(options, current) { dialog, which ->
-                    AppSettings.setGameEngineOverride(this, g.entry.id, values[which])
+                    val chosen = values[which]
+                    val changed = chosen != currentValue
+                    AppSettings.setGameEngineOverride(this, g.entry.id, chosen)
                     dialog.dismiss()
                     refreshState()
+                    if (changed) {
+                        GameRestartHint.showIfSameGameRunning(this, g.entry.id)
+                    }
                 }
                 .setNegativeButton(R.string.cancel, null)
                 .show()

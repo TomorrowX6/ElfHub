@@ -74,6 +74,34 @@ enum GameSettingsStore {
     static let defaultFontKey = "hub.defaultFont"
     static let favoritesKey = "hub.favorites"
     static let saveScreenshotToPhotosKey = "hub.saveScreenshotToPhotos"
+    static let floatingScreenshotEnabledKey = "hub.floatingScreenshotEnabled"
+    static let floatingScreenshotXKey = "hub.floatingScreenshotX"
+    static let floatingScreenshotYKey = "hub.floatingScreenshotY"
+
+    static func isFloatingScreenshotEnabled() -> Bool {
+        UserDefaults.standard.bool(forKey: floatingScreenshotEnabledKey)
+    }
+
+    static func setFloatingScreenshotEnabled(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: floatingScreenshotEnabledKey)
+    }
+
+    static func floatingScreenshotPosition() -> (x: Double, y: Double)? {
+        guard let rawX = UserDefaults.standard.object(forKey: floatingScreenshotXKey) as? NSNumber,
+              let rawY = UserDefaults.standard.object(forKey: floatingScreenshotYKey) as? NSNumber else {
+            return nil
+        }
+        let x = rawX.doubleValue
+        let y = rawY.doubleValue
+        guard x.isFinite, y.isFinite else { return nil }
+        return (min(max(x, 0.0), 1.0), min(max(y, 0.0), 1.0))
+    }
+
+    static func setFloatingScreenshotPosition(x: Double, y: Double) {
+        guard x.isFinite, y.isFinite else { return }
+        UserDefaults.standard.set(min(max(x, 0.0), 1.0), forKey: floatingScreenshotXKey)
+        UserDefaults.standard.set(min(max(y, 0.0), 1.0), forKey: floatingScreenshotYKey)
+    }
 
     private static func key(_ prefix: String, _ gameID: String) -> String {
         "\(prefix).\(gameID)"
@@ -192,6 +220,73 @@ enum GameSettingsStore {
         }
         UserDefaults.standard.set(Array(set).sorted(), forKey: favoritesKey)
         return nowFav
+    }
+}
+
+struct AudioMixerSettings: Codable, Equatable, Sendable {
+    var master: Int = 100
+    var bgm: Int = 100
+    var se: Int = 100
+    var voice: Int = 100
+    var masterMuted: Bool = false
+    var bgmMuted: Bool = false
+    var seMuted: Bool = false
+    var voiceMuted: Bool = false
+
+    static let `default` = AudioMixerSettings()
+
+    mutating func clamp() {
+        master = max(0, min(100, master))
+        bgm = max(0, min(100, bgm))
+        se = max(0, min(100, se))
+        voice = max(0, min(100, voice))
+    }
+}
+
+enum AudioMixerStore {
+    private static func storageKey(for gameID: String?) -> String {
+        if let gameID, !gameID.isEmpty {
+            return "game.audioMixer." + HubPaths.sanitizeSlug(gameID)
+        }
+        return "hub.audioMixer"
+    }
+
+    static func load(for gameID: String?) -> AudioMixerSettings {
+        if let data = UserDefaults.standard.data(forKey: storageKey(for: gameID)),
+           var decoded = try? JSONDecoder().decode(AudioMixerSettings.self, from: data) {
+            decoded.clamp()
+            return decoded
+        }
+        if gameID != nil {
+            return load(for: nil)
+        }
+        return .default
+    }
+
+    static func save(_ settings: AudioMixerSettings, for gameID: String?) {
+        var clean = settings
+        clean.clamp()
+        if let data = try? JSONEncoder().encode(clean) {
+            UserDefaults.standard.set(data, forKey: storageKey(for: gameID))
+            if gameID != nil {
+                UserDefaults.standard.set(data, forKey: storageKey(for: nil))
+            }
+        }
+    }
+
+    static func apply(_ settings: AudioMixerSettings) {
+        let buses: [(Int32, Int, Bool)] = [
+            (0, settings.master, settings.masterMuted),
+            (1, settings.bgm, settings.bgmMuted),
+            (2, settings.se, settings.seMuted),
+            (3, settings.voice, settings.voiceMuted)
+        ]
+        for (bus, pct, muted) in buses {
+            let gain = Float(max(0, min(100, pct))) / 100.0
+            let m: Int32 = muted ? 1 : 0
+            ai6_audio_set_user_bus(bus, gain, m)
+            mixer_set_user_bus(bus, gain, m)
+        }
     }
 }
 
@@ -596,6 +691,8 @@ final class GameLibrary: ObservableObject {
         let session = RuntimeGameSession(record: record, engine: engine)
         activeRuntimeSession = session
 
+        AudioMixerStore.apply(AudioMixerStore.load(for: record.id))
+        HubScreenAwake.beginGame()
         elfhub_ios_begin_game()
         elfhub_ios_set_runtime_callbacks(
             { window in
@@ -626,6 +723,7 @@ final class GameLibrary: ObservableObject {
         }
 
         elfhub_ios_end_game()
+        HubScreenAwake.endGame()
         session.detach()
         activeRuntimeSession = nil
 

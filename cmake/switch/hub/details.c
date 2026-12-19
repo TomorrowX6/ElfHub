@@ -9,6 +9,7 @@
 
 enum {
     ROW_PLAY = 0,
+    ROW_FAVORITE,
     ROW_GAME_FOLDER,
     ROW_SAVE_FOLDER,
     ROW_ENCODING,
@@ -89,6 +90,15 @@ static HubItem detail_item(const void *data, size_t index)
     switch (index) {
     case ROW_PLAY:
         return (HubItem){hub_tr("启动游戏", "ゲームを起動", "Launch Game"), hub_engines[game->engine].label};
+    case ROW_FAVORITE: {
+        bool fav = hub_is_favorite(ctx->app, game);
+        return (HubItem){
+            fav ? hub_tr("取消收藏", "お気に入り解除", "Unfavorite")
+                : hub_tr("加入收藏", "お気に入りに追加", "Add to Favorites"),
+            fav ? hub_tr("★ 已收藏", "★ お気に入り", "★ Favorited")
+                : hub_tr("未收藏", "未登録", "Not favorited")
+        };
+    }
     case ROW_GAME_FOLDER:
         return (HubItem){hub_tr("游戏目录", "ゲームフォルダー", "Game Folder"), hub_storage_label()};
     case ROW_SAVE_FOLDER:
@@ -226,6 +236,13 @@ static bool input(HubApp *app, size_t *focus, const HubGame *game, HubInput even
 
     if (*focus == ROW_PLAY) {
         hub_launch(app, game);
+    } else if (*focus == ROW_FAVORITE) {
+        if (hub_toggle_favorite(app, game)) {
+            bool fav = hub_is_favorite(app, game);
+            hub_toast(app, fav
+                      ? hub_tr("已添加到收藏 ★", "お気に入りに追加しました ★", "Added to Favorites ★")
+                      : hub_tr("已取消收藏", "お気に入りから削除しました", "Removed from Favorites"));
+        }
     } else if (*focus == ROW_GAME_FOLDER || *focus == ROW_SAVE_FOLDER) {
         char path[HUB_PATH_SIZE];
         bool is_game = (*focus == ROW_GAME_FOLDER);

@@ -76,13 +76,18 @@ internal fun Activity.requestSharedStorageAccess(): Boolean {
     }
 }
 
-internal fun Activity.createStorageOptions(publicSelected: Boolean, onSelection: (Boolean) -> Unit = {}): View =
+internal fun Activity.createStorageOptions(
+    publicSelected: Boolean,
+    onSelection: (Boolean) -> Unit = {},
+    onEditPublicDirectory: (() -> Unit)? = null
+): View =
     (layoutInflater.inflate(R.layout.storage_options, null) as ViewGroup).apply {
         val group = findViewById<RadioGroup>(R.id.storage_options)
         val benefits = findViewById<View>(R.id.storage_public_benefits)
         val drawbacks = findViewById<View>(R.id.storage_private_drawbacks)
-        findViewById<TextView>(R.id.storage_public_path).text =
-            getString(R.string.storage_path_directory, AppStorage.sharedStoragePath())
+        val publicPath = findViewById<TextView>(R.id.storage_public_path)
+        publicPath.text =
+            getString(R.string.storage_path_directory, AppStorage.sharedStoragePath(this@createStorageOptions))
         findViewById<TextView>(R.id.storage_private_path).text =
             getString(
                 R.string.storage_path_games_and_saves,
@@ -92,6 +97,13 @@ internal fun Activity.createStorageOptions(publicSelected: Boolean, onSelection:
         fun showDetails(usePublic: Boolean) {
             benefits.visibility = if (usePublic) View.VISIBLE else View.GONE
             drawbacks.visibility = if (usePublic) View.GONE else View.VISIBLE
+            publicPath.isEnabled = usePublic && onEditPublicDirectory != null
+            publicPath.alpha = if (publicPath.isEnabled) 1f else 0.45f
+        }
+        publicPath.setOnClickListener {
+            if (publicPath.isEnabled) {
+                onEditPublicDirectory?.invoke()
+            }
         }
         group.check(if (publicSelected) R.id.storage_option_public else R.id.storage_option_private)
         showDetails(publicSelected)
@@ -113,7 +125,9 @@ class OnboardingActivity : ThemedActivity() {
     private var publicSelected = true
     private var onlineEnabled = false
     private var awaitingPermission = false
+    private var pendingPublicStorageDirectoryAfterPermission = false
     private var disclaimer: AlertDialog? = null
+    private val publicStorageDirectoryDialogs = mutableListOf<AlertDialog>()
     private var welcomeAnimation: ValueAnimator? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -130,6 +144,8 @@ class OnboardingActivity : ThemedActivity() {
         publicSelected = savedInstanceState?.getBoolean("public_selected") ?: true
         onlineEnabled = savedInstanceState?.getBoolean("online_enabled") ?: AppSettings.isOnlineInstallEnabled(this)
         awaitingPermission = savedInstanceState?.getBoolean("awaiting_permission") ?: false
+        pendingPublicStorageDirectoryAfterPermission =
+            savedInstanceState?.getBoolean("pending_public_storage_dir_after_permission") ?: false
         showPage()
     }
 
@@ -139,11 +155,19 @@ class OnboardingActivity : ThemedActivity() {
         outState.putBoolean("public_selected", publicSelected)
         outState.putBoolean("online_enabled", onlineEnabled)
         outState.putBoolean("awaiting_permission", awaitingPermission)
+        outState.putBoolean(
+            "pending_public_storage_dir_after_permission",
+            pendingPublicStorageDirectoryAfterPermission
+        )
     }
 
     override fun onDestroy() {
         welcomeAnimation?.cancel()
         disclaimer?.dismiss()
+        for (dlg in publicStorageDirectoryDialogs) {
+            if (dlg.isShowing) runCatching { dlg.dismiss() }
+        }
+        publicStorageDirectoryDialogs.clear()
         super.onDestroy()
     }
 
@@ -161,12 +185,26 @@ class OnboardingActivity : ThemedActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == STORAGE_PERMISSION_REQUEST && awaitingPermission) finishStorageSelection()
+        if (requestCode == PublicStorageDirectoryUi.REQUEST_CODE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            PublicStorageDirectoryUi.handlePickedTreeUri(
+                activity = this,
+                uri = uri,
+                onTrackDialog = { publicStorageDirectoryDialogs.add(it) },
+                onApplied = { if (!isFinishing && !isDestroyed) showPage() }
+            )
+            return
+        }
+        if (requestCode == STORAGE_PERMISSION_REQUEST && awaitingPermission) {
+            handleStoragePermissionResult()
+        }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == STORAGE_PERMISSION_REQUEST && awaitingPermission) finishStorageSelection()
+        if (requestCode == STORAGE_PERMISSION_REQUEST && awaitingPermission) {
+            handleStoragePermissionResult()
+        }
     }
 
     override fun onResume() {
@@ -174,13 +212,55 @@ class OnboardingActivity : ThemedActivity() {
         if (recreatingForTheme) return
         if (awaitingPermission) {
             if (AppStorage.hasPermission(this)) {
-                finishStorageSelection()
+                handleStoragePermissionResult()
             } else {
+                pendingPublicStorageDirectoryAfterPermission = false
                 awaitingPermission = false
                 findViewById<Button>(R.id.onboarding_next)?.isEnabled = true
                 findViewById<Button>(R.id.onboarding_back)?.isEnabled = true
             }
         }
+    }
+
+    private fun handleStoragePermissionResult() {
+        if (!awaitingPermission) return
+        if (!pendingPublicStorageDirectoryAfterPermission) {
+            finishStorageSelection()
+            return
+        }
+        pendingPublicStorageDirectoryAfterPermission = false
+        awaitingPermission = false
+        showPage()
+        if (AppStorage.hasPermission(this)) {
+            showPublicStorageDirectoryOptions()
+        }
+    }
+
+    private fun editPublicStorageDirectory() {
+        if (isFinishing || isDestroyed) return
+        if (!AppStorage.hasPermission(this)) {
+            pendingPublicStorageDirectoryAfterPermission = true
+            awaitingPermission = true
+            findViewById<Button>(R.id.onboarding_next)?.isEnabled = false
+            findViewById<Button>(R.id.onboarding_back)?.isEnabled = false
+            if (!requestSharedStorageAccess()) {
+                pendingPublicStorageDirectoryAfterPermission = false
+                awaitingPermission = false
+                findViewById<Button>(R.id.onboarding_next)?.isEnabled = true
+                findViewById<Button>(R.id.onboarding_back)?.isEnabled = true
+            }
+            return
+        }
+        showPublicStorageDirectoryOptions()
+    }
+
+    private fun showPublicStorageDirectoryOptions() {
+        if (isFinishing || isDestroyed) return
+        PublicStorageDirectoryUi.showOptions(
+            activity = this,
+            onTrackDialog = { publicStorageDirectoryDialogs.add(it) },
+            onApplied = { if (!isFinishing && !isDestroyed) showPage() }
+        )
     }
 
     private fun finishStorageSelection() {
@@ -240,7 +320,11 @@ class OnboardingActivity : ThemedActivity() {
             1 -> {
                 content.addPageIcon(R.drawable.ic_folder_open)
                 content.addHeading(R.string.storage_location, R.string.onboarding_storage_intro)
-                content.addView(createStorageOptions(publicSelected) { publicSelected = it })
+                content.addView(createStorageOptions(
+                    publicSelected,
+                    onSelection = { publicSelected = it },
+                    onEditPublicDirectory = { editPublicStorageDirectory() }
+                ))
                 next.setText(R.string.ok)
                 next.setOnClickListener { confirmStorageSelection(next) }
             }
