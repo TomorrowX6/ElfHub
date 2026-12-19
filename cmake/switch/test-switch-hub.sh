@@ -782,7 +782,7 @@ int main(int argc, char **argv)
         /* switch/latest.json with standard fields + GitHub-style tag_name fallback */
         const char *mir =
             "{\"tag\":\"v1.1.28\",\"version\":\"1.1.28\","
-            "\"download_url\":\"https://elf.000.moe/switch/ElfHub-v1.1.28-switch.zip\","
+            "\"download_url\":\"https://elf.000.moe/store/files/switch/ElfHub-v1.1.28-switch.zip\","
             "\"sha256\":\"fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210\","
             "\"size\":9999,\"notes\":\"Mirror release notes\"}";
         assert(hub_update_parse_switch_mirror(mir, &rel));
@@ -793,7 +793,7 @@ int main(int argc, char **argv)
         assert(strcmp(rel.notes, "Mirror release notes") == 0);
 
         const char *mir_gh_tag =
-            "{\"tag_name\":\"v1.1.29\",\"download_url\":\"https://elf.000.moe/switch/ElfHub-Switch.zip\",\"size\":8888}";
+            "{\"tag_name\":\"v1.1.29\",\"download_url\":\"https://elf.000.moe/store/files/switch/ElfHub-Switch.zip\",\"size\":8888}";
         assert(hub_update_parse_switch_mirror(mir_gh_tag, &rel));
         assert(strcmp(rel.tag, "v1.1.29") == 0 && strcmp(rel.version, "1.1.29") == 0 && rel.has_asset);
 

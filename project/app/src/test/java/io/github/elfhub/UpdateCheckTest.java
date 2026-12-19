@@ -135,7 +135,7 @@ public class UpdateCheckTest {
 
         UpdateCheck.ReleaseInfo merged = UpdateCheck.INSTANCE.mergeFdroidMirror(parsed, fdroid);
         assertEquals(2, merged.getDownloadUrls().size());
-        assertEquals("https://elf.000.moe/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk",
+        assertEquals("https://elf.000.moe/store/files/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk",
                 merged.getDownloadUrls().get(0));
         assertTrue(merged.getDownloadUrls().get(1).startsWith("https://github.com/"));
         assertEquals(sha, merged.getSha256());
@@ -156,7 +156,7 @@ public class UpdateCheckTest {
         assertEquals("v1.1.26", fromStore.getTag());
         assertEquals("镜像中文日志", fromStore.getNotes());
         assertEquals(sha, fromStore.getSha256());
-        assertEquals("https://elf.000.moe/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk",
+        assertEquals("https://elf.000.moe/store/files/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk",
                 fromStore.getDownloadUrls().get(0));
         assertEquals("https://github.com/TomorrowX6/ElfHub/releases/download/v1.1.26/ElfHub-v1.1.26-arm64-v8a.apk",
                 fromStore.getDownloadUrls().get(1));
@@ -194,15 +194,15 @@ public class UpdateCheckTest {
         assertFalse(AppUpdater.isAllowedUpdateHost(null));
 
         assertTrue(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("https://elf.000.moe/fdroid/repo/ElfHub-v1.1.28-arm64-v8a.apk"), "elf.000.moe"));
+                new java.net.URL("https://elf.000.moe/store/files/fdroid/repo/ElfHub-v1.1.28-arm64-v8a.apk"), "elf.000.moe"));
         assertTrue(AppUpdater.isAllowedUpdateUrl(
                 new java.net.URL("https://objects.githubusercontent.com/asset.apk"), "github.com"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("https://user:pass@elf.000.moe/fdroid/repo/app.apk"), "elf.000.moe"));
+                new java.net.URL("https://user:pass@elf.000.moe/store/files/fdroid/repo/app.apk"), "elf.000.moe"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
                 new java.net.URL("https://github.com@evil.com/app.apk"), "github.com"));
         assertFalse(AppUpdater.isAllowedUpdateUrl(
-                new java.net.URL("http://elf.000.moe/fdroid/repo/app.apk"), "elf.000.moe"));
+                new java.net.URL("http://elf.000.moe/store/files/fdroid/repo/app.apk"), "elf.000.moe"));
     }
 
     @Test
@@ -301,7 +301,7 @@ public class UpdateCheckTest {
                 "ElfHub v1.1.26",
                 "In-app update release notes",
                 UpdateCheck.INSTANCE.releaseUrl("v1.1.26"),
-                Collections.singletonList("https://elf.000.moe/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk"),
+                Collections.singletonList("https://elf.000.moe/store/files/fdroid/repo/ElfHub-v1.1.26-arm64-v8a.apk"),
                 "ElfHub-v1.1.26-arm64-v8a.apk",
                 12_345_678L,
                 null

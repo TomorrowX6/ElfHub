@@ -9,8 +9,8 @@ on:
         description: 'Release tag to publish (leave empty for latest release)'
         required: false
         default: ''
-      bucket:
-        description: 'Override Cloudflare R2 bucket name (defaults to CF_R2_BUCKET secret/var or elf)'
+      hf_repo:
+        description: 'Override Hugging Face dataset repo (defaults to HF_STORE_REPO secret/var or Po00/elf-assets)'
         required: false
         default: ''
   # Reusable from release workflows because GITHUB_TOKEN releases do not fire the release event.
@@ -21,8 +21,8 @@ on:
         type: string
         required: false
         default: ''
-      bucket:
-        description: 'Override Cloudflare R2 bucket name (defaults to CF_R2_BUCKET secret/var or elf)'
+      hf_repo:
+        description: 'Override Hugging Face dataset repo (defaults to HF_STORE_REPO secret/var or Po00/elf-assets)'
         type: string
         required: false
         default: ''
@@ -44,23 +44,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check Cloudflare R2 credentials
+      - name: Check Hugging Face credentials
         id: creds
         env:
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          INPUT_BUCKET: ${{ inputs.bucket }}
-          SECRET_BUCKET: ${{ secrets.CF_R2_BUCKET }}
-          VAR_BUCKET: ${{ vars.CF_R2_BUCKET }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INPUT_REPO: ${{ inputs.hf_repo }}
+          SECRET_REPO: ${{ secrets.HF_STORE_REPO }}
+          VAR_REPO: ${{ vars.HF_STORE_REPO }}
         run: |
-          if [ -z "${CF_ACCOUNT_ID}" ] || [ -z "${CF_API_TOKEN}" ]; then
-            echo "::notice::CF_ACCOUNT_ID / CF_API_TOKEN secrets are not configured; skipping elf.000.moe update mirror sync."
+          if [ -z "${HF_TOKEN}" ]; then
+            echo "::notice::HF_TOKEN secret is not configured; skipping elf.000.moe Hugging Face store sync."
             echo "ready=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          BUCKET="${INPUT_BUCKET:-${SECRET_BUCKET:-${VAR_BUCKET:-elf}}}"
+          HF_REPO="${INPUT_REPO:-${SECRET_REPO:-${VAR_REPO:-Po00/elf-assets}}}"
           echo "ready=true" >> "$GITHUB_OUTPUT"
-          echo "bucket=${BUCKET}" >> "$GITHUB_OUTPUT"
+          echo "hf_repo=${HF_REPO}" >> "$GITHUB_OUTPUT"
 
       - name: Resolve target release
         if: steps.creds.outputs.ready == 'true'
@@ -122,7 +121,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Prepare Android build-tools & Pillow
+      - name: Prepare Android build-tools, Pillow & huggingface_hub
         if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -132,9 +131,7 @@ jobs:
             exit 1
           fi
           echo "${BT_DIR}" >> "$GITHUB_PATH"
-          if ! python3 -c "import PIL" 2>/dev/null; then
-            python3 -m pip install --quiet pillow
-          fi
+          python3 -m pip install --quiet pillow huggingface_hub
 
       - name: Download release assets
         if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
@@ -225,7 +222,7 @@ jobs:
             --release-notes "${NOTES}" \
             --apk "${APK_PATH}" \
             "${EXTRA_ARGS[@]}" \
-            --live-fdroid-index "https://elf.000.moe/fdroid/repo/index-v1.json" \
+            --live-fdroid-index "https://elf.000.moe/store/files/fdroid/repo/index-v1.json?fresh=1" \
             --out "${RUNNER_TEMP}/store_out"
           rm -f "${KS_PATH}"
 
@@ -233,20 +230,21 @@ jobs:
         if: always()
         run: rm -f "${RUNNER_TEMP}/fdroid-repo-keystore.p12"
 
-      - name: Upload mirrors to Cloudflare R2 (allowed prefixes only)
+      - name: Upload mirrors to Hugging Face Dataset (store/ prefix only)
         if: steps.creds.outputs.ready == 'true' && steps.rel.outputs.skip != 'true'
         env:
-          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
-          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
-          BUCKET: ${{ steps.creds.outputs.bucket }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          HF_REPO: ${{ steps.creds.outputs.hf_repo }}
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
-          python3 scripts/upload_store_r2.py \
+          python3 scripts/upload_store_hf.py \
             --dir "${RUNNER_TEMP}/store_out" \
-            --bucket "${BUCKET}" \
-            --workers 4 \
+            --repo "${HF_REPO}" \
+            --path-in-repo store \
             --allowed-prefix "fdroid/repo/" \
             --allowed-prefix "altstore/" \
             --allowed-prefix "switch/" \
+            --commit-message "Update ElfHub self-hosted stores for ${TAG}" \
             --skip-summary
 
       - name: Verify live elf.000.moe mirror endpoints
@@ -260,7 +258,7 @@ jobs:
           python3 - << 'PY'
           import datetime, email.utils, hashlib, http.client, json, math, os, time, urllib.error, urllib.parse, urllib.request
 
-          root = "https://elf.000.moe"
+          root = "https://elf.000.moe/store/files"
           tag = os.environ["TAG"]
           transient_codes = {408, 429, 500, 502, 503, 504}
 
@@ -299,7 +297,7 @@ jobs:
               last_err = None
               for attempt in range(1, retries + 1):
                   cb = f"{int(time.time())}-{attempt}"
-                  req = urllib.request.Request(f"{root}{path}?cb={cb}", headers={"User-Agent": "ElfHub-CI/1.0"})
+                  req = urllib.request.Request(f"{root}{path}?fresh=1&cb={cb}", headers={"User-Agent": "ElfHub-CI/1.0"})
                   try:
                       with urllib.request.urlopen(req, timeout=timeout) as r:
                           assert r.status == 200, f"{path} -> {r.status}"

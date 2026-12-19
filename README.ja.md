@@ -46,9 +46,9 @@
 
 | プラットフォーム | 動作環境 | パッケージ | ミラー / リポジトリ |
 | :--- | :--- | :--- | :--- |
-| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid：`https://elf.000.moe/fdroid/repo` |
-| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa`（未署名） | SideStore / AltStore：`https://elf.000.moe/altstore/source.json` |
-| **Nintendo Switch** | Atmosphere / hbmenu（タイトル乗っ取り・フルメモリモード） | `ElfHub-*-switch.zip`（3 NRO） | Switch ミラー：`https://elf.000.moe/switch/latest.json` |
+| **Android** | Android 8.0+ · `arm64-v8a` | `ElfHub-*-arm64-v8a.apk` | F-Droid：`https://elf.000.moe/store/files/fdroid/repo` |
+| **iOS / iPadOS** | iOS 15.0+ · `arm64` | `ElfHub-*-ios-unsigned.ipa`（未署名） | SideStore / AltStore：`https://elf.000.moe/store/files/altstore/source.json` |
+| **Nintendo Switch** | Atmosphere / hbmenu（タイトル乗っ取り・フルメモリモード） | `ElfHub-*-switch.zip`（3 NRO） | Switch ミラー：`https://elf.000.moe/store/files/switch/latest.json` |
 
 ## インストール・使い方ガイド
 
@@ -57,7 +57,7 @@
 <details>
 <summary><strong>Android インストール・使い方ガイド</strong></summary>
 
-1. **インストール**：[最新リリース](https://github.com/TomorrowX6/ElfHub/releases/latest)から `ElfHub-*-arm64-v8a.apk` を導入するか、F-Droid に `https://elf.000.moe/fdroid/repo` を追加して自動更新します。
+1. **インストール**：[最新リリース](https://github.com/TomorrowX6/ElfHub/releases/latest)から `ElfHub-*-arm64-v8a.apk` を導入するか、F-Droid に `https://elf.000.moe/store/files/fdroid/repo` を追加して自動更新します。
 2. **保存先のカスタマイズ（任意）**：「設定 → 保存先」で共有ストレージや任意の公開フォルダを指定できるほか、「外部ディレクトリを関連付け」で既存フォルダや SD カードから直接読み込めます。
 3. **導入とプレイ**：ホームの **`+`** からフォルダ・ZIP/RAR/7z/ISO/MDF を取り込みます。プレイ中のフローティングメニューからスキップ / オート、1x–4x 倍速、4 系統オーディオミキサー、AI リアルタイム翻訳、フローティング撮影ボタン、仮想パッド（**ABXY / BAYX** 切替）、画面常時点灯を利用できます。
 4. **セーブと同期**：「セーブ管理」でローカルバックアップやクロスプラットフォーム ZIP 入出力が行えるほか、設定から WebDAV クラウド同期を構成できます。
@@ -68,7 +68,7 @@
 <summary><strong>iOS / iPadOS インストール・使い方ガイド</strong></summary>
 
 1. **サイドロード導入（いずれかを選択）**：
-   - **SideStore / AltStore（推奨）**：ソース `https://elf.000.moe/altstore/source.json` を追加します（アプリ内アップデート画面から「SideStore / AltStore で更新」ボタンで直接開くことも可能です）。
+   - **SideStore / AltStore（推奨）**：ソース `https://elf.000.moe/store/files/altstore/source.json` を追加します（アプリ内アップデート画面から「SideStore / AltStore で更新」ボタンで直接開くことも可能です）。
    - **手動署名**：`ElfHub-*-ios-unsigned.ipa` をダウンロードし、TrollStore・Sideloadly または個人証明書で署名・導入します（個人 Apple ID の場合は「設定 → 一般 → VPN とデバイス管理」で証明書を信頼し、iOS 16+ ではデベロッパモードを有効にしてください）。
 2. **ゲームの導入**：ElfHub の **`+`** からフォルダ・圧縮書庫・ISO/MDF を取り込むか、「ファイル」アプリ / Finder で `この iPhone/iPad 内 → ElfHub → Games` へ配置します。
 3. **ゲーム内メニューと操作**：上部のフローティング `•••` ボタンからスキップ・オート・倍速・4 系統オーディオミキサー・画面常時点灯・フローティング撮影ボタン（写真アプリ保存対応）・仮想パッド（**ABXY / BAYX** 切替）・Bluetooth / MFi コントローラー振動を利用できます。オンライン導入時はバックグラウンド継続保護が有効になります。
