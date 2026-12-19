@@ -7,41 +7,33 @@
 #include "model.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
 
-static bool update_flag_path(char out[HUB_PATH_SIZE], const char *root)
+static bool update_disabled_path(char out[HUB_PATH_SIZE], const char *root)
 {
-    return hub_join(out, HUB_PATH_SIZE, root, "update-check.enabled");
+    return hub_join(out, HUB_PATH_SIZE, root, "update-check-disabled-v1");
 }
 
 bool hub_update_enabled(const char *root)
 {
     char path[HUB_PATH_SIZE];
-    if (!root || !update_flag_path(path, root))
+    if (!root || !update_disabled_path(path, root))
         return false;
-    FILE *f = fopen(path, "rb");
-    if (!f)
-        return false;
-    char buf[16] = {0};
-    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
-    fclose(f);
-    buf[n] = '\0';
-    return buf[0] == '1' || strncasecmp(buf, "true", 4) == 0;
+    return access(path, F_OK) != 0 && errno == ENOENT;
 }
 
 bool hub_update_set_enabled(const char *root, bool enabled)
 {
     char path[HUB_PATH_SIZE];
-    if (!root || !update_flag_path(path, root))
+    if (!root || !update_disabled_path(path, root))
         return false;
-    if (!enabled) {
-        (void)unlink(path);
-        return true;
-    }
+    if (enabled)
+        return unlink(path) == 0 || errno == ENOENT;
     return hub_mkdir_p(root) && hub_atomic_write_file(path, "1\n", 2);
 }
 
@@ -139,9 +131,13 @@ static void extract_sha256_field(const char *s, char out[65])
     out[0] = '\0';
     if (!s)
         return;
+    while (*s == ' ' || *s == '\t')
+        ++s;
     if (strncasecmp(s, "sha256:", 7) == 0)
         s += 7;
-    if (strlen(s) != 64)
+    while (*s == ' ' || *s == '\t')
+        ++s;
+    if (strlen(s) < 64)
         return;
     for (size_t i = 0; i < 64; ++i) {
         unsigned char c = (unsigned char)s[i];
@@ -149,7 +145,104 @@ static void extract_sha256_field(const char *s, char out[65])
             return;
         out[i] = (char)tolower(c);
     }
+    if (s[64] != '\0' && !isspace((unsigned char)s[64])) {
+        out[0] = '\0';
+        return;
+    }
     out[64] = '\0';
+}
+
+static void copy_notes_summary(const char *src, char out[512])
+{
+    out[0] = '\0';
+    if (!src)
+        return;
+    while (*src && (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n'))
+        ++src;
+    size_t w = 0;
+    while (*src && w + 1 < 512) {
+        if (*src == '\r') {
+            ++src;
+            continue;
+        }
+        out[w++] = *src++;
+    }
+    while (w > 0 && (out[w - 1] == ' ' || out[w - 1] == '\t' || out[w - 1] == '\n'))
+        --w;
+    out[w] = '\0';
+}
+
+static const char *path_basename(const char *p)
+{
+    if (!p)
+        return "";
+    const char *slash = strrchr(p, '/');
+    const char *bslash = strrchr(p, '\\');
+    const char *sep = slash > bslash ? slash : bslash;
+    return sep ? sep + 1 : p;
+}
+
+bool hub_update_parse_sha256sums(const char *text, const char *asset_name, char out[65])
+{
+    if (out)
+        out[0] = '\0';
+    if (!text || !asset_name || !*asset_name || !out)
+        return false;
+
+    const char *target_base = path_basename(asset_name);
+    const char *p = text;
+    while (*p) {
+        while (*p == '\r' || *p == '\n')
+            ++p;
+        const char *line = p;
+        while (*p && *p != '\r' && *p != '\n')
+            ++p;
+        size_t len = (size_t)(p - line);
+        while (len > 0 && (line[0] == ' ' || line[0] == '\t')) {
+            ++line;
+            --len;
+        }
+        while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t'))
+            --len;
+        if (len < 66 || line[0] == '#')
+            continue;
+
+        bool hex_ok = true;
+        char digest[65];
+        for (size_t i = 0; i < 64; ++i) {
+            unsigned char c = (unsigned char)line[i];
+            if (!isxdigit(c)) {
+                hex_ok = false;
+                break;
+            }
+            digest[i] = (char)tolower(c);
+        }
+        digest[64] = '\0';
+        if (!hex_ok || (line[64] != ' ' && line[64] != '\t'))
+            continue;
+
+        size_t pos = 64;
+        while (pos < len && (line[pos] == ' ' || line[pos] == '\t'))
+            ++pos;
+        if (pos < len && line[pos] == '*')
+            ++pos;
+        if (pos >= len)
+            continue;
+
+        char cand[256];
+        size_t clen = len - pos;
+        if (clen >= sizeof(cand))
+            clen = sizeof(cand) - 1;
+        memcpy(cand, line + pos, clen);
+        cand[clen] = '\0';
+
+        const char *cand_base = path_basename(cand);
+        if (strcasecmp(cand, asset_name) == 0 || strcasecmp(cand_base, target_base) == 0) {
+            memcpy(out, digest, 65);
+            return true;
+        }
+    }
+    return false;
 }
 
 bool hub_update_parse_github_release(const char *json, HubUpdateRelease *out)
@@ -166,18 +259,20 @@ bool hub_update_parse_github_release(const char *json, HubUpdateRelease *out)
     const char *tag = hub_json_get_string(root, "tag_name");
     const char *html = hub_json_get_string(root, "html_url");
     const char *commit = hub_json_get_string(root, "target_commitish");
+    const char *body = hub_json_get_string(root, "body");
     if (!tag || !*tag) {
         hub_json_free(root);
         return false;
     }
     snprintf(out->tag, sizeof(out->tag), "%s", tag);
     extract_version_from_tag(tag, out->version);
-    if (html && *html)
+    if (html && strncmp(html, "https://", 8) == 0)
         snprintf(out->html_url, sizeof(out->html_url), "%s", html);
     else
         snprintf(out->html_url, sizeof(out->html_url), "%s", ELFHUB_UPDATE_RELEASES_URL);
     if (commit && hub_update_valid_commit(commit))
         snprintf(out->commit, sizeof(out->commit), "%s", commit);
+    copy_notes_summary(body, out->notes);
 
     const HubJson *assets = hub_json_get(root, "assets");
     if (hub_json_is_array(assets)) {
@@ -188,6 +283,13 @@ bool hub_update_parse_github_release(const char *json, HubUpdateRelease *out)
             const char *url = hub_json_get_string(a, "browser_download_url");
             if (!name || !url || strncmp(url, "https://", 8) != 0)
                 continue;
+            if (!out->checksums_url[0] &&
+                (strcasecmp(name, "SHA256SUMS.txt") == 0 || strcasecmp(name, "SHA256SUMS") == 0)) {
+                snprintf(out->checksums_url, sizeof(out->checksums_url), "%s", url);
+                continue;
+            }
+            if (out->has_asset)
+                continue;
             if (!strcasestr_present(name, "switch") || !strcasestr_present(name, ".zip"))
                 continue;
             snprintf(out->asset_name, sizeof(out->asset_name), "%s", name);
@@ -197,7 +299,6 @@ bool hub_update_parse_github_release(const char *json, HubUpdateRelease *out)
                 out->size = sz;
             extract_sha256_field(hub_json_get_string(a, "digest"), out->sha256);
             out->has_asset = true;
-            break;
         }
     }
 
@@ -218,12 +319,22 @@ bool hub_update_parse_switch_mirror(const char *json, HubUpdateRelease *out)
 
     const char *ver = hub_json_get_string(root, "version");
     const char *tag = hub_json_get_string(root, "tag");
+    if (!tag || !*tag)
+        tag = hub_json_get_string(root, "tag_name");
     const char *commit = hub_json_get_string(root, "commit");
     const char *url = hub_json_get_string(root, "download_url");
-    if (!url)
+    if (!url || !*url)
+        url = hub_json_get_string(root, "downloadUrl");
+    if (!url || !*url)
         url = hub_json_get_string(root, "url");
     const char *asset = hub_json_get_string(root, "asset_name");
+    if (!asset || !*asset)
+        asset = hub_json_get_string(root, "filename");
     const char *sha = hub_json_get_string(root, "sha256");
+    const char *notes = hub_json_get_string(root, "notes");
+    if (!notes || !*notes)
+        notes = hub_json_get_string(root, "body");
+    const char *html = hub_json_get_string(root, "html_url");
 
     if (ver && *ver)
         snprintf(out->version, sizeof(out->version), "%s", ver);
@@ -235,11 +346,23 @@ bool hub_update_parse_switch_mirror(const char *json, HubUpdateRelease *out)
         extract_version_from_tag(out->tag, out->version);
     if (commit && hub_update_valid_commit(commit))
         snprintf(out->commit, sizeof(out->commit), "%s", commit);
-    snprintf(out->html_url, sizeof(out->html_url), "%s", ELFHUB_UPDATE_RELEASES_URL);
+    if (html && strncmp(html, "https://", 8) == 0)
+        snprintf(out->html_url, sizeof(out->html_url), "%s", html);
+    else
+        snprintf(out->html_url, sizeof(out->html_url), "%s", ELFHUB_UPDATE_RELEASES_URL);
+    copy_notes_summary(notes, out->notes);
+
     if (url && strncmp(url, "https://", 8) == 0) {
         snprintf(out->download_url, sizeof(out->download_url), "%s", url);
-        snprintf(out->asset_name, sizeof(out->asset_name), "%s",
-                 (asset && *asset) ? asset : "ElfHub-Switch.zip");
+        if (asset && *asset) {
+            snprintf(out->asset_name, sizeof(out->asset_name), "%s", asset);
+        } else {
+            const char *base = path_basename(url);
+            if (base && *base && strcasestr_present(base, ".zip"))
+                snprintf(out->asset_name, sizeof(out->asset_name), "%s", base);
+            else
+                snprintf(out->asset_name, sizeof(out->asset_name), "ElfHub-Switch.zip");
+        }
         out->has_asset = true;
     }
     uint64_t sz = 0;

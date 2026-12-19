@@ -994,8 +994,15 @@ object LinkedGameStorage {
             cleaned = cleaned.substring(1, cleaned.length - 1).trim()
         }
         if (cleaned.isEmpty() || cleaned.indexOf('\u0000') >= 0) return null
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
+            .trimEnd('/')
+            .ifEmpty { "/storage/emulated/0" }
         if (cleaned.startsWith("sdcard/", ignoreCase = true) || cleaned.equals("sdcard", ignoreCase = true)) {
-            cleaned = "/$cleaned"
+            cleaned = primaryRoot + cleaned.substring("sdcard".length)
+        } else if (cleaned.startsWith("/sdcard/", ignoreCase = true) ||
+            cleaned.equals("/sdcard", ignoreCase = true)
+        ) {
+            cleaned = primaryRoot + cleaned.substring("/sdcard".length)
         }
         if (!cleaned.startsWith("/")) return null
         return File(cleaned)

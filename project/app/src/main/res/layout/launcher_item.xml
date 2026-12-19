@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The row itself is the card; its background (accent wash + ripple) is set by the adapter. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/card_container"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -34,39 +35,55 @@
         android:layout_weight="1"
         android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/title"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="end"
-            android:maxLines="2"
-            android:textColor="@color/ui_text_primary"
-            android:textSize="17sp"
-            android:textStyle="bold" />
+            android:gravity="top"
+            android:orientation="horizontal">
 
-        <LinearLayout
+            <TextView
+                android:id="@+id/title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:textColor="@color/ui_text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <ImageView
+                android:id="@+id/favorite_star"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_marginStart="4dp"
+                android:layout_marginTop="2dp"
+                android:contentDescription="@string/action_favorite"
+                android:src="@drawable/ic_star_filled"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <io.github.elfhub.ChipFlowLayout
             android:id="@+id/badge_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="7dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            app:chipHorizontalSpacing="4dp"
+            app:chipVerticalSpacing="4dp">
 
             <TextView
                 android:id="@+id/status_badge"
-                style="@style/Widget.Launcher.Chip" />
+                style="@style/Widget.Launcher.Chip.Compact" />
 
             <TextView
                 android:id="@+id/engine_badge"
-                style="@style/Widget.Launcher.Chip"
-                android:layout_marginStart="6dp" />
+                style="@style/Widget.Launcher.Chip.Compact" />
 
             <TextView
                 android:id="@+id/translation_badge"
-                style="@style/Widget.Launcher.Chip"
-                android:layout_marginStart="6dp"
+                style="@style/Widget.Launcher.Chip.Compact"
                 android:visibility="gone" />
-        </LinearLayout>
+        </io.github.elfhub.ChipFlowLayout>
     </LinearLayout>
 
     <ImageView

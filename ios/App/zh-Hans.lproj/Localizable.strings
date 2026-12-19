@@ -241,6 +241,10 @@
 "pad.action.toggle_touch" = "开关虚拟按键";
 "pad.action.toggle_cursor" = "开关虚拟光标";
 "pad.action.screenshot" = "截取纯净画面";
+"pad.action.toggle_abxy" = "切换 ABXY / BAYX 布局";
+"pad.virtual_face_layout" = "虚拟按键布局";
+"pad.layout_abxy" = "ABXY (Xbox)";
+"pad.layout_bayx" = "BAYX (任天堂)";
 
 "pad.axis.none" = "禁用";
 "pad.axis.cursor" = "控制鼠标光标";
@@ -276,6 +280,16 @@
 "runtime.virtual_pad" = "虚拟按键";
 "runtime.screenshot" = "截图";
 "runtime.screenshot_saved" = "截图已保存";
+"runtime.floating_screenshot" = "显示悬浮一键截图按钮";
+"runtime.section_audio" = "音频混音器";
+"audio.master" = "主音量";
+"audio.bgm" = "背景音乐 (BGM)";
+"audio.se" = "音效 (SE)";
+"audio.voice" = "语音 (Voice)";
+"audio.mute" = "静音";
+"audio.unmute" = "取消静音";
+"audio.muted" = "已静音";
+"audio.reset" = "重置音频混音器";
 "runtime.speed" = "游戏倍速";
 "runtime.section_ai6_actions" = "AI6WIN 快捷功能";
 "runtime.backlog" = "文本回看";
@@ -298,6 +312,8 @@
 "settings.palette" = "主题配色";
 "settings.section_engine" = "引擎与操控";
 "settings.default_encoding" = "默认文本编码";
+"settings.keep_screen_on" = "游戏时保持屏幕常亮";
+"settings.floating_screenshot" = "显示悬浮一键截图按钮";
 "settings.save_screenshots_photos" = "截图同时保存到系统相册";
 "settings.section_online" = "在线与云同步";
 "settings.online_install" = "在线安装";
@@ -328,8 +344,31 @@
 "about.version" = "当前版本";
 "about.licenses" = "开源许可";
 "update.check" = "检查更新";
+"update.auto_check" = "启动时自动检查更新";
 "update.up_to_date" = "已是最新版本";
 "update.failed" = "检查失败";
 "update.available_title" = "发现新版本";
+"update.banner_title" = "ElfHub %@ 已发布。";
+"update.now" = "立即更新";
+"update.section_version" = "版本信息";
+"update.latest_version" = "最新版本";
+"update.package_size" = "安装包大小";
+"update.section_notes" = "更新内容";
+"update.notes_fallback" = "新版本已就绪，可通过 SideStore / AltStore 或下载 IPA 安装包完成更新。";
+"update.section_methods" = "更新方式";
+"update.open_sidestore" = "在 SideStore 中更新";
+"update.open_altstore" = "在 AltStore 中更新";
+"update.downloading_ipa" = "正在下载 IPA...";
+"update.download_share_ipa" = "下载并分享 IPA 安装包";
+"update.methods_footer" = "使用 SideStore / AltStore 可直接从 elf.000.moe 拉取更新；使用 TrollStore、LiveContainer 或其他签名工具可先下载 IPA 后分享安装。";
+"update.ipa_download_failed" = "IPA 下载或校验失败，请重试或前往 GitHub 发布页下载。";
 "update.open_release" = "前往 GitHub 发布页";
 "update.error_parse" = "无法解析 GitHub 发布信息。";
+"update.error_network" = "无法连接到更新服务器，请检查网络后重试。";
+
+/* 后台下载 */
+"bg.download_preparing" = "正在准备...";
+"bg.download_done" = "下载完成";
+"bg.download_failed" = "下载失败";
+"bg.download_paused" = "下载已暂停";
+"bg.download_paused_body" = "%@\n回到 ElfHub 继续下载。";

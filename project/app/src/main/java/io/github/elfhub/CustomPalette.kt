@@ -163,6 +163,7 @@ object CustomPalette {
     }
 
     fun applyToDialog(dialog: Dialog) {
+        HighRefreshRate.apply(dialog)
         val ctx = dialog.context
         val tokens = activeTokens(ctx) ?: return
         val window = dialog.window

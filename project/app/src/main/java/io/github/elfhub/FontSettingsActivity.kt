@@ -253,16 +253,16 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             getString(R.string.font_settings_applied, file.name)
         }
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
-        if (isCurrentGameRunning()) {
-            Toast.makeText(this, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
-        }
+        showRestartHintIfRunning()
     }
 
-    private fun isCurrentGameRunning(): Boolean {
-        if (!ElfRuntimeUtils.isGameProcessRunning(this)) return false
-        val runningId = AppSettings.getRunningGameId(this) ?: return true
-        val key = gameKey ?: return true
-        return runningId.equals(key, ignoreCase = true)
+    private fun showRestartHintIfRunning() {
+        val key = gameKey
+        if (key != null) {
+            GameRestartHint.showIfSameGameRunning(this, key)
+        } else {
+            GameRestartHint.showIfGameRunning(this)
+        }
     }
 
     private fun applyAccent() {
@@ -277,16 +277,13 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
 
     private fun startImportFonts() {
         if (importInProgress) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_IMPORT_FONTS)
-        } catch (_: Throwable) {
+        if (!DocumentPickerLauncher.launch(
+                activity = this,
+                requestCode = REQ_IMPORT_FONTS,
+                allowMultiple = true,
+                fallbackChooserTitle = getString(R.string.font_settings_import)
+            )
+        ) {
             Toast.makeText(
                 this, getString(R.string.font_settings_import_failed, getString(R.string.font_import_unsupported)),
                 Toast.LENGTH_LONG
@@ -342,9 +339,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
                         getString(R.string.font_settings_import_done, chosen.name),
                         Toast.LENGTH_SHORT
                     ).show()
-                    if (isCurrentGameRunning()) {
-                        Toast.makeText(this, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
-                    }
+                    showRestartHintIfRunning()
                 } else {
                     refreshList()
                 }
@@ -386,9 +381,7 @@ class FontSettingsActivity : ThemedActivity(), GameAccentHost {
             if (wasSelected) {
                 GameFontSettings.setSelectedFont(this@FontSettingsActivity, currentGameKey, null)
                 Toast.makeText(this@FontSettingsActivity, R.string.font_delete_in_use, Toast.LENGTH_SHORT).show()
-                if (isCurrentGameRunning()) {
-                    Toast.makeText(this@FontSettingsActivity, R.string.font_settings_restart_hint, Toast.LENGTH_LONG).show()
-                }
+                showRestartHintIfRunning()
             }
             refreshList()
         }

@@ -563,6 +563,11 @@ JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi6SendKey(JN
 JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi6Quit(JNIEnv *e, jclass c) {
     (void)e; (void)c; ai6_cmd_quit();
 }
+JNIEXPORT void JNICALL Java_io_github_elfhub_ElfEngineBridge_nativeAi6SetUserAudioBus(
+        JNIEnv *e, jclass c, jint bus, jfloat gain, jboolean muted) {
+    (void)e; (void)c;
+    ai6_audio_set_user_bus((int)bus, (float)gain, muted ? 1 : 0);
+}
 #endif
 
 static void compute_viewport(int out_w, int out_h, int log_w, int log_h, SDL_Rect *dst) {

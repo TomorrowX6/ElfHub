@@ -558,6 +558,37 @@ static void mix_channel(AudioChannel *ch, float gain, float *accum, size_t frame
     }
 }
 
+static _Atomic int g_ai6_user_permille[4] = { 1000, 1000, 1000, 1000 };
+static _Atomic int g_ai6_user_muted[4] = { 0, 0, 0, 0 };
+
+static inline float ai6_user_bus_gain(int bus) {
+    if (bus < 0 || bus >= 4) return 1.0f;
+    if (atomic_load_explicit(&g_ai6_user_muted[bus], memory_order_relaxed)) return 0.0f;
+    int pm = atomic_load_explicit(&g_ai6_user_permille[bus], memory_order_relaxed);
+    if (pm <= 0) return 0.0f;
+    if (pm >= 1000) return 1.0f;
+    return (float)pm * 0.001f;
+}
+
+void ai6_audio_set_user_bus(int bus, float linear_gain, int muted) {
+    if (bus < 0 || bus >= 4) return;
+    if (linear_gain < 0.0f) linear_gain = 0.0f;
+    if (linear_gain > 1.0f) linear_gain = 1.0f;
+    int pm = (int)(linear_gain * 1000.0f + 0.5f);
+    atomic_store_explicit(&g_ai6_user_permille[bus], pm, memory_order_relaxed);
+    atomic_store_explicit(&g_ai6_user_muted[bus], muted ? 1 : 0, memory_order_relaxed);
+}
+
+void ai6_audio_get_user_bus(int bus, float *gain_out, int *muted_out) {
+    if (bus < 0 || bus >= 4) {
+        if (gain_out) *gain_out = 1.0f;
+        if (muted_out) *muted_out = 0;
+        return;
+    }
+    if (gain_out) *gain_out = (float)atomic_load_explicit(&g_ai6_user_permille[bus], memory_order_relaxed) * 0.001f;
+    if (muted_out) *muted_out = atomic_load_explicit(&g_ai6_user_muted[bus], memory_order_relaxed) ? 1 : 0;
+}
+
 static void audio_callback(void *userdata, Uint8 *stream, int len) {
     Ai6Audio *a = (Ai6Audio *)userdata;
     if (!a || !stream || len <= 0) return;
@@ -572,10 +603,13 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
         memset(accum, 0, chunk * 2u * sizeof(float));
 
         /* Always advance channels even when muted (gain = 0.0f) so Auto Mode & wait loops finish */
-        mix_channel(&a->bgm, a->bgm_on ? a->bgm_vol : 0.0f, accum, chunk);
-        float se_gain = a->se_on ? a->se_vol : 0.0f;
+        float u_master = ai6_user_bus_gain(0);
+        float bgm_gain = (a->bgm_on ? a->bgm_vol : 0.0f) * u_master * ai6_user_bus_gain(1);
+        float se_gain = (a->se_on ? a->se_vol : 0.0f) * u_master * ai6_user_bus_gain(2);
+        float voice_gain = (a->voice_on ? a->voice_vol : 0.0f) * u_master * ai6_user_bus_gain(3);
+        mix_channel(&a->bgm, bgm_gain, accum, chunk);
         for (int i = 0; i < AI6_SE_CHANNELS; i++) mix_channel(&a->se[i], se_gain, accum, chunk);
-        mix_channel(&a->voice, a->voice_on ? a->voice_vol : 0.0f, accum, chunk);
+        mix_channel(&a->voice, voice_gain, accum, chunk);
 
         int16_t *dst = out + done * 2u;
         for (size_t i = 0; i < chunk * 2u; i++) {

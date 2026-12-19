@@ -93,12 +93,14 @@ object ElfEngineBridge {
     @JvmStatic external fun nativeAi6SaveScreenshot(path: String): Int
     @JvmStatic external fun nativeAi6SendKey(sdlKey: Int, down: Boolean)
     @JvmStatic external fun nativeAi6Quit()
+    @JvmStatic external fun nativeAi6SetUserAudioBus(bus: Int, gain: Float, muted: Boolean)
 
     // ---- AI5WIN JNI (libai5_engine.so) ----
     @JvmStatic external fun nativeAi5SendKey(sdlKey: Int, down: Boolean)
     @JvmStatic external fun nativeAi5ToggleSkip()
     @JvmStatic external fun nativeAi5Quit()
     @JvmStatic external fun nativeAi5SetEncoding(enc: Int)
+    @JvmStatic external fun nativeAi5SetUserAudioBus(bus: Int, gain: Float, muted: Boolean)
 
     // ---- Safe unified dispatchers ----
 
@@ -263,6 +265,26 @@ object ElfEngineBridge {
     fun setAi5EncodingSafe(enc: Int) {
         if (!engineReady || activeEngine != ElfEngine.AI5WIN) return
         runCatching { nativeAi5SetEncoding(enc) }
+    }
+
+    fun setUserAudioBusSafe(bus: Int, linearGain: Float, muted: Boolean) {
+        if (!engineReady) return
+        if (bus !in 0..3) return
+        val clampedGain = if (linearGain.isFinite()) linearGain.coerceIn(0f, 1f) else 1f
+        runCatching {
+            when (activeEngine) {
+                ElfEngine.AI6WIN -> nativeAi6SetUserAudioBus(bus, clampedGain, muted)
+                ElfEngine.AI5WIN -> nativeAi5SetUserAudioBus(bus, clampedGain, muted)
+            }
+        }
+    }
+
+    fun applyAudioMixerSafe(config: AudioMixerConfig) {
+        if (!engineReady) return
+        val c = config.clamped()
+        for (bus in AudioMixerDialog.BUS_MASTER..AudioMixerDialog.BUS_VOICE) {
+            setUserAudioBusSafe(bus, c.linearGainForBus(bus), c.isBusMuted(bus))
+        }
     }
 
     fun requestQuitSafe() {

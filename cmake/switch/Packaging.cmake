@@ -23,7 +23,8 @@ function(elfhub_switch_package target romfs engine_id display_name engine_macro)
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}"
     "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/hub"
     "${repo}/engine"
-    "${repo}/ai5_engine/compat")
+    "${repo}/ai5_engine/compat"
+    "${repo}/ai5_engine/ai5-sdl2/include")
   if(DEFINED ENV{DEVKITPRO})
     if(EXISTS "$ENV{DEVKITPRO}/portlibs/switch/include")
       target_include_directories(${target} PRIVATE "$ENV{DEVKITPRO}/portlibs/switch/include")
