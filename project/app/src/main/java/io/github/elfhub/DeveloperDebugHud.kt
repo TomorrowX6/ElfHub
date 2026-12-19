@@ -163,6 +163,10 @@ internal class DeveloperDebugHud(
         touchOverlayView?.observeTouch(event)
     }
 
+    fun setTemporarilyHidden(hidden: Boolean) {
+        rootContainer?.visibility = if (hidden) View.INVISIBLE else View.VISIBLE
+    }
+
     fun detach() {
         if (!attached) return
         attached = false

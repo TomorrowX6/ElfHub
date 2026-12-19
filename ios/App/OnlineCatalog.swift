@@ -123,6 +123,7 @@ final class OnlineCatalogStore: ObservableObject {
 
     private var activeTask: Task<Void, Never>?
     private var activeDownloadHandle: ActiveDownloadHandle?
+    private var activeBackgroundActivity: BackgroundActivity?
     private var pauseRequested = false
     private var cancelRequested = false
 
@@ -192,16 +193,26 @@ final class OnlineCatalogStore: ObservableObject {
         guard activeTask == nil else { return }
         let slug = HubPaths.sanitizeSlug(gameID)
         let manifestURLString = item(for: slug)?.manifestUrl
+        let displayTitle = ElfCatalog.byID[slug]?.localizedTitle() ?? item(for: slug)?.gameName ?? slug
         activeGameID = slug
         pauseRequested = false
         cancelRequested = false
         phase = .fetchingManifest
 
+        let bgActivity = BackgroundActivity(title: displayTitle) { [weak self] in
+            Task { @MainActor in
+                self?.pauseInstall()
+            }
+        }
+        activeBackgroundActivity = bgActivity
+
         activeTask = Task {
             defer {
                 self.activeDownloadHandle = nil
+                self.activeBackgroundActivity = nil
             }
             do {
+                bgActivity.update(fraction: nil, detail: hubText("online.fetching_manifest"))
                 let manifest = try await Self.fetchManifest(for: slug, manifestURL: manifestURLString)
                 let entries = manifest.baseEntries
                 guard !entries.isEmpty else { throw OnlineInstallerError.invalidManifest }
@@ -254,16 +265,20 @@ final class OnlineCatalogStore: ObservableObject {
                         handle: handle,
                         onProgress: { [weak self] fileTotalDone, fileSessionDone in
                             let overall = baseDone + fileTotalDone
+                            let clamped = min(overall, totalBytes)
                             let sessionTotal = baseSessionDone + fileSessionDone
                             let elapsed = max(0.2, Date().timeIntervalSince(startTime))
                             let speed = Int64(Double(sessionTotal) / elapsed)
+                            let frac: Double? = totalBytes > 0 ? Double(clamped) / Double(totalBytes) : nil
+                            let name = (entry.path as NSString).lastPathComponent
+                            bgActivity.update(fraction: frac, detail: "\(idx + 1)/\(entries.count) · \(name)")
                             Task { @MainActor in
                                 guard let self, !self.pauseRequested, !self.cancelRequested else { return }
                                 self.phase = .downloading(
                                     fileIndex: idx + 1,
                                     fileCount: entries.count,
-                                    currentFile: (entry.path as NSString).lastPathComponent,
-                                    doneBytes: min(overall, totalBytes),
+                                    currentFile: name,
+                                    doneBytes: clamped,
                                     totalBytes: totalBytes,
                                     speedBps: speed
                                 )
@@ -274,7 +289,10 @@ final class OnlineCatalogStore: ObservableObject {
                     sessionBytesPriorFiles += fileSessionBytes
 
                     try checkControl()
-                    phase = .verifying(currentFile: (entry.path as NSString).lastPathComponent)
+                    let verifyName = (entry.path as NSString).lastPathComponent
+                    phase = .verifying(currentFile: verifyName)
+                    bgActivity.update(fraction: totalBytes > 0 ? Double(min(doneBeforeCurrent + entry.size, totalBytes)) / Double(totalBytes) : nil,
+                                      detail: hubText("online.verifying", verifyName))
                     let actualSha = try await Task.detached(priority: .userInitiated) {
                         try Self.sha256File(partURL)
                     }.value
@@ -295,8 +313,11 @@ final class OnlineCatalogStore: ObservableObject {
                     try checkControl()
                     let zipName = zipURL.lastPathComponent
                     phase = .extracting(currentFile: zipName, doneBytes: 0, totalBytes: totalBytes)
+                    bgActivity.update(fraction: nil, detail: hubText("online.extracting", zipName))
                     try await Task.detached(priority: .userInitiated) { [weak self] in
                         _ = try LocalGameImporter.extractArchive(zipURL, to: stagingDir) { done, file in
+                            let frac: Double? = totalBytes > 0 ? min(1.0, Double(done) / Double(totalBytes)) : nil
+                            bgActivity.update(fraction: frac, detail: hubText("online.extracting", file))
                             Task { @MainActor in
                                 self?.phase = .extracting(currentFile: file, doneBytes: done, totalBytes: totalBytes)
                             }
@@ -325,6 +346,7 @@ final class OnlineCatalogStore: ObservableObject {
                 phase = .completed
                 activeGameID = nil
                 activeTask = nil
+                bgActivity.end(.succeeded)
                 onCompleted()
             } catch OnlineInstallerError.paused {
                 if case .downloading(_, _, _, let done, let total, _) = phase {
@@ -333,15 +355,18 @@ final class OnlineCatalogStore: ObservableObject {
                     phase = .paused(doneBytes: 0, totalBytes: 0)
                 }
                 activeTask = nil
+                bgActivity.end(.paused)
             } catch OnlineInstallerError.cancelled {
                 let stagingDir = HubPaths.gamesDir.appendingPathComponent(".staging_\(HubPaths.sanitizeSlug(slug))", isDirectory: true)
                 try? FileManager.default.removeItem(at: stagingDir)
                 phase = .idle
                 activeGameID = nil
                 activeTask = nil
+                bgActivity.end(.paused)
             } catch {
                 phase = .failed(error.localizedDescription)
                 activeTask = nil
+                bgActivity.end(.failed(error.localizedDescription))
             }
         }
     }
@@ -378,40 +403,63 @@ final class OnlineCatalogStore: ObservableObject {
         onStatus: @escaping (String) -> Void
     ) async throws -> Int {
         let slug = HubPaths.sanitizeSlug(gameID)
-        onStatus(hubText("mod.online_fetching"))
-        let manifest = try await fetchManifest(for: slug, manifestURL: manifestURL)
-        guard let patchEntry = manifest.cnPatchEntries.first else {
-            throw OnlineInstallerError.noCnPatchAvailable
+        let patchHandle = ActiveDownloadHandle()
+        let bgActivity = BackgroundActivity(title: hubText("mod.install_online_cn")) {
+            patchHandle.stop(reason: .paused)
         }
-        let tempDir = HubPaths.tempDir.appendingPathComponent("cnpatch_\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: tempDir) }
-
-        let partURL = tempDir.appendingPathComponent("patch.zip.part")
-        let zipURL = tempDir.appendingPathComponent("patch.zip")
-        let baseCdnRoot = downloadBaseURL(for: slug, manifestURL: manifestURL)
-        _ = try await downloadWithResume(
-            cdnRoot: baseCdnRoot,
-            entry: patchEntry,
-            partURL: partURL,
-            handle: nil,
-            onProgress: { done, _ in
-                onStatus(hubText("mod.online_downloading", HubPaths.formatBytes(done), HubPaths.formatBytes(patchEntry.size)))
+        do {
+            let fetchText = hubText("mod.online_fetching")
+            onStatus(fetchText)
+            bgActivity.update(fraction: nil, detail: fetchText)
+            let manifest = try await fetchManifest(for: slug, manifestURL: manifestURL)
+            guard let patchEntry = manifest.cnPatchEntries.first else {
+                throw OnlineInstallerError.noCnPatchAvailable
             }
-        )
-        onStatus(hubText("mod.online_verifying"))
-        let actualSha = try await Task.detached(priority: .userInitiated) {
-            try Self.sha256File(partURL)
-        }.value
-        guard actualSha.caseInsensitiveCompare(patchEntry.sha256) == .orderedSame else {
-            throw OnlineInstallerError.checksumMismatch(patchEntry.path)
+            let tempDir = HubPaths.tempDir.appendingPathComponent("cnpatch_\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tempDir) }
+
+            let partURL = tempDir.appendingPathComponent("patch.zip.part")
+            let zipURL = tempDir.appendingPathComponent("patch.zip")
+            let baseCdnRoot = downloadBaseURL(for: slug, manifestURL: manifestURL)
+            _ = try await downloadWithResume(
+                cdnRoot: baseCdnRoot,
+                entry: patchEntry,
+                partURL: partURL,
+                handle: patchHandle,
+                onProgress: { done, _ in
+                    let status = hubText("mod.online_downloading", HubPaths.formatBytes(done), HubPaths.formatBytes(patchEntry.size))
+                    let frac: Double? = patchEntry.size > 0 ? min(1.0, Double(done) / Double(patchEntry.size)) : nil
+                    bgActivity.update(fraction: frac, detail: status)
+                    onStatus(status)
+                }
+            )
+            let verifyText = hubText("mod.online_verifying")
+            onStatus(verifyText)
+            bgActivity.update(fraction: 1.0, detail: verifyText)
+            let actualSha = try await Task.detached(priority: .userInitiated) {
+                try Self.sha256File(partURL)
+            }.value
+            guard actualSha.caseInsensitiveCompare(patchEntry.sha256) == .orderedSame else {
+                throw OnlineInstallerError.checksumMismatch(patchEntry.path)
+            }
+            try FileManager.default.moveItem(at: partURL, to: zipURL)
+            try? FileManager.default.removeItem(at: partURL.appendingPathExtension("etag"))
+            let applyText = hubText("mod.online_applying")
+            onStatus(applyText)
+            bgActivity.update(fraction: nil, detail: applyText)
+            let count = try await Task.detached(priority: .userInitiated) {
+                try ModManager.applyPatchArchive(zipURL, to: gameRoot)
+            }.value
+            bgActivity.end(.succeeded)
+            return count
+        } catch OnlineInstallerError.paused {
+            bgActivity.end(.paused)
+            throw OnlineInstallerError.paused
+        } catch {
+            bgActivity.end(.failed(error.localizedDescription))
+            throw error
         }
-        try FileManager.default.moveItem(at: partURL, to: zipURL)
-        try? FileManager.default.removeItem(at: partURL.appendingPathExtension("etag"))
-        onStatus(hubText("mod.online_applying"))
-        return try await Task.detached(priority: .userInitiated) {
-            try ModManager.applyPatchArchive(zipURL, to: gameRoot)
-        }.value
     }
 
     // MARK: - Network Helpers

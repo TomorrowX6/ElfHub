@@ -46,6 +46,7 @@ class GamepadConfigController(
 
     private var perGameMode: Boolean = GamepadBridge.hasPerGameOverride(uiCtx, normalizedKey)
     private var draft: GamepadProfile = GamepadBridge.loadProfile(uiCtx, normalizedKey)
+    private var virtualAbxyNintendoDraft: Boolean = GamepadBridge.loadVirtualAbxyNintendoLayout(uiCtx)
     private var dirty: Boolean = false
     private var syncingUi: Boolean = false
 
@@ -64,6 +65,7 @@ class GamepadConfigController(
 
     private var vpadEnabledSwitch: Switch? = null
     private var physEnabledSwitch: Switch? = null
+    private var virtualAbxySwitch: Switch? = null
     private var swapAbXySwitch: Switch? = null
     private var hapticSwitch: Switch? = null
 
@@ -102,11 +104,13 @@ class GamepadConfigController(
     fun reloadFromStorage() {
         perGameMode = GamepadBridge.hasPerGameOverride(uiCtx, normalizedKey)
         draft = GamepadBridge.loadProfile(uiCtx, normalizedKey)
+        virtualAbxyNintendoDraft = GamepadBridge.loadVirtualAbxyNintendoLayout(uiCtx)
         markDirty(false)
         refreshAllUi()
     }
 
     fun saveAndApply(): GamepadProfile {
+        GamepadBridge.saveVirtualAbxyNintendoLayout(uiCtx, virtualAbxyNintendoDraft)
         val saved = GamepadBridge.saveProfile(uiCtx, draft, normalizedKey, perGameMode)
         draft = saved
         GamepadBridge.syncProfileToNative(saved)
@@ -119,6 +123,7 @@ class GamepadConfigController(
         // Only reset the draft; the per-game / global file is written on save, in the
         // current scope, so cancelling the dialog loses nothing.
         draft = GamepadProfile()
+        virtualAbxyNintendoDraft = false
         markDirty(true)
         refreshAllUi()
     }
@@ -278,7 +283,16 @@ class GamepadConfigController(
             addView(presetRow)
 
             addDivider(this)
-            swapAbXySwitch = addSwitchRow(this, "A↔B  X↔Y", tr("Switch 布局互换", "Switch配列", "Switch layout")) { checked ->
+            virtualAbxySwitch = addSwitchRow(
+                this,
+                tr("虚拟按键 BAYX 布局", "仮想パッド BAYX 配置", "Virtual Pad BAYX Layout"),
+                tr("切换虚拟手柄 ABXY / 任天堂 BAYX 布局", "仮想パッドの ABXY / 任天堂 BAYX を切替", "Switch virtual pad between Xbox (ABXY) and Nintendo (BAYX)")
+            ) { checked ->
+                virtualAbxyNintendoDraft = checked
+                markDirty(true)
+            }
+            addDivider(this)
+            swapAbXySwitch = addSwitchRow(this, "A↔B  X↔Y", tr("实体手柄 Switch 布局互换", "物理パッド Switch配列", "Physical pad Switch layout")) { checked ->
                 draft = draft.copy(physical = draft.physical.copy(swapAbXy = checked))
                 markDirty(true)
             }
@@ -511,6 +525,7 @@ class GamepadConfigController(
 
         vpadEnabledSwitch?.isChecked = draft.virtual.enabled
         physEnabledSwitch?.isChecked = draft.physical.enabled
+        virtualAbxySwitch?.isChecked = virtualAbxyNintendoDraft
         swapAbXySwitch?.isChecked = draft.physical.swapAbXy
         hapticSwitch?.isChecked = draft.virtual.hapticFeedback
 

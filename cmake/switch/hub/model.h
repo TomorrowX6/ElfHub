@@ -104,6 +104,38 @@ typedef enum {
     HUB_ENCODING_COUNT = 4
 } HubTextEncoding;
 
+typedef enum {
+    HUB_FILTER_ALL = 0,
+    HUB_FILTER_FAVORITES = 1,
+    HUB_FILTER_INSTALLED = 2,
+    HUB_FILTER_COUNT = 3
+} HubLibraryFilter;
+
+typedef enum {
+    HUB_VSYNC_AUTO = 0,
+    HUB_VSYNC_ON = 1,
+    HUB_VSYNC_OFF = 2,
+    HUB_VSYNC_COUNT = 3
+} HubVsyncMode;
+
+enum {
+    HUB_AUDIO_BUS_MASTER = 0,
+    HUB_AUDIO_BUS_BGM = 1,
+    HUB_AUDIO_BUS_SE = 2,
+    HUB_AUDIO_BUS_VOICE = 3,
+    HUB_AUDIO_BUS_COUNT = 4
+};
+
+typedef struct {
+    int volume_pct[HUB_AUDIO_BUS_COUNT]; /* 0..100 */
+    unsigned mute_mask;                  /* bit i => bus i muted */
+} HubAudioMixerConfig;
+
+typedef struct {
+    char **ids;
+    size_t count;
+} HubFavorites;
+
 typedef struct {
     unsigned bg_top;
     unsigned bg_bottom;
@@ -125,6 +157,10 @@ typedef struct {
     HubTheme theme;
     HubPalette palette;
     HubTextEncoding default_encoding;
+    HubLibraryFilter filter;
+    HubVsyncMode vsync_mode;
+    int target_fps; /* 0 = Auto, 30, 60 */
+    HubAudioMixerConfig audio;
 } HubSettings;
 
 typedef struct {
@@ -185,9 +221,20 @@ const char *hub_nro_dir(void);
 bool hub_nro_path(char out[HUB_PATH_SIZE], const char *filename);
 
 /* Global settings */
+void hub_audio_mixer_defaults(HubAudioMixerConfig *cfg);
+void hub_audio_mixer_normalize(HubAudioMixerConfig *cfg);
+const char *hub_vsync_name(HubVsyncMode mode);
+const char *hub_filter_name(HubLibraryFilter filter);
 void hub_settings_defaults(HubSettings *settings);
 bool hub_settings_load(const char *root, HubSettings *settings);
 bool hub_settings_save(const char *root, const HubSettings *settings);
+
+/* Favorites persistence */
+bool hub_favorites_load(const char *root, HubFavorites *favs);
+bool hub_favorites_save(const char *root, const HubFavorites *favs);
+void hub_favorites_free(HubFavorites *favs);
+bool hub_favorites_contains(const HubFavorites *favs, const char *instance_id);
+bool hub_favorites_toggle(const char *root, HubFavorites *favs, const char *instance_id);
 
 /* Language & translation */
 void hub_language_apply(HubLanguage setting, int system_lang);

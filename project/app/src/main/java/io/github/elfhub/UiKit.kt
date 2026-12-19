@@ -149,6 +149,7 @@ internal object UiKit {
     }
 
     fun tintAlertDialog(dialog: AlertDialog, accent: Int): AlertDialog {
+        HighRefreshRate.apply(dialog)
         val ctx = dialog.context
         val onColor = accentOnSurface(ctx, accent)
         val disabledColor = ctx.getColor(R.color.ui_text_disabled)

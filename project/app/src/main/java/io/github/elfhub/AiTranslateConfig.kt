@@ -144,6 +144,37 @@ object AiTranslateConfig {
         )
     )
 
+    /**
+     * Default translation target derived from the app's current effective language setting:
+     * zh-Hant/TW/HK/MO -> 繁體中文, zh -> 简体中文, ja -> 日本語, everything else -> English
+     * (matching Android's default res/values/strings.xml).
+     */
+    fun defaultTargetLanguageForLocale(locale: Locale): String =
+        when (locale.language.lowercase(Locale.ROOT)) {
+            "zh" -> if (locale.country.uppercase(Locale.ROOT) in setOf("TW", "HK", "MO") ||
+                locale.script.equals("Hant", ignoreCase = true)
+            ) "繁體中文" else "简体中文"
+            "ja" -> "日本語"
+            else -> "English"
+        }
+
+    fun defaultTargetLanguage(context: Context): String =
+        defaultTargetLanguageForLocale(AppSettings.resolveLocale(context))
+
+    fun effectiveTargetLanguage(context: Context, rawTargetLanguage: String?): String =
+        rawTargetLanguage?.trim()?.takeIf { it.isNotEmpty() } ?: defaultTargetLanguage(context)
+
+    @JvmOverloads
+    fun effectiveTargetLanguage(context: Context, config: GlobalConfig, gameKey: String? = null): String {
+        val game = config.forGame(gameKey)
+        return game.targetLanguageOverride.trim()
+            .ifEmpty { config.targetLanguage.trim() }
+            .ifEmpty { defaultTargetLanguage(context) }
+    }
+
+    fun effectiveTargetLanguage(context: Context): String =
+        effectiveTargetLanguage(context, load(context))
+
     val TARGET_LANGUAGE_OPTIONS: List<String> = listOf(
         "简体中文",
         "繁體中文",
@@ -174,7 +205,7 @@ object AiTranslateConfig {
         val apiBaseUrl: String = DEFAULT_BASE_URL,
         val apiKey: String = "",
         val model: String = DEFAULT_MODEL,
-        val targetLanguage: String = DEFAULT_TARGET_LANG,
+        val targetLanguage: String = "",
         val contextTurns: Int = DEFAULT_CONTEXT_TURNS,
         val timeoutSeconds: Int = DEFAULT_TIMEOUT_SECONDS,
         val temperature: Double = DEFAULT_TEMPERATURE,
@@ -193,8 +224,20 @@ object AiTranslateConfig {
             return games[norm] ?: GameSettings()
         }
 
-        fun effectiveForGame(gameKey: String?): EffectiveConfig {
+        @JvmOverloads
+        fun effectiveTargetLanguage(context: Context, gameKey: String? = null): String =
+            AiTranslateConfig.effectiveTargetLanguage(context, this, gameKey)
+
+        fun effectiveForGame(context: Context, gameKey: String?): EffectiveConfig =
+            effectiveForGame(gameKey, defaultTargetLanguage(context))
+
+        @JvmOverloads
+        fun effectiveForGame(
+            gameKey: String?,
+            fallbackTargetLanguage: String = DEFAULT_TARGET_LANG
+        ): EffectiveConfig {
             val game = forGame(gameKey)
+            val fallback = fallbackTargetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG }
             return EffectiveConfig(
                 revision = revision,
                 gameKey = normalizeGameKey(gameKey).orEmpty(),
@@ -205,7 +248,7 @@ object AiTranslateConfig {
                 model = model.trim(),
                 sourceLanguage = game.sourceLanguage.trim().ifEmpty { SOURCE_AUTO },
                 targetLanguage = game.targetLanguageOverride.trim()
-                    .ifEmpty { targetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG } },
+                    .ifEmpty { targetLanguage.trim().ifEmpty { fallback } },
                 glossary = game.glossary.trim(),
                 customPrompt = game.customPrompt.trim(),
                 contextTurns = contextTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
@@ -444,7 +487,7 @@ object AiTranslateConfig {
             apiBaseUrl = config.apiBaseUrl.trim(),
             apiKey = config.apiKey.trim(),
             model = config.model.trim(),
-            targetLanguage = config.targetLanguage.trim().ifEmpty { DEFAULT_TARGET_LANG },
+            targetLanguage = config.targetLanguage.trim(),
             contextTurns = config.contextTurns.coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
             prefetchCount = config.prefetchCount.coerceIn(MIN_PREFETCH_COUNT, MAX_PREFETCH_COUNT),
             timeoutSeconds = config.timeoutSeconds.coerceIn(MIN_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS),
@@ -565,7 +608,7 @@ object AiTranslateConfig {
             apiBaseUrl = root.optString("apiBaseUrl", DEFAULT_BASE_URL),
             apiKey = root.optString("apiKey", ""),
             model = root.optString("model", DEFAULT_MODEL),
-            targetLanguage = root.optString("targetLanguage", DEFAULT_TARGET_LANG).ifBlank { DEFAULT_TARGET_LANG },
+            targetLanguage = root.optString("targetLanguage", "").trim(),
             contextTurns = root.optInt("contextTurns", DEFAULT_CONTEXT_TURNS)
                 .coerceIn(MIN_CONTEXT_TURNS, MAX_CONTEXT_TURNS),
             timeoutSeconds = root.optInt("timeoutSeconds", DEFAULT_TIMEOUT_SECONDS)

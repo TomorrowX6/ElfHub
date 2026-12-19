@@ -468,6 +468,38 @@ static void run_check_worker(void)
         }
     }
 
+    /* Resolve SHA-256 digest via SHA256SUMS.txt or mirror metadata if not already embedded. */
+    if (parsed && rel.has_asset && !rel.sha256[0] && !upd_is_stopping(NULL)) {
+        char sums_url[512] = {0};
+        if (rel.checksums_url[0]) {
+            snprintf(sums_url, sizeof(sums_url), "%s", rel.checksums_url);
+        } else if (rel.tag[0]) {
+            snprintf(sums_url, sizeof(sums_url),
+                     "%s/download/%s/SHA256SUMS.txt", ELFHUB_UPDATE_RELEASES_URL, rel.tag);
+        }
+        if (sums_url[0]) {
+            OnlineTransfer sum_tx = {.stopping = upd_is_stopping};
+            char *sums_body = NULL;
+            if (online_fetch_url_text(sums_url, 64 * 1024, &sums_body, &sum_tx)) {
+                (void)hub_update_parse_sha256sums(sums_body, rel.asset_name, rel.sha256);
+                free(sums_body);
+            }
+        }
+        if (!rel.sha256[0] && !upd_is_stopping(NULL)) {
+            OnlineTransfer mir_tx = {.stopping = upd_is_stopping};
+            char *mir_body = NULL;
+            if (online_fetch_url_text(ELFHUB_UPDATE_MIRROR_URL, 64 * 1024, &mir_body, &mir_tx)) {
+                HubUpdateRelease mir;
+                if (hub_update_parse_switch_mirror(mir_body, &mir) &&
+                    hub_update_compare_semver(rel.version, mir.version) == 0 &&
+                    mir.sha256[0]) {
+                    snprintf(rel.sha256, sizeof(rel.sha256), "%s", mir.sha256);
+                }
+                free(mir_body);
+            }
+        }
+    }
+
     pthread_mutex_lock(&g_upd_mu);
     if (g_upd_stop) {
         g_upd_state = UPD_IDLE;

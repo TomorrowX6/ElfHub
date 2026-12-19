@@ -5,14 +5,20 @@ struct RuntimeGameMenuView: View {
     let engine: ElfEngine
     let initialState: RuntimeHUDState
     let onToggleVirtualPad: () -> Bool
+    let onToggleAbxyLayout: () -> Bool
+    let onToggleFloatingScreenshot: (Bool) -> Void
     let onScreenshot: () -> Void
     let onDismiss: () -> Void
     let onExitGame: () -> Void
 
+    @AppStorage(HubScreenAwake.storageKey) private var keepScreenOn = true
     @State private var skipActive: Bool
     @State private var autoActive: Bool
     @State private var speedMult: Int
     @State private var virtualPadEnabled: Bool
+    @State private var virtualNintendoLayout: Bool
+    @State private var floatingScreenshotEnabled: Bool
+    @State private var mixer: AudioMixerSettings
     @State private var showTouchGuide = false
     @State private var showExitConfirm = false
     @State private var showTitleConfirm = false
@@ -22,7 +28,11 @@ struct RuntimeGameMenuView: View {
         engine: ElfEngine,
         initialState: RuntimeHUDState,
         virtualPadEnabled: Bool,
+        virtualNintendoLayout: Bool,
+        floatingScreenshotEnabled: Bool,
         onToggleVirtualPad: @escaping () -> Bool,
+        onToggleAbxyLayout: @escaping () -> Bool,
+        onToggleFloatingScreenshot: @escaping (Bool) -> Void,
         onScreenshot: @escaping () -> Void,
         onDismiss: @escaping () -> Void,
         onExitGame: @escaping () -> Void
@@ -31,6 +41,8 @@ struct RuntimeGameMenuView: View {
         self.engine = engine
         self.initialState = initialState
         self.onToggleVirtualPad = onToggleVirtualPad
+        self.onToggleAbxyLayout = onToggleAbxyLayout
+        self.onToggleFloatingScreenshot = onToggleFloatingScreenshot
         self.onScreenshot = onScreenshot
         self.onDismiss = onDismiss
         self.onExitGame = onExitGame
@@ -38,6 +50,9 @@ struct RuntimeGameMenuView: View {
         _autoActive = State(initialValue: initialState.autoActive)
         _speedMult = State(initialValue: initialState.speedMult)
         _virtualPadEnabled = State(initialValue: virtualPadEnabled)
+        _virtualNintendoLayout = State(initialValue: virtualNintendoLayout)
+        _floatingScreenshotEnabled = State(initialValue: floatingScreenshotEnabled)
+        _mixer = State(initialValue: AudioMixerStore.load(for: record.id))
     }
 
     var body: some View {
@@ -104,6 +119,58 @@ struct RuntimeGameMenuView: View {
                         }
                         .padding(.vertical, 4)
                     }
+
+                    Toggle(hubText("settings.keep_screen_on"), isOn: $keepScreenOn)
+                        .onChange(of: keepScreenOn) { enabled in
+                            HubScreenAwake.applyEnabled(enabled)
+                        }
+
+                    Toggle(hubText("runtime.floating_screenshot"), isOn: $floatingScreenshotEnabled)
+                        .onChange(of: floatingScreenshotEnabled) { enabled in
+                            GameSettingsStore.setFloatingScreenshotEnabled(enabled)
+                            onToggleFloatingScreenshot(enabled)
+                        }
+
+                    if virtualPadEnabled {
+                        HStack {
+                            Text(hubText("pad.virtual_face_layout"))
+                            Spacer()
+                            Button(virtualNintendoLayout ? hubText("pad.layout_bayx") : hubText("pad.layout_abxy")) {
+                                virtualNintendoLayout = onToggleAbxyLayout()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                    }
+                }
+
+                Section(hubText("runtime.section_audio")) {
+                    audioBusRow(
+                        title: hubText("audio.master"),
+                        volume: $mixer.master,
+                        muted: $mixer.masterMuted
+                    )
+                    audioBusRow(
+                        title: hubText("audio.bgm"),
+                        volume: $mixer.bgm,
+                        muted: $mixer.bgmMuted
+                    )
+                    audioBusRow(
+                        title: hubText("audio.se"),
+                        volume: $mixer.se,
+                        muted: $mixer.seMuted
+                    )
+                    audioBusRow(
+                        title: hubText("audio.voice"),
+                        volume: $mixer.voice,
+                        muted: $mixer.voiceMuted
+                    )
+                    Button {
+                        mixer = .default
+                        persistAndApplyMixer()
+                    } label: {
+                        Label(hubText("audio.reset"), systemImage: "arrow.counterclockwise")
+                    }
+                    .disabled(mixer == .default)
                 }
 
                 if engine == .ai6win {
@@ -198,6 +265,51 @@ struct RuntimeGameMenuView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func persistAndApplyMixer() {
+        AudioMixerStore.save(mixer, for: record.id)
+        AudioMixerStore.apply(mixer)
+    }
+
+    private func audioBusRow(title: String, volume: Binding<Int>, muted: Binding<Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Button {
+                    muted.wrappedValue.toggle()
+                    persistAndApplyMixer()
+                } label: {
+                    Image(systemName: muted.wrappedValue ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .foregroundColor(muted.wrappedValue ? HubTheme.danger : HubTheme.primary)
+                        .frame(width: 24)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(muted.wrappedValue ? hubText("audio.unmute") : hubText("audio.mute"))
+
+                Text(title)
+                    .font(.subheadline)
+                Spacer()
+                Text(muted.wrappedValue ? hubText("audio.muted") : "\(volume.wrappedValue)%")
+                    .font(.caption.monospacedDigit())
+                    .foregroundColor(muted.wrappedValue ? HubTheme.danger : HubTheme.secondary)
+            }
+            Slider(
+                value: Binding(
+                    get: { Double(volume.wrappedValue) },
+                    set: { newValue in
+                        let rounded = Int((newValue / 5.0).rounded()) * 5
+                        if volume.wrappedValue != rounded {
+                            volume.wrappedValue = rounded
+                            persistAndApplyMixer()
+                        }
+                    }
+                ),
+                in: 0...100,
+                step: 5
+            )
+            .disabled(muted.wrappedValue)
+        }
+        .padding(.vertical, 2)
     }
 
     private func quickTile(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {

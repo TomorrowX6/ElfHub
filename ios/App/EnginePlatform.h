@@ -41,6 +41,11 @@ void elfhub_ios_end_game(void);
 int elfhub_ios_redirect_stdio(const char * _Nullable log_path, int * _Nullable saved_stdout_fd, int * _Nullable saved_stderr_fd);
 void elfhub_ios_restore_stdio(int saved_stdout_fd, int saved_stderr_fd);
 
+void ai6_audio_set_user_bus(int bus, float linear_gain, int muted);
+void ai6_audio_get_user_bus(int bus, float * _Nullable gain_out, int * _Nullable muted_out);
+void mixer_set_user_bus(int bus, float linear_gain, int muted);
+void mixer_get_user_bus(int bus, float * _Nullable gain_out, int * _Nullable muted_out);
+
 #ifdef __cplusplus
 }
 #endif

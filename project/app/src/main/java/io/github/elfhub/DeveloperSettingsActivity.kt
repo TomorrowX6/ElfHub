@@ -207,8 +207,16 @@ class DeveloperSettingsActivity : ThemedActivity() {
     }
 
     private fun updateConfig(transform: (DeveloperConfig.Config) -> DeveloperConfig.Config) {
-        config = DeveloperConfig.update(this, transform)
+        var changed = false
+        config = DeveloperConfig.update(this) { current ->
+            val next = transform(current)
+            changed = next.copy(keepScreenOn = current.keepScreenOn) != current
+            next
+        }
         bindConfigToUi()
+        if (changed) {
+            GameRestartHint.showIfGameRunning(this)
+        }
     }
 
     private fun reloadState() {
@@ -506,9 +514,13 @@ class DeveloperSettingsActivity : ThemedActivity() {
                 .setTitle(R.string.dev_reset_all_title)
                 .setMessage(R.string.dev_reset_all_msg)
                 .setPositiveButton(R.string.ok) { _, _ ->
+                    val previous = DeveloperConfig.load(this)
                     config = DeveloperConfig.reset(this)
                     bindConfigToUi()
                     Toast.makeText(this, R.string.dev_reset_all_done, Toast.LENGTH_SHORT).show()
+                    if (config.copy(keepScreenOn = previous.keepScreenOn) != previous) {
+                        GameRestartHint.showIfGameRunning(this)
+                    }
                 }
                 .setNegativeButton(R.string.cancel, null)
         )

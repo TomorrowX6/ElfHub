@@ -1,5 +1,7 @@
 package io.github.elfhub
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
@@ -92,6 +94,7 @@ class ElfGameActivity : SDLActivity() {
     private val gameTitle: String get() = launchConfig?.gameTitle.orEmpty()
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val highRefreshRate by lazy { HighRefreshRate.WindowController(this) }
     private var gamepadView: VirtualGamepadView? = null
     private var cursorOverlay: VirtualCursorOverlayView? = null
     private var floatingOverlay: ElfFloatingOverlay? = null
@@ -109,6 +112,7 @@ class ElfGameActivity : SDLActivity() {
     private var lastForegroundTransitionMs = 0L
     private var skipLatched = false
     private var autoLatched = false
+    @Volatile private var screenshotInFlight = false
     @Volatile private var exitRequested = false
 
     private val fullscreenFollowUpRunnable = Runnable {
@@ -254,6 +258,9 @@ class ElfGameActivity : SDLActivity() {
         if (devCfg.audioDriverOverride != DeveloperConfig.AUDIO_AUTO) {
             runCatching { SDLActivity.nativeSetenv("SDL_AUDIODRIVER", devCfg.audioDriverOverride) }
         }
+        runCatching {
+            SDLActivity.nativeSetenv("SDL_VIDEO_ALLOW_SCREENSAVER", if (devCfg.keepScreenOn) "0" else "1")
+        }
         val args = mutableListOf(
             "--game-dir", cfg.gameDir,
             "--save-dir", cfg.saveDir,
@@ -311,12 +318,14 @@ class ElfGameActivity : SDLActivity() {
         if (mBrokenLibraries) {
             return
         }
+        AudioMixerDialog.loadAndApply(this, gameId)
         GamepadBridge.invalidateCanvasSizeCache()
         GamepadBridge.surfaceProvider = { mSurface }
         lastForegroundTransitionMs = SystemClock.uptimeMillis()
         applyImmersiveFullscreen(scheduleFollowUps = true)
         installWindowInsetsWatcher()
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        highRefreshRate.apply()
+        applyKeepScreenOn()
         AppSettings.setRunningGameIdSync(this, gameId)
 
         attachOverlays()
@@ -367,21 +376,42 @@ class ElfGameActivity : SDLActivity() {
         }
     }
 
+    internal fun applyKeepScreenOn() {
+        val win = window ?: return
+        GameScreenOn.applyFromSettings(this, win)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        highRefreshRate.apply()
+        applyKeepScreenOn()
+    }
+
     override fun onStart() {
         super.onStart()
         lastForegroundTransitionMs = SystemClock.uptimeMillis()
         applyImmersiveFullscreen(scheduleFollowUps = true)
+        highRefreshRate.startListening()
+        applyKeepScreenOn()
     }
 
     override fun onResume() {
         super.onResume()
         lastForegroundTransitionMs = SystemClock.uptimeMillis()
         applyImmersiveFullscreen(scheduleFollowUps = true)
+        highRefreshRate.apply()
+        applyKeepScreenOn()
+        AudioMixerDialog.loadAndApply(this, gameId)
         floatingOverlay?.syncVisibility()
         floatingOverlay?.refreshSpeedBadge()
         syncSkipAndAutoFromNative()
         reloadGamepadProfile()
         aiTranslatorOverlay?.onActivityResume()
+    }
+
+    override fun onStop() {
+        highRefreshRate.stopListening()
+        super.onStop()
     }
 
     override fun onPause() {
@@ -400,6 +430,7 @@ class ElfGameActivity : SDLActivity() {
         super.onConfigurationChanged(newConfig)
         lastForegroundTransitionMs = SystemClock.uptimeMillis()
         applyImmersiveFullscreen(scheduleFollowUps = true)
+        highRefreshRate.apply()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -408,6 +439,13 @@ class ElfGameActivity : SDLActivity() {
             if (!isFinishing && !isDestroyed) {
                 lastForegroundTransitionMs = SystemClock.uptimeMillis()
                 applyImmersiveFullscreen(scheduleFollowUps = true)
+                highRefreshRate.apply()
+                applyKeepScreenOn()
+                window?.decorView?.post {
+                    if (!isFinishing && !isDestroyed && hasWindowFocus()) {
+                        applyKeepScreenOn()
+                    }
+                }
                 syncSkipAndAutoFromNative()
             }
         } else {
@@ -475,6 +513,7 @@ class ElfGameActivity : SDLActivity() {
     }
 
     override fun onDestroy() {
+        highRefreshRate.stopListening()
         cancelFullscreenFollowUps()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { window?.decorView?.setOnApplyWindowInsetsListener(null) }
@@ -513,6 +552,12 @@ class ElfGameActivity : SDLActivity() {
         aiTranslatorOverlay = null
         floatingOverlay?.detach()
         AppSettings.clearRunningGameIdSync(this)
+        // Wake the per-game hub (main process) so its play button switches back to "Start Game"
+        // without polling when :game finishes tearing down after the hub has already resumed.
+        try {
+            sendBroadcast(Intent(ElfRuntimeUtils.ACTION_GAME_PROCESS_EXITED).setPackage(packageName))
+        } catch (_: Throwable) {
+        }
         GamepadBridge.flushPendingSaves()
         exitRequested = true
         ElfEngineBridge.requestQuitSafe()
@@ -678,6 +723,86 @@ class ElfGameActivity : SDLActivity() {
         } else {
             floatingOverlay?.openMainMenu() ?: showExitConfirmDialog()
         }
+    }
+
+    private fun playScreenshotShutterFlash() {
+        if (isFinishing || isDestroyed) return
+        val decor = window?.decorView as? ViewGroup ?: return
+        val flashView = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            alpha = 0.38f
+            isClickable = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        decor.addView(
+            flashView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        flashView.animate()
+            .alpha(0f)
+            .setDuration(180L)
+            .setListener(object : AnimatorListenerAdapter() {
+                private var removed = false
+                private fun cleanup() {
+                    if (removed) return
+                    removed = true
+                    runCatching { (flashView.parent as? ViewGroup)?.removeView(flashView) }
+                }
+                override fun onAnimationEnd(animation: Animator) = cleanup()
+                override fun onAnimationCancel(animation: Animator) = cleanup()
+            })
+            .start()
+    }
+
+    internal fun captureCleanScreenshot() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            runOnUiThread { captureCleanScreenshot() }
+            return
+        }
+        if (isFinishing || isDestroyed || screenshotInFlight) return
+        screenshotInFlight = true
+
+        floatingOverlay?.dismissTrackedDialogs()
+        val prevGamepadVis = gamepadView?.visibility
+        val prevCursorVis = cursorOverlay?.visibility
+        floatingOverlay?.setTemporarilyHidden(true)
+        gamepadView?.visibility = View.INVISIBLE
+        cursorOverlay?.visibility = View.INVISIBLE
+        aiTranslatorOverlay?.setTemporarilyHidden(true)
+        developerDebugHud?.setTemporarilyHidden(true)
+
+        fun restoreOverlays() {
+            floatingOverlay?.setTemporarilyHidden(false)
+            if (prevGamepadVis != null) gamepadView?.visibility = prevGamepadVis
+            if (prevCursorVis != null) cursorOverlay?.visibility = prevCursorVis
+            aiTranslatorOverlay?.setTemporarilyHidden(false)
+            developerDebugHud?.setTemporarilyHidden(false)
+            screenshotInFlight = false
+        }
+
+        mainHandler.postDelayed({
+            if (isFinishing || isDestroyed) {
+                screenshotInFlight = false
+                return@postDelayed
+            }
+            try {
+                captureScreenshot()
+                playScreenshotShutterFlash()
+            } finally {
+                mainHandler.postDelayed({
+                    if (!isFinishing && !isDestroyed) {
+                        restoreOverlays()
+                    } else {
+                        screenshotInFlight = false
+                    }
+                }, 100L)
+            }
+        }, 80L)
     }
 
     private fun captureScreenshot() {
@@ -978,7 +1103,7 @@ class ElfGameActivity : SDLActivity() {
             },
             onOpenGamepadConfig = { openGamepadConfigDialog() },
             onOpenTouchGuide = { openTouchGuideDialog() },
-            onScreenshot = { captureScreenshot() },
+            onScreenshot = { captureCleanScreenshot() },
             onReturnToTitle = {
                 ElfEngineBridge.returnTitleSafe()
                 resetSkipAndAutoLatches(notifyNative = false)
@@ -1013,7 +1138,8 @@ class ElfGameActivity : SDLActivity() {
                     floatingOverlay?.setVirtualPadVisible(saved.virtual.enabled)
                 }
                 GamepadBridge.EMU_TOGGLE_CURSOR -> GamepadBridge.toggleGamepadCursor()
-                GamepadBridge.EMU_SCREENSHOT -> captureScreenshot()
+                GamepadBridge.EMU_SCREENSHOT -> captureCleanScreenshot()
+                GamepadBridge.EMU_TOGGLE_ABXY_SWAP -> gamepadView?.toggleAbxySwap()
             }
         }
         GamepadBridge.onCtrlToggleChanged = { latched ->
@@ -1048,18 +1174,18 @@ class ElfGameActivity : SDLActivity() {
         AiTranslateConfig.normalizeGameKey(gameId)
 
     fun currentAiTranslateEffectiveConfig(): AiTranslateConfig.EffectiveConfig =
-        AiTranslateConfig.load(this).effectiveForGame(currentAiTranslateGameKey())
+        AiTranslateConfig.load(this).effectiveForGame(this, currentAiTranslateGameKey())
 
     fun isAiTranslateEnabled(): Boolean =
         currentAiTranslateEffectiveConfig().enabled
 
     fun toggleAiTranslateEnabled(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateEnabledForGame(this, key, !cur.enabled)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun isAiOverlayActive(): Boolean =
@@ -1070,11 +1196,11 @@ class ElfGameActivity : SDLActivity() {
 
     fun toggleAiOverlayTransparent(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayTransparent(this, !cur.overlayTransparent)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     fun isAiOverlayLocked(): Boolean =
@@ -1082,11 +1208,11 @@ class ElfGameActivity : SDLActivity() {
 
     fun toggleAiOverlayLocked(): AiTranslateConfig.EffectiveConfig {
         val key = currentAiTranslateGameKey()
-        val cur = AiTranslateConfig.load(this).effectiveForGame(key)
+        val cur = AiTranslateConfig.load(this).effectiveForGame(this, key)
         val updated = AiTranslateConfig.updateOverlayLocked(this, !cur.overlayLocked)
         ensureAiTranslatorAttached()
         aiTranslatorOverlay?.reloadConfigAndSync()
-        return updated.effectiveForGame(key)
+        return updated.effectiveForGame(this, key)
     }
 
     private fun openGamepadConfigDialog() {

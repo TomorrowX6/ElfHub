@@ -71,8 +71,8 @@ enum ElfSdlKey {
     }
 }
 
-struct PadAction: Codable, Hashable {
-    enum Kind: String, Codable, CaseIterable, Identifiable {
+struct PadAction: Codable, Hashable, Sendable {
+    enum Kind: String, Codable, CaseIterable, Identifiable, Sendable {
         case none
         case key
         case mouse
@@ -86,6 +86,7 @@ struct PadAction: Codable, Hashable {
         case toggleTouch
         case toggleCursor
         case screenshot
+        case toggleAbxy
 
         var id: String { rawValue }
 
@@ -104,6 +105,7 @@ struct PadAction: Codable, Hashable {
             case .toggleTouch: return "pad.action.toggle_touch"
             case .toggleCursor: return "pad.action.toggle_cursor"
             case .screenshot: return "pad.action.screenshot"
+            case .toggleAbxy: return "pad.action.toggle_abxy"
             }
         }
     }
@@ -125,7 +127,7 @@ struct PadAction: Codable, Hashable {
     }
 }
 
-enum PadAxisMode: String, Codable, CaseIterable, Identifiable {
+enum PadAxisMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case none
     case cursor
     case arrows
@@ -145,10 +147,23 @@ enum PadAxisMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct PadControl: Codable, Identifiable, Hashable {
-    enum Shape: String, Codable, CaseIterable, Identifiable {
+struct PadControl: Codable, Identifiable, Hashable, Sendable {
+    enum Shape: String, Codable, CaseIterable, Identifiable, Sendable {
         case round, square, pill
         var id: String { rawValue }
+    }
+
+    enum FaceSlot: String, Codable, CaseIterable, Hashable, Sendable {
+        case a, b, x, y
+
+        var paired: FaceSlot {
+            switch self {
+            case .a: return .b
+            case .b: return .a
+            case .x: return .y
+            case .y: return .x
+            }
+        }
     }
 
     var id = UUID()
@@ -160,9 +175,22 @@ struct PadControl: Codable, Identifiable, Hashable {
     var shape: Shape = .round
     var action: PadAction = PadAction()
     var axis: PadAxisMode?
+    var faceSlot: FaceSlot? = nil
+
+    var resolvedFaceSlot: FaceSlot? {
+        if let faceSlot { return faceSlot }
+        guard axis == nil else { return nil }
+        switch title.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
+        case "A": return .a
+        case "B": return .b
+        case "X": return .x
+        case "Y": return .y
+        default: return nil
+        }
+    }
 }
 
-struct GamepadProfile: Codable, Equatable {
+struct GamepadProfile: Codable, Equatable, Sendable {
     var touchEnabled: Bool = false
     var controllerEnabled: Bool = true
     var opacity: Double = 0.78
@@ -173,9 +201,36 @@ struct GamepadProfile: Codable, Equatable {
     var rightStick: PadAxisMode = .wheel
     var dpadMode: PadAxisMode = .arrows
     var swapFaceButtons: Bool = false
+    var virtualNintendoLayout: Bool = false
     var rumbleEnabled: Bool = true
     var controls: [PadControl] = GamepadProfile.vnMousePreset
     var bindings: [String: PadAction] = GamepadProfile.defaultBindings
+
+    private enum CodingKeys: String, CodingKey {
+        case touchEnabled, controllerEnabled, opacity, scale, cursorSpeed, deadZone
+        case leftStick, rightStick, dpadMode, swapFaceButtons, virtualNintendoLayout
+        case rumbleEnabled, controls, bindings
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        touchEnabled = try c.decodeIfPresent(Bool.self, forKey: .touchEnabled) ?? false
+        controllerEnabled = try c.decodeIfPresent(Bool.self, forKey: .controllerEnabled) ?? true
+        opacity = try c.decodeIfPresent(Double.self, forKey: .opacity) ?? 0.78
+        scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+        cursorSpeed = try c.decodeIfPresent(Double.self, forKey: .cursorSpeed) ?? 1.0
+        deadZone = try c.decodeIfPresent(Double.self, forKey: .deadZone) ?? 0.18
+        leftStick = try c.decodeIfPresent(PadAxisMode.self, forKey: .leftStick) ?? .cursor
+        rightStick = try c.decodeIfPresent(PadAxisMode.self, forKey: .rightStick) ?? .wheel
+        dpadMode = try c.decodeIfPresent(PadAxisMode.self, forKey: .dpadMode) ?? .arrows
+        swapFaceButtons = try c.decodeIfPresent(Bool.self, forKey: .swapFaceButtons) ?? false
+        virtualNintendoLayout = try c.decodeIfPresent(Bool.self, forKey: .virtualNintendoLayout) ?? false
+        rumbleEnabled = try c.decodeIfPresent(Bool.self, forKey: .rumbleEnabled) ?? true
+        controls = try c.decodeIfPresent([PadControl].self, forKey: .controls) ?? GamepadProfile.vnMousePreset
+        bindings = try c.decodeIfPresent([String: PadAction].self, forKey: .bindings) ?? GamepadProfile.defaultBindings
+    }
 
     static let physicalSlots: [String] = [
         "A", "B", "X", "Y", "L1", "R1", "L2", "R2", "L3", "R3", "Menu", "Options"
@@ -211,14 +266,38 @@ struct GamepadProfile: Codable, Equatable {
         [
             PadControl(title: "Esc", x: 0.93, y: 0.22, shape: .round, action: .key(ElfSdlKey.escape)),
             PadControl(title: "Skip", x: 0.83, y: 0.22, shape: .pill, action: PadAction(kind: .skip, toggle: true)),
-            PadControl(title: "A", x: 0.88, y: 0.82, scale: 1.15, shape: .round, action: .key(ElfSdlKey.returnKey)),
-            PadControl(title: "B", x: 0.94, y: 0.65, scale: 1.05, shape: .round, action: .key(ElfSdlKey.escape)),
-            PadControl(title: "L", x: 0.79, y: 0.82, shape: .round, action: .mouse(ElfSdlKey.mouseLeft)),
+            PadControl(title: "A", x: 0.86, y: 0.85, scale: 1.10, shape: .round, action: .key(ElfSdlKey.returnKey), faceSlot: .a),
+            PadControl(title: "B", x: 0.94, y: 0.73, scale: 1.05, shape: .round, action: .key(ElfSdlKey.escape), faceSlot: .b),
+            PadControl(title: "X", x: 0.78, y: 0.73, scale: 1.05, shape: .round, action: .key(ElfSdlKey.space), faceSlot: .x),
+            PadControl(title: "Y", x: 0.86, y: 0.61, scale: 1.05, shape: .round, action: .mouse(ElfSdlKey.mouseLeft), faceSlot: .y),
             PadControl(title: "＋", x: 0.13, y: 0.77, scale: 1.65, shape: .square, axis: .arrows)
         ]
     }
 
     static var emptyPreset: [PadControl] { [] }
+
+    /// Resolves face-button display titles and actions for ABXY (Xbox) vs BAYX (Nintendo) layout.
+    func effectiveControl(_ control: PadControl) -> PadControl {
+        if control.action.kind == .toggleAbxy {
+            var shown = control
+            shown.title = virtualNintendoLayout ? "BAYX" : "ABXY"
+            return shown
+        }
+        guard virtualNintendoLayout,
+              control.visible,
+              let slot = control.resolvedFaceSlot,
+              let paired = controls.first(where: { $0.visible && $0.resolvedFaceSlot == slot.paired }) else {
+            return control
+        }
+        var shown = control
+        shown.title = paired.title
+        shown.action = paired.action
+        return shown
+    }
+
+    func effectiveControls() -> [PadControl] {
+        controls.filter(\.visible).map { effectiveControl($0) }
+    }
 
     func binding(for slot: String) -> PadAction {
         bindings[slot] ?? PadAction()

@@ -376,7 +376,7 @@ internal class FloatingTranslatorOverlay(
     fun reloadConfigAndSync() {
         if (isDestroyed) return
         val gameKey = activity.currentAiTranslateGameKey()
-        val next = AiTranslateConfig.load(activity).effectiveForGame(gameKey)
+        val next = AiTranslateConfig.load(activity).effectiveForGame(activity, gameKey)
         val prevEnabled = config.enabled
         val prevRevision = config.revision
         config = next
@@ -455,6 +455,24 @@ internal class FloatingTranslatorOverlay(
     fun onActivityResume() {
         isResumed = true
         reloadConfigAndSync()
+    }
+
+    private var savedVisibilityBeforeCapture: Int? = null
+
+    fun setTemporarilyHidden(hidden: Boolean) {
+        val container = rootContainer ?: return
+        if (hidden) {
+            if (savedVisibilityBeforeCapture == null) {
+                savedVisibilityBeforeCapture = container.visibility
+            }
+            container.visibility = View.INVISIBLE
+        } else {
+            val prev = savedVisibilityBeforeCapture
+            savedVisibilityBeforeCapture = null
+            if (prev != null) {
+                container.visibility = prev
+            }
+        }
     }
 
     fun onActivityPause() {
@@ -618,25 +636,30 @@ internal class FloatingTranslatorOverlay(
 
     private fun recordApiFailure(error: Throwable, isUrgent: Boolean) {
         val nowMs = System.currentTimeMillis()
-        val httpCode = (error as? OpenAiTranslateClient.TranslateException)?.httpCode ?: 0
+        val translateErr = error as? OpenAiTranslateClient.TranslateException
+        val httpCode = translateErr?.httpCode ?: 0
+        val retryAfterMs = translateErr?.retryAfterMs ?: -1L
         val errors = consecutiveApiErrors.incrementAndGet()
         when (httpCode) {
             401, 403, 404 -> {
-                prefetchBackoffUntilMs.set(nowMs + AUTH_ERROR_BACKOFF_MS)
-                urgentBackoffUntilMs.set(nowMs + AUTH_ERROR_BACKOFF_MS)
+                prefetchBackoffUntilMs.accumulateAndGet(nowMs + AUTH_ERROR_BACKOFF_MS, ::maxOf)
+                urgentBackoffUntilMs.accumulateAndGet(nowMs + AUTH_ERROR_BACKOFF_MS, ::maxOf)
             }
             429 -> {
-                prefetchBackoffUntilMs.set(nowMs + PREFETCH_ERROR_BACKOFF_MS)
-                if (isUrgent && errors >= 2) {
-                    urgentBackoffUntilMs.set(nowMs + URGENT_ERROR_BACKOFF_MS)
+                val prefetchDelay = if (retryAfterMs > 0L) maxOf(PREFETCH_ERROR_BACKOFF_MS, retryAfterMs) else PREFETCH_ERROR_BACKOFF_MS
+                prefetchBackoffUntilMs.accumulateAndGet(nowMs + prefetchDelay, ::maxOf)
+                if (retryAfterMs > 0L) {
+                    urgentBackoffUntilMs.accumulateAndGet(nowMs + retryAfterMs, ::maxOf)
+                } else if (isUrgent && errors >= 2) {
+                    urgentBackoffUntilMs.accumulateAndGet(nowMs + URGENT_ERROR_BACKOFF_MS, ::maxOf)
                 }
             }
             else -> {
                 if (errors >= 2) {
-                    prefetchBackoffUntilMs.set(nowMs + PREFETCH_ERROR_BACKOFF_MS)
+                    prefetchBackoffUntilMs.accumulateAndGet(nowMs + PREFETCH_ERROR_BACKOFF_MS, ::maxOf)
                 }
                 if (isUrgent && errors >= 3) {
-                    urgentBackoffUntilMs.set(nowMs + URGENT_ERROR_BACKOFF_MS)
+                    urgentBackoffUntilMs.accumulateAndGet(nowMs + URGENT_ERROR_BACKOFF_MS, ::maxOf)
                 }
             }
         }
@@ -1522,7 +1545,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextShow = !config.showOriginalText
             val updated = AiTranslateConfig.updateShowOriginalText(activity, nextShow)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             applyVisualStyle()
         }
         btnToggleOriginal = origBtn
@@ -1533,7 +1556,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextTransparent = !config.overlayTransparent
             val updated = AiTranslateConfig.updateOverlayTransparent(activity, nextTransparent)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             applyVisualStyle()
             if (nextTransparent) {
                 Toast.makeText(
@@ -1551,7 +1574,7 @@ internal class FloatingTranslatorOverlay(
         ) {
             val nextLocked = !config.overlayLocked
             val updated = AiTranslateConfig.updateOverlayLocked(activity, nextLocked)
-            config = updated.effectiveForGame(config.gameKey)
+            config = updated.effectiveForGame(activity, config.gameKey)
             updateControlButtonStyles()
             Toast.makeText(
                 activity,
@@ -1688,7 +1711,7 @@ internal class FloatingTranslatorOverlay(
         val restoreToolbarRunnable = Runnable {
             if (!isDestroyed && !dragging && config.overlayTransparent) {
                 val updated = AiTranslateConfig.updateOverlayTransparent(activity, false)
-                config = updated.effectiveForGame(config.gameKey)
+                config = updated.effectiveForGame(activity, config.gameKey)
                 applyVisualStyle()
             }
         }

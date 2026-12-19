@@ -30,6 +30,9 @@ bool save_store_backup_restore(const char *root, const HubGame *game, const char
 bool save_store_backup_delete(const char *root, const HubGame *game, const char *backup_name);
 bool save_store_export_dir(const char *root, const HubGame *game, const char *export_root, char out_path[HUB_PATH_SIZE]);
 bool save_store_import_dir(const char *root, const HubGame *game, const char *source_dir);
+bool save_store_export_zip(const char *root, const HubGame *game, const char *export_root, char out_path[HUB_PATH_SIZE]);
+bool save_store_import_zip(const char *root, const HubGame *game, const char *zip_path);
+bool save_store_find_import_zip(const char *export_root, const HubGame *game, char out_path[HUB_PATH_SIZE]);
 
 #ifdef __cplusplus
 }

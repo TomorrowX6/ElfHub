@@ -1057,17 +1057,14 @@ class SaveManagerActivity : ThemedActivity(), GameAccentHost {
     }
 
     private fun launchImportFilesPicker() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_IMPORT_ZIP)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        if (!DocumentPickerLauncher.launch(
+                activity = this,
+                requestCode = REQ_IMPORT_ZIP,
+                allowMultiple = true,
+                fallbackChooserTitle = getString(R.string.save_import_title)
+            )
+        ) {
+            DocumentPickerLauncher.showUnavailable(this)
         }
     }
 

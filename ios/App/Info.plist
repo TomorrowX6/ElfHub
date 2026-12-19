@@ -86,6 +86,10 @@
       </dict>
     </dict>
   </array>
+  <key>BGTaskSchedulerPermittedIdentifiers</key>
+  <array>
+    <string>io.github.elfhub.download.*</string>
+  </array>
   <key>UIRequiresFullScreen</key><true/>
   <key>CADisableMinimumFrameDurationOnPhone</key><true/>
   <key>UIApplicationSupportsIndirectInputEvents</key><true/>

@@ -31,6 +31,8 @@ EXPECTED_EXPORTS = {
         "_ai6_inject_mouse_wheel",
         "_ai6_inject_key",
         "_ai6_get_canvas_size",
+        "_ai6_audio_set_user_bus",
+        "_ai6_audio_get_user_bus",
     },
     "ai5_engine": {
         "_ai5_engine_main",
@@ -47,6 +49,8 @@ EXPECTED_EXPORTS = {
         "_ai5_get_canvas_size",
         "_ai5_audio_set_paused",
         "_ai5_audio_retry_device",
+        "_mixer_set_user_bus",
+        "_mixer_get_user_bus",
     },
 }
 

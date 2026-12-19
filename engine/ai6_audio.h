@@ -17,6 +17,8 @@ void ai6_audio_set_extra_archives(Ai6Audio *a, Ai6Archive *patch_arcs, int patch
 void ai6_audio_set_zip_overlay(Ai6Audio *a, Ai6ZipOverlay *zip);
 void ai6_audio_set_volumes(Ai6Audio *a, int bgm_vol, int se_vol, int voice_vol);
 void ai6_audio_set_enables(Ai6Audio *a, int bgm_on, int se_on, int voice_on);
+void ai6_audio_set_user_bus(int bus, float linear_gain, int muted);
+void ai6_audio_get_user_bus(int bus, float *gain_out, int *muted_out);
 
 int  ai6_audio_decode_wav(const uint8_t *data, size_t size, int16_t **out_pcm, size_t *out_frames);
 

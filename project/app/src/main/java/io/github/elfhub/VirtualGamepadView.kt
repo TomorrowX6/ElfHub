@@ -12,6 +12,7 @@ import android.util.SparseArray
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -149,6 +150,7 @@ class VirtualGamepadView(context: Context) : View(context) {
     private val stickStateList = ArrayList<StickState>(4)
     private val dpadDirs = BooleanArray(4) // L, R, U, D
     private val tmpDpadDirs = BooleanArray(4)
+    private var abxySwapped: Boolean = GamepadBridge.loadVirtualAbxyNintendoLayout(context)
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
@@ -277,8 +279,71 @@ class VirtualGamepadView(context: Context) : View(context) {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        reloadAbxyLayout()
+    }
+
+    fun reloadAbxyLayout() {
+        val next = GamepadBridge.loadVirtualAbxyNintendoLayout(context)
+        if (abxySwapped != next) {
+            abxySwapped = next
+            geometriesDirty = true
+            invalidate()
+        }
+    }
+
+    fun isAbxySwapped(): Boolean = abxySwapped
+
+    /** Toggle between Xbox (ABXY) and Nintendo (BAYX) face-button layouts. */
+    fun toggleAbxySwap() {
+        releaseAllInputs()
+        abxySwapped = !abxySwapped
+        GamepadBridge.saveVirtualAbxyNintendoLayout(context, abxySwapped)
+        geometriesDirty = true
+        invalidate()
+        Toast.makeText(
+            context,
+            GamepadBridge.tr(
+                context,
+                if (abxySwapped) "按键布局：任天堂（BAYX）" else "按键布局：Xbox（ABXY）",
+                if (abxySwapped) "ボタン配置：任天堂（BAYX）" else "ボタン配置：Xbox（ABXY）",
+                if (abxySwapped) "Button layout: Nintendo (BAYX)" else "Button layout: Xbox (ABXY)"
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun pairedFaceButtonId(id: String): String? = when (id) {
+        "btn_a" -> "btn_b"
+        "btn_b" -> "btn_a"
+        "btn_x" -> "btn_y"
+        "btn_y" -> "btn_x"
+        else -> null
+    }
+
+    private fun pairedFaceControl(spec: VirtualControlSpec): VirtualControlSpec? {
+        if (!abxySwapped || spec.kind != VirtualControlKind.BUTTON || !spec.visible) return null
+        val pairedId = pairedFaceButtonId(spec.id) ?: return null
+        return profile.virtual.controls.firstOrNull {
+            it.id == pairedId && it.kind == VirtualControlKind.BUTTON && it.visible
+        }
+    }
+
+    internal fun effectiveActionFor(spec: VirtualControlSpec): GamepadActionSpec =
+        pairedFaceControl(spec)?.action ?: spec.action
+
+    internal fun resolveDisplayLabel(spec: VirtualControlSpec): String {
+        if (spec.id == GamepadBridge.VIRTUAL_SWAP_ABXY_ID) {
+            return if (abxySwapped) "BAYX" else "ABXY"
+        }
+        val shownSpec = pairedFaceControl(spec) ?: spec
+        return GamepadBridge.displayLabel(context, shownSpec)
+    }
+
     fun setProfile(newProfile: GamepadProfile) {
         releaseAllInputs()
+        abxySwapped = GamepadBridge.loadVirtualAbxyNintendoLayout(context)
         profile = newProfile
         geometriesDirty = true
         updateVisibilityState()
@@ -409,7 +474,7 @@ class VirtualGamepadView(context: Context) : View(context) {
             val cx = (spec.xNorm * wf).coerceIn(hw + dp(4f), (wf - hw - dp(4f)).coerceAtLeast(hw))
             val cy = (spec.yNorm * hf).coerceIn(hh + dp(4f), (hf - hh - dp(4f)).coerceAtLeast(hh))
             val label = when (spec.kind) {
-                VirtualControlKind.BUTTON -> GamepadBridge.displayLabel(context, spec).ifBlank { "?" }
+                VirtualControlKind.BUTTON -> resolveDisplayLabel(spec).ifBlank { "?" }
                 VirtualControlKind.STICK -> GamepadBridge.displayLabel(context, spec)
                 VirtualControlKind.DPAD -> ""
             }
@@ -782,7 +847,8 @@ class VirtualGamepadView(context: Context) : View(context) {
                 val wasDown = pressedButtonIds.contains(spec.id)
                 if (pressed && prevCount == 0 && !wasDown) {
                     pressedButtonIds.add(spec.id)
-                    if (spec.action.toggleMode && GamepadBridge.isHoldableActionType(spec.action.type)) {
+                    val effAction = effectiveActionFor(spec)
+                    if (effAction.toggleMode && GamepadBridge.isHoldableActionType(effAction.type)) {
                         if (toggledLatchedIds.contains(spec.id)) {
                             toggledLatchedIds.remove(spec.id)
                         } else {
@@ -912,13 +978,14 @@ class VirtualGamepadView(context: Context) : View(context) {
 
     private fun sendButtonNative(spec: VirtualControlSpec, pressed: Boolean) {
         if (!ElfEngineBridge.isEngineReady()) return
+        val action = effectiveActionFor(spec)
         try {
             GamepadBridge.nativeSetVirtualButton(
                 spec.slotId,
-                spec.action.type,
-                spec.action.code,
-                spec.action.code2,
-                spec.action.toggleMode,
+                action.type,
+                action.code,
+                action.code2,
+                action.toggleMode,
                 pressed
             )
         } catch (_: Throwable) {
@@ -1123,7 +1190,7 @@ class VirtualGamepadView(context: Context) : View(context) {
 
     private fun drawButton(canvas: Canvas, geom: ControlGeometry, alphaInt: Int) {
         val spec = geom.spec
-        val isCtrlLatched = spec.action.type == GamepadBridge.ACTION_CTRL_TOGGLE && ctrlToggleLatched
+        val isCtrlLatched = effectiveActionFor(spec).type == GamepadBridge.ACTION_CTRL_TOGGLE && ctrlToggleLatched
         val isCustomLatched = toggledLatchedIds.contains(spec.id) || isCtrlLatched
         val isPressed = pressedButtonIds.contains(spec.id) || isCustomLatched
 

@@ -38,10 +38,17 @@ typedef struct {
     bool valid;
 } MenuGlyph;
 
+typedef enum {
+    MENU_PAGE_MAIN = 0,
+    MENU_PAGE_AUDIO = 1
+} MenuPage;
+
 typedef struct {
     RuntimeMenuAction action;
     const char *label;
-    char value[28];
+    char value[36];
+    int bar_pct; /* -1 = no bar, 0..100 = draw audio slider bar */
+    bool bar_muted;
     bool adjustable;
     bool confirm_needed;
     bool close_after;
@@ -54,8 +61,11 @@ static struct {
     bool dirty;
     bool confirm_armed;
     RuntimeMenuAction confirm_action;
+    MenuPage page;
     size_t focus;
     size_t top;
+    size_t main_focus;
+    size_t main_top;
     char engine_id[32];
     char game_name[128];
     char status[96];
@@ -306,37 +316,104 @@ static void surf_text(SDL_Surface *s, int x, int y, int limit, int size, Uint32 
     }
 }
 
+static MenuRow make_row(RuntimeMenuAction action, const char *label, const char *val,
+                        bool adjustable, bool confirm_needed, bool close_after)
+{
+    MenuRow r;
+    memset(&r, 0, sizeof(r));
+    r.action = action;
+    r.label = label;
+    if (val && *val)
+        snprintf(r.value, sizeof(r.value), "%s", val);
+    r.bar_pct = -1;
+    r.adjustable = adjustable;
+    r.confirm_needed = confirm_needed;
+    r.close_after = close_after;
+    return r;
+}
+
+static MenuRow make_audio_row(RuntimeMenuAction action, const char *label, int pct, bool muted)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    MenuRow r = make_row(action, label, "", true, false, false);
+    r.bar_pct = pct;
+    r.bar_muted = muted;
+    if (muted)
+        snprintf(r.value, sizeof(r.value), "%s (%d%%)", hub_tr("静音", "ミュート", "MUTE"), pct);
+    else
+        snprintf(r.value, sizeof(r.value), "%d%%", pct);
+    return r;
+}
+
 static size_t build_rows(const RuntimeMenuHost *host, MenuRow rows[MAX_ROWS])
 {
     size_t n = 0;
-    rows[n++] = (MenuRow){RT_ACT_RESUME, hub_tr("继续游戏", "ゲームに戻る", "Resume"), "", false, false, true};
-    rows[n++] = (MenuRow){RT_ACT_SCREENSHOT, hub_tr("保存截图", "スクリーンショット", "Save Screenshot"), "BMP", false, false, false};
+    if (g_menu.page == MENU_PAGE_AUDIO) {
+        HubAudioMixerConfig audio;
+        if (host)
+            audio = host->audio;
+        else
+            hub_audio_mixer_defaults(&audio);
+        hub_audio_mixer_normalize(&audio);
 
-    MenuRow skip = {RT_ACT_SKIP, hub_tr("快进模式 (Skip)", "スキップモード", "Skip Mode"), "", true, false, false};
-    snprintf(skip.value, sizeof(skip.value), "%s",
-             host && host->skip_active ? hub_tr("开启", "オン", "ON") : hub_tr("关闭", "オフ", "OFF"));
-    rows[n++] = skip;
-
-    if (host && host->is_ai6) {
-        MenuRow au = {RT_ACT_AUTO, hub_tr("自动阅读 (Auto)", "オートモード", "Auto Mode"), "", true, false, false};
-        snprintf(au.value, sizeof(au.value), "%s",
-                 host->auto_active ? hub_tr("开启", "オン", "ON") : hub_tr("关闭", "オフ", "OFF"));
-        rows[n++] = au;
-
-        MenuRow spd = {RT_ACT_SPEED, hub_tr("运行倍速", "ゲーム速度", "Game Speed"), "", true, false, false};
-        snprintf(spd.value, sizeof(spd.value), "%dx", host->speed >= 1 && host->speed <= 4 ? host->speed : 1);
-        rows[n++] = spd;
-
-        rows[n++] = (MenuRow){RT_ACT_QUICKSAVE, hub_tr("快速存档", "クイックセーブ", "Quick Save"), "", false, false, true};
-        rows[n++] = (MenuRow){RT_ACT_QUICKLOAD, hub_tr("快速读档", "クイックロード", "Quick Load"), "", false, true, true};
-        rows[n++] = (MenuRow){RT_ACT_BACKLOG, hub_tr("历史文本", "バックログ", "Backlog"), "", false, false, true};
-        rows[n++] = (MenuRow){RT_ACT_SAVE, hub_tr("打开存档界面", "セーブ画面", "Save Menu"), "", false, false, true};
-        rows[n++] = (MenuRow){RT_ACT_LOAD, hub_tr("打开读档界面", "ロード画面", "Load Menu"), "", false, false, true};
-        rows[n++] = (MenuRow){RT_ACT_CONFIG, hub_tr("游戏设置", "コンフィグ", "Config"), "", false, false, true};
-        rows[n++] = (MenuRow){RT_ACT_RETURN_TITLE, hub_tr("返回标题画面", "タイトルに戻る", "Return to Title"), "", false, true, true};
+        rows[n++] = make_audio_row(RT_ACT_AUDIO_MASTER,
+                                   hub_tr("主音量 (Master)", "マスター音量", "Master Volume"),
+                                   audio.volume_pct[HUB_AUDIO_BUS_MASTER],
+                                   (audio.mute_mask & (1u << HUB_AUDIO_BUS_MASTER)) != 0);
+        rows[n++] = make_audio_row(RT_ACT_AUDIO_BGM,
+                                   hub_tr("背景音乐 (BGM)", "BGM 音量", "BGM Volume"),
+                                   audio.volume_pct[HUB_AUDIO_BUS_BGM],
+                                   (audio.mute_mask & (1u << HUB_AUDIO_BUS_BGM)) != 0);
+        rows[n++] = make_audio_row(RT_ACT_AUDIO_SE,
+                                   hub_tr("音效 (SE)", "効果音 (SE)", "SE Volume"),
+                                   audio.volume_pct[HUB_AUDIO_BUS_SE],
+                                   (audio.mute_mask & (1u << HUB_AUDIO_BUS_SE)) != 0);
+        rows[n++] = make_audio_row(RT_ACT_AUDIO_VOICE,
+                                   hub_tr("语音 (Voice)", "ボイス音量", "Voice Volume"),
+                                   audio.volume_pct[HUB_AUDIO_BUS_VOICE],
+                                   (audio.mute_mask & (1u << HUB_AUDIO_BUS_VOICE)) != 0);
+        rows[n++] = make_row(RT_ACT_AUDIO_RESET,
+                             hub_tr("重置音频混音器", "ミキサーをリセット", "Reset Audio Mixer"),
+                             "100%", false, false, false);
+        rows[n++] = make_row(RT_ACT_AUDIO_BACK,
+                             hub_tr("返回主菜单", "メインメニューに戻る", "Back to Menu"),
+                             "<", false, false, false);
+        return n;
     }
 
-    rows[n++] = (MenuRow){RT_ACT_EXIT_HUB, hub_tr("返回 ElfHub", "ElfHub に戻る", "Exit to Hub"), "", false, true, true};
+    rows[n++] = make_row(RT_ACT_RESUME, hub_tr("继续游戏", "ゲームに戻る", "Resume"), "", false, false, true);
+    rows[n++] = make_row(RT_ACT_SCREENSHOT, hub_tr("保存截图", "スクリーンショット", "Save Screenshot"), "BMP", false, false, false);
+
+    rows[n++] = make_row(RT_ACT_SKIP, hub_tr("快进模式 (Skip)", "スキップモード", "Skip Mode"),
+                         host && host->skip_active ? hub_tr("开启", "オン", "ON") : hub_tr("关闭", "オフ", "OFF"),
+                         true, false, false);
+
+    if (host && host->is_ai6) {
+        rows[n++] = make_row(RT_ACT_AUTO, hub_tr("自动阅读 (Auto)", "オートモード", "Auto Mode"),
+                             host->auto_active ? hub_tr("开启", "オン", "ON") : hub_tr("关闭", "オフ", "OFF"),
+                             true, false, false);
+
+        char spd_val[16];
+        snprintf(spd_val, sizeof(spd_val), "%dx", host->speed >= 1 && host->speed <= 4 ? host->speed : 1);
+        rows[n++] = make_row(RT_ACT_SPEED, hub_tr("运行倍速", "ゲーム速度", "Game Speed"), spd_val, true, false, false);
+    }
+
+    rows[n++] = make_row(RT_ACT_AUDIO_MIXER,
+                         hub_tr("音频混音器 (Audio Mixer)", "オーディオミキサー", "Audio Mixer"),
+                         ">", false, false, false);
+
+    if (host && host->is_ai6) {
+        rows[n++] = make_row(RT_ACT_QUICKSAVE, hub_tr("快速存档", "クイックセーブ", "Quick Save"), "", false, false, true);
+        rows[n++] = make_row(RT_ACT_QUICKLOAD, hub_tr("快速读档", "クイックロード", "Quick Load"), "", false, true, true);
+        rows[n++] = make_row(RT_ACT_BACKLOG, hub_tr("历史文本", "バックログ", "Backlog"), "", false, false, true);
+        rows[n++] = make_row(RT_ACT_SAVE, hub_tr("打开存档界面", "セーブ画面", "Save Menu"), "", false, false, true);
+        rows[n++] = make_row(RT_ACT_LOAD, hub_tr("打开读档界面", "ロード画面", "Load Menu"), "", false, false, true);
+        rows[n++] = make_row(RT_ACT_CONFIG, hub_tr("游戏设置", "コンフィグ", "Config"), "", false, false, true);
+        rows[n++] = make_row(RT_ACT_RETURN_TITLE, hub_tr("返回标题画面", "タイトルに戻る", "Return to Title"), "", false, true, true);
+    }
+
+    rows[n++] = make_row(RT_ACT_EXIT_HUB, hub_tr("返回 ElfHub", "ElfHub に戻る", "Exit to Hub"), "", false, true, true);
     return n;
 }
 
@@ -380,8 +457,11 @@ void runtime_menu_open(void)
 {
     g_menu.open = true;
     g_menu.wait_release = true;
+    g_menu.page = MENU_PAGE_MAIN;
     g_menu.focus = 0;
     g_menu.top = 0;
+    g_menu.main_focus = 0;
+    g_menu.main_top = 0;
     g_menu.confirm_armed = false;
     g_menu.status[0] = '\0';
     g_menu.dirty = true;
@@ -390,6 +470,7 @@ void runtime_menu_open(void)
 void runtime_menu_close(void)
 {
     g_menu.open = false;
+    g_menu.page = MENU_PAGE_MAIN;
     g_menu.confirm_armed = false;
     g_menu.status[0] = '\0';
 }
@@ -466,6 +547,14 @@ bool runtime_menu_step(unsigned held_mask, unsigned edge_mask, const RuntimeMenu
             g_menu.dirty = true;
             return false;
         }
+        if (g_menu.page == MENU_PAGE_AUDIO) {
+            g_menu.page = MENU_PAGE_MAIN;
+            g_menu.focus = g_menu.main_focus;
+            g_menu.top = g_menu.main_top;
+            g_menu.status[0] = '\0';
+            g_menu.dirty = true;
+            return false;
+        }
         runtime_menu_close();
         return false;
     }
@@ -486,12 +575,14 @@ bool runtime_menu_step(unsigned held_mask, unsigned edge_mask, const RuntimeMenu
     const MenuRow *row = &rows[g_menu.focus];
     int delta = 0;
     bool trigger = false;
+    bool is_audio_bus = (row->action == RT_ACT_AUDIO_MASTER || row->action == RT_ACT_AUDIO_BGM ||
+                         row->action == RT_ACT_AUDIO_SE || row->action == RT_ACT_AUDIO_VOICE);
     if (nav & RT_INPUT_LEFT) {
-        if (row->adjustable) { delta = -1; trigger = true; }
+        if (row->adjustable) { delta = is_audio_bus ? -5 : -1; trigger = true; }
     } else if (nav & RT_INPUT_RIGHT) {
-        if (row->adjustable) { delta = 1; trigger = true; }
+        if (row->adjustable) { delta = is_audio_bus ? 5 : 1; trigger = true; }
     } else if (nav & RT_INPUT_ACCEPT) {
-        delta = 1;
+        delta = is_audio_bus ? 0 : 1;
         trigger = true;
     }
 
@@ -500,6 +591,25 @@ bool runtime_menu_step(unsigned held_mask, unsigned edge_mask, const RuntimeMenu
 
     if (row->action == RT_ACT_RESUME) {
         runtime_menu_close();
+        return false;
+    }
+    if (row->action == RT_ACT_AUDIO_MIXER) {
+        g_menu.main_focus = g_menu.focus;
+        g_menu.main_top = g_menu.top;
+        g_menu.page = MENU_PAGE_AUDIO;
+        g_menu.focus = 0;
+        g_menu.top = 0;
+        g_menu.confirm_armed = false;
+        g_menu.status[0] = '\0';
+        g_menu.dirty = true;
+        return false;
+    }
+    if (row->action == RT_ACT_AUDIO_BACK) {
+        g_menu.page = MENU_PAGE_MAIN;
+        g_menu.focus = g_menu.main_focus;
+        g_menu.top = g_menu.main_top;
+        g_menu.status[0] = '\0';
+        g_menu.dirty = true;
         return false;
     }
 
@@ -545,7 +655,12 @@ static void render_panel(const RuntimeMenuHost *host)
     /* Header */
     surf_fill(s, 2, 2, PANEL_W - 4, 54, 0x1E253AF8u);
     char hdr[192];
-    snprintf(hdr, sizeof(hdr), "ElfHub (%s)  -  %s", g_menu.engine_id, g_menu.game_name);
+    if (g_menu.page == MENU_PAGE_AUDIO) {
+        snprintf(hdr, sizeof(hdr), "ElfHub (%s)  -  %s", g_menu.engine_id,
+                 hub_tr("音频混音器", "オーディオミキサー", "Audio Mixer"));
+    } else {
+        snprintf(hdr, sizeof(hdr), "ElfHub (%s)  -  %s", g_menu.engine_id, g_menu.game_name);
+    }
     surf_text(s, 20, 36, PANEL_W - 20, 20, 0xF0F4FFu, hdr);
 
     MenuRow rows[MAX_ROWS];
@@ -560,8 +675,25 @@ static void render_panel(const RuntimeMenuHost *host)
         } else {
             surf_fill(s, 16, y, PANEL_W - 32, 32, 0x1B2133FFu);
         }
-        surf_text(s, 30, y + 22, PANEL_W - 150, 18, focused ? 0xFFFFFFu : 0xD0D8EAu, rows[idx].label);
-        if (rows[idx].value[0]) {
+        int label_limit = rows[idx].bar_pct >= 0 ? PANEL_W - 275 : PANEL_W - 150;
+        surf_text(s, 30, y + 22, label_limit, 18, focused ? 0xFFFFFFu : 0xD0D8EAu, rows[idx].label);
+        if (rows[idx].bar_pct >= 0) {
+            int bar_x = PANEL_W - 265;
+            int bar_y = y + 11;
+            int bar_w = 110;
+            int bar_h = 10;
+            surf_fill(s, bar_x, bar_y, bar_w, bar_h, 0x101522FFu);
+            int fill_w = (bar_w * rows[idx].bar_pct) / 100;
+            if (fill_w > 0) {
+                surf_fill(s, bar_x, bar_y, fill_w, bar_h,
+                          rows[idx].bar_muted ? 0x8A3B42FFu : 0x7FA8FFFFu);
+            }
+            surf_border(s, bar_x, bar_y, bar_w, bar_h, 1, 0x4A5B82FFu);
+            if (rows[idx].value[0]) {
+                surf_text(s, PANEL_W - 144, y + 22, PANEL_W - 24, 16,
+                          rows[idx].bar_muted ? 0xFF8A8Au : 0xACC4FFu, rows[idx].value);
+            }
+        } else if (rows[idx].value[0]) {
             surf_text(s, PANEL_W - 140, y + 22, PANEL_W - 26, 17, 0xACC4FFu, rows[idx].value);
         }
     }
@@ -571,10 +703,17 @@ static void render_panel(const RuntimeMenuHost *host)
         surf_fill(s, 16, PANEL_H - 60, PANEL_W - 32, 26, 0x352915FFu);
         surf_text(s, 24, PANEL_H - 42, PANEL_W - 24, 15, 0xFFCB6Bu, g_menu.status);
     }
-    surf_text(s, 20, PANEL_H - 14, PANEL_W - 20, 14, 0x9CA6BFu,
-              hub_tr("A 确认  B 返回  方向键 选择/调整  L+R 关闭",
-                     "A 決定  B 戻る  十字キー 選択/変更  L+R 閉じる",
-                     "A Confirm   B Close   D-Pad Select/Adjust   L+R Toggle"));
+    if (g_menu.page == MENU_PAGE_AUDIO) {
+        surf_text(s, 20, PANEL_H - 14, PANEL_W - 20, 14, 0x9CA6BFu,
+                  hub_tr("←/→ 调音量 (5%)  A 静音/恢复  B 返回主菜单",
+                         "←/→ 音量 (5%)  A ミュート切替  B 戻る",
+                         "Left/Right Volume (5%)   A Toggle Mute   B Back"));
+    } else {
+        surf_text(s, 20, PANEL_H - 14, PANEL_W - 20, 14, 0x9CA6BFu,
+                  hub_tr("A 确认  B 返回  方向键 选择/调整  L+R 关闭",
+                         "A 決定  B 戻る  十字キー 選択/変更  L+R 閉じる",
+                         "A Confirm   B Close   D-Pad Select/Adjust   L+R Toggle"));
+    }
     g_menu.dirty = false;
     g_menu.panel_tex_dirty = true;
 }

@@ -241,6 +241,10 @@
 "pad.action.toggle_touch" = "仮想パッド切替";
 "pad.action.toggle_cursor" = "仮想カーソル切替";
 "pad.action.screenshot" = "スクリーンショット";
+"pad.action.toggle_abxy" = "ABXY / BAYX 配置を切替";
+"pad.virtual_face_layout" = "仮想ボタン配置";
+"pad.layout_abxy" = "ABXY (Xbox)";
+"pad.layout_bayx" = "BAYX (任天堂)";
 
 "pad.axis.none" = "無効";
 "pad.axis.cursor" = "マウスカーソル";
@@ -276,6 +280,16 @@
 "runtime.virtual_pad" = "仮想パッド";
 "runtime.screenshot" = "スクショ";
 "runtime.screenshot_saved" = "スクリーンショットを保存しました";
+"runtime.floating_screenshot" = "フローティング撮影ボタン";
+"runtime.section_audio" = "オーディオミキサー";
+"audio.master" = "マスター";
+"audio.bgm" = "BGM";
+"audio.se" = "効果音 (SE)";
+"audio.voice" = "ボイス";
+"audio.mute" = "ミュート";
+"audio.unmute" = "ミュート解除";
+"audio.muted" = "ミュート中";
+"audio.reset" = "ミキサーをリセット";
 "runtime.speed" = "ゲーム速度";
 "runtime.section_ai6_actions" = "AI6WIN ショートカット";
 "runtime.backlog" = "バックログ";
@@ -298,6 +312,8 @@
 "settings.palette" = "カラーパレット";
 "settings.section_engine" = "エンジンと操作";
 "settings.default_encoding" = "既定の文字コード";
+"settings.keep_screen_on" = "プレイ中は画面を常時点灯";
+"settings.floating_screenshot" = "フローティング撮影ボタン";
 "settings.save_screenshots_photos" = "スクリーンショットを写真アプリにも保存";
 "settings.section_online" = "オンライン・クラウド";
 "settings.online_install" = "オンライン導入";
@@ -328,8 +344,31 @@
 "about.version" = "バージョン";
 "about.licenses" = "オープンソースライセンス";
 "update.check" = "アップデートを確認";
+"update.auto_check" = "起動時にアップデートを自動確認";
 "update.up_to_date" = "最新バージョンです";
 "update.failed" = "確認に失敗しました";
 "update.available_title" = "アップデートがあります";
+"update.banner_title" = "ElfHub %@ が公開されました。";
+"update.now" = "今すぐ更新";
+"update.section_version" = "バージョン情報";
+"update.latest_version" = "最新バージョン";
+"update.package_size" = "パッケージサイズ";
+"update.section_notes" = "更新内容";
+"update.notes_fallback" = "新しいバージョンが利用可能です。SideStore / AltStore または IPA のダウンロードから更新できます。";
+"update.section_methods" = "更新方法";
+"update.open_sidestore" = "SideStore で更新";
+"update.open_altstore" = "AltStore で更新";
+"update.downloading_ipa" = "IPA をダウンロード中...";
+"update.download_share_ipa" = "IPA をダウンロードして共有";
+"update.methods_footer" = "SideStore / AltStore では elf.000.moe から直接更新できます。TrollStore や LiveContainer 等では IPA をダウンロードして共有してください。";
+"update.ipa_download_failed" = "IPA のダウンロードまたは検証に失敗しました。再試行するか GitHub リリースページをご利用ください。";
 "update.open_release" = "GitHub リリースを開く";
 "update.error_parse" = "リリース情報の解析に失敗しました。";
+"update.error_network" = "更新サーバーに接続できませんでした。";
+
+/* バックグラウンドダウンロード */
+"bg.download_preparing" = "準備中...";
+"bg.download_done" = "ダウンロード完了";
+"bg.download_failed" = "ダウンロード失敗";
+"bg.download_paused" = "ダウンロード一時停止";
+"bg.download_paused_body" = "%@\nElfHub に戻ってダウンロードを再開してください。";

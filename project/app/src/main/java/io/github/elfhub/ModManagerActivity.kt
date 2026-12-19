@@ -339,16 +339,14 @@ class ModManagerActivity : ThemedActivity(), GameAccentHost {
             return
         }
         if (globalModTxInProgress.get() || blockIfGameRunning()) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
-            @Suppress("DEPRECATION")
-            startActivityForResult(intent, REQ_PICK_PATCH)
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, R.string.picker_unavailable, Toast.LENGTH_SHORT).show()
+        if (!DocumentPickerLauncher.launch(
+                activity = this,
+                requestCode = REQ_PICK_PATCH,
+                allowMultiple = false,
+                fallbackChooserTitle = getString(R.string.mod_mgr_btn_install_latest)
+            )
+        ) {
+            DocumentPickerLauncher.showUnavailable(this)
         }
     }
 

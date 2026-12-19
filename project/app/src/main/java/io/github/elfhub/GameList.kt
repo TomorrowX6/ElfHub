@@ -427,7 +427,7 @@ object GameList {
     @Volatile
     private var lastSavedSnapshotJson: String? = null
 
-    private fun sortGames(
+    internal fun sortGames(
         context: Context,
         games: List<InstalledGame>,
         sortMode: GameSortMode
