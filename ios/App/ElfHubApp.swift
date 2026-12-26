@@ -94,8 +94,10 @@ struct ElfHubApp: App {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        Timer.scheduledTimer(withTimeInterval: 0.05, repeats: false) { _ in
-            Task { @MainActor in
+        // SDL pumps CFRunLoop during self-test; run directly from a RunLoop timer outside
+        // the main dispatch queue (matching real gameplay) and verify main-queue + overlay health.
+        let timer = Timer(timeInterval: 0.05, repeats: false) { _ in
+            MainActor.assumeIsolated {
                 let fm = FileManager.default
                 let docs = HubPaths.documents
                 let pending = docs.appendingPathComponent(".\(mode.rawValue).bmp")
@@ -116,7 +118,38 @@ struct ElfHubApp: App {
                     "--max-frames", "15"
                 ]
 
+                var mainQueueDrainedDuringEngine = false
+                var overlayAttachedTopmost = false
+                weak var probeWindow: UIWindow?
+                var probeOverlay: UIView?
+
                 elfhub_ios_begin_game()
+                elfhub_ios_set_runtime_callbacks(
+                    { window in
+                        guard let hostView = window.rootViewController?.view else { return }
+                        let probe = UIView(frame: hostView.bounds)
+                        probe.isUserInteractionEnabled = false
+                        hostView.addSubview(probe)
+                        probeWindow = window
+                        probeOverlay = probe
+                        overlayAttachedTopmost = (hostView.subviews.last === probe)
+                    },
+                    {
+                        if let hostView = probeWindow?.rootViewController?.view, let probe = probeOverlay {
+                            overlayAttachedTopmost = (hostView.subviews.last === probe)
+                        }
+                    },
+                    nil,
+                    {
+                        probeOverlay?.removeFromSuperview()
+                        probeOverlay = nil
+                        probeWindow = nil
+                    }
+                )
+                DispatchQueue.main.async {
+                    mainQueueDrainedDuringEngine = true
+                }
+
                 let rc: Int32
                 switch mode {
                 case .ai5:
@@ -126,7 +159,7 @@ struct ElfHubApp: App {
                 }
                 elfhub_ios_end_game()
 
-                if rc == 0, fm.fileExists(atPath: pending.path) {
+                if rc == 0, mainQueueDrainedDuringEngine, overlayAttachedTopmost, fm.fileExists(atPath: pending.path) {
                     do {
                         try fm.moveItem(at: pending, to: finalShot)
                     } catch {
@@ -134,9 +167,16 @@ struct ElfHubApp: App {
                     }
                 } else {
                     try? fm.removeItem(at: pending)
-                    NSLog("ElfHub %@ failed with exit code %d", mode.rawValue, rc)
+                    NSLog(
+                        "ElfHub %@ failed: rc=%d mainQueueDrained=%@ overlayTopmost=%@",
+                        mode.rawValue,
+                        rc,
+                        mainQueueDrainedDuringEngine ? "yes" : "no",
+                        overlayAttachedTopmost ? "yes" : "no"
+                    )
                 }
             }
         }
+        RunLoop.main.add(timer, forMode: .common)
     }
 }

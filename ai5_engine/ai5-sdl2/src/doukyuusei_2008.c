@@ -40,6 +40,9 @@
 #include "ai5_android.h"
 #include "ai5_ai_translate.h"
 #include "ai5_encoding.h"
+#if defined(ELFHUB_IOS) || defined(ELFHUB_SWITCH)
+#include "elfhub_platform.h"
+#endif
 #include "asset.h"
 #include "audio.h"
 #include "cursor.h"
@@ -4606,19 +4609,25 @@ static void d2008_util_input_name(struct param_list *params)
 	bool prev_ov0 = gfx.overlay[0].enabled;
 	SDL_Surface *ov = gfx_get_overlay(1);
 
+	const SDL_Rect name_box = { 150, 188, 340, 44 };
 	const SDL_Rect ok_btn  = { 150, 260, 100, 40 };
 	const SDL_Rect def_btn = { 270, 260, 100, 40 };
 	const SDL_Rect bs_btn  = { 390, 260, 100, 40 };
 
 	_input_wait_until_up(INPUT_ACTIVATE);
 	_input_wait_until_up(INPUT_CANCEL);
+#ifndef ELFHUB_IOS
 	SDL_StartTextInput();
+#endif
 
 	int sel_btn = 0; // 0=OK, 1=Default, 2=Backspace
 	bool done = false;
 	bool dirty = true;
 
 	while (!done && !vm_restart_requested()) {
+#ifdef ELFHUB_IOS
+		elfhub_ios_tick();
+#endif
 		if (atomic_load(&g_ai5_quit_requested)) {
 			SDL_StopTextInput();
 			sys_exit(0);
@@ -4737,7 +4746,10 @@ static void d2008_util_input_name(struct param_list *params)
 					continue;
 				int mx = 0, my = 0;
 				d2008_mouse_event_to_logical(e.button.x, e.button.y, &mx, &my);
-				if (mx >= ok_btn.x && mx < ok_btn.x + ok_btn.w
+				if (mx >= name_box.x && mx < name_box.x + name_box.w
+						&& my >= name_box.y && my < name_box.y + name_box.h) {
+					SDL_StartTextInput();
+				} else if (mx >= ok_btn.x && mx < ok_btn.x + ok_btn.w
 						&& my >= ok_btn.y && my < ok_btn.y + ok_btn.h) {
 					done = true;
 				} else if (mx >= def_btn.x && mx < def_btn.x + def_btn.w
@@ -4760,7 +4772,10 @@ static void d2008_util_input_name(struct param_list *params)
 				int mx = 0, my = 0;
 				if (!d2008_touch_event_to_logical(e.tfinger.x, e.tfinger.y, &mx, &my))
 					continue;
-				if (mx >= def_btn.x && mx < def_btn.x + def_btn.w
+				if (mx >= name_box.x && mx < name_box.x + name_box.w
+						&& my >= name_box.y && my < name_box.y + name_box.h) {
+					SDL_StartTextInput();
+				} else if (mx >= def_btn.x && mx < def_btn.x + def_btn.w
 						&& my >= def_btn.y && my < def_btn.y + def_btn.h) {
 					memcpy(cur_raw, def_raw, 20);
 					cur_raw[19] = '\0';

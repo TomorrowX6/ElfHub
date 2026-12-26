@@ -178,6 +178,27 @@ int main(void) {
         self.assertIn("closing.windowScene = nil;", platform_m)
         self.assertIn("glFinish();", platform_m)
 
+    def test_ios_launches_sdl_outside_main_dispatch_queue_and_after_renderer(self):
+        game_lib = (IOS_DIR / "App/GameLibrary.swift").read_text(encoding="utf-8")
+        app_swift = (IOS_DIR / "App/ElfHubApp.swift").read_text(encoding="utf-8")
+        ai5_gfx = (ROOT / "ai5_engine/ai5-sdl2/src/gfx.c").read_text(encoding="utf-8")
+        ai6_main = (ROOT / "engine/ai6_main.c").read_text(encoding="utf-8")
+
+        self.assertIn("RunLoop.main.add(timer, forMode: .common)", game_lib)
+        self.assertIn("MainActor.assumeIsolated", game_lib)
+        self.assertIn("RunLoop.main.add(timer, forMode: .common)", app_swift)
+        self.assertIn("MainActor.assumeIsolated", app_swift)
+
+        # Runtime overlay attaches inside elfhub_ios_begin_window, which must run AFTER
+        # SDL_CreateRenderer so SDL's Metal/GL view cannot cover the overlay buttons.
+        ai5_ren_pos = ai5_gfx.index("SDL_CTOR(SDL_CreateRenderer, gfx.renderer")
+        ai5_win_pos = ai5_gfx.index("elfhub_ios_begin_window(gfx.window);")
+        self.assertGreater(ai5_win_pos, ai5_ren_pos)
+
+        ai6_ren_pos = ai6_main.index("SDL_Renderer *ren = SDL_CreateRenderer(win,")
+        ai6_win_pos = ai6_main.index("elfhub_ios_begin_window(win);", ai6_ren_pos)
+        self.assertGreater(ai6_win_pos, ai6_ren_pos)
+
 
 if __name__ == "__main__":
     unittest.main()

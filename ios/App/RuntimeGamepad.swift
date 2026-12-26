@@ -46,6 +46,7 @@ final class RuntimeGameSession {
             view.frame = hostView.bounds
             view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             hostView.addSubview(view)
+            hostView.bringSubviewToFront(view)
             self.overlay = view
         }
         if Thread.isMainThread {
@@ -72,7 +73,28 @@ final class RuntimeGameSession {
     }
 
     func tick() {
+        ensureOverlayOnTop()
         overlay?.pollFrame()
+    }
+
+    private func ensureOverlayOnTop() {
+        guard Thread.isMainThread, !detached, let window = gameWindow,
+              let root = window.rootViewController,
+              let hostView = root.view else { return }
+        guard let overlay else {
+            attach(to: window)
+            return
+        }
+        if overlay.superview !== hostView {
+            overlay.removeFromSuperview()
+            overlay.frame = hostView.bounds
+            hostView.addSubview(overlay)
+        } else if hostView.subviews.last !== overlay {
+            hostView.bringSubviewToFront(overlay)
+        }
+        if overlay.frame != hostView.bounds {
+            overlay.frame = hostView.bounds
+        }
     }
 
     func updateState(skipActive: Bool, autoActive: Bool, speed: Int, moviePlaying: Bool) {

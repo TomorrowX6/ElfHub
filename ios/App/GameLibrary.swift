@@ -683,7 +683,14 @@ final class GameLibrary: ObservableObject {
                 await WebDavSync.waitForPendingSync(gameID: gameID)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
-            self?.executeEngineLoop(record: record, engine: engine, args: args)
+            // SDL pumps CFRunLoop during gameplay; launch from a RunLoop timer outside the
+            // main dispatch queue so UIKit touch delivery and DispatchQueue.main never deadlock.
+            let timer = Timer(timeInterval: 0.01, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.executeEngineLoop(record: record, engine: engine, args: args)
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
         }
     }
 
