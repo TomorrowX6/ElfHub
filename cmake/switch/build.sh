@@ -17,7 +17,7 @@ fi
 
 GIT_COMMIT="${ELFHUB_GIT_COMMIT:-$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)}"
 GIT_TIMESTAMP="${ELFHUB_GIT_TIMESTAMP:-$(git show -s --format=%cs HEAD 2>/dev/null || echo unknown)}"
-APP_VERSION="${ELFHUB_APP_VERSION:-1.1.27}"
+APP_VERSION="${ELFHUB_APP_VERSION:-1.1.28}"
 
 mkdir -p "$BUILD_DIR"
 

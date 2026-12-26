@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #ifndef ELFHUB_APP_VERSION
-#define ELFHUB_APP_VERSION "1.1.27"
+#define ELFHUB_APP_VERSION "1.1.28"
 #endif
 
 #define ELFHUB_UPDATE_GITHUB_API   "https://api.github.com/repos/TomorrowX6/ElfHub/releases/latest"

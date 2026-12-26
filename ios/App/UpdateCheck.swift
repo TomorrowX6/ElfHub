@@ -34,7 +34,7 @@ enum UpdateChecker {
     static let altStoreURL = URL(string: "altstore://source?url=https%3A%2F%2Felf.000.moe%2Fstore%2Ffiles%2Faltstore%2Fsource.json")!
 
     static var currentMarketingVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.27"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.1.28"
     }
 
     static var currentBuildNumber: Int {

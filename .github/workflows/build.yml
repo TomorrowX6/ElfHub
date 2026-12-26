@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  ELFHUB_RELEASE_VERSION: '1.1.27'
+  ELFHUB_RELEASE_VERSION: '1.1.28'
 
 jobs:
   host-build-check:
