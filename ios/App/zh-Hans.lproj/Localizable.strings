@@ -331,7 +331,7 @@
 "tools.cache_cleared" = "临时缓存已清理。";
 "tools.section_fonts" = "自定义字体 (Documents/Fonts)";
 "tools.import_font" = "导入字体 (.ttf / .otf / .ttc)";
-"tools.system_font" = "iOS 系统默认字体 (苹方 / 冬青黑体)";
+"tools.system_font" = "内置默认字体 (Noto Sans CJK)";
 "tools.font_imported" = "已导入字体：%@";
 "tools.section_logs" = "诊断日志";
 "tools.engine_log" = "引擎运行日志";

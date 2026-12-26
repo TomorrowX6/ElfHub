@@ -331,7 +331,7 @@
 "tools.cache_cleared" = "一時キャッシュを削除しました。";
 "tools.section_fonts" = "カスタムフォント (Documents/Fonts)";
 "tools.import_font" = "フォントを追加 (.ttf / .otf / .ttc)";
-"tools.system_font" = "iOS 標準フォント (PingFang / ヒラギノ)";
+"tools.system_font" = "内蔵標準フォント (Noto Sans CJK)";
 "tools.font_imported" = "フォントを追加しました: %@";
 "tools.section_logs" = "診断ログ";
 "tools.engine_log" = "エンジンログ";

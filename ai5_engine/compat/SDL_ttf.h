@@ -23,6 +23,9 @@ const char *TTF_GetError(void);
 TTF_Font *TTF_OpenFontIndex(const char *file, int ptsize, long index);
 TTF_Font *TTF_OpenFontIndexRW(SDL_RWops *src, int freesrc, int ptsize, long index);
 void TTF_CloseFont(TTF_Font *font);
+int TTF_FontFileCanOpen(const char *file, long index);
+int TTF_FontFileRendersCJK(const char *file, long index);
+int TTF_FontRendersCJK(TTF_Font *font);
 
 int TTF_FontAscent(const TTF_Font *font);
 int TTF_FontDescent(const TTF_Font *font);

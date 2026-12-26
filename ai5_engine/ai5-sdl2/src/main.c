@@ -2392,16 +2392,16 @@ static void selftest_draw_text(SDL_Renderer *ren, TTF_Font *font, int x, int y,
 
 static TTF_Font *selftest_open_font(const char *font_path, int font_face, int ptsize)
 {
+	if (font_path && font_path[0]) {
+		if (!file_exists(font_path))
+			return NULL;
+		return TTF_OpenFontIndex(font_path, ptsize, font_face >= 0 ? font_face : 0);
+	}
 	TTF_Font *f = NULL;
-	if (font_path && font_path[0] && file_exists(font_path)) {
-		f = TTF_OpenFontIndex(font_path, ptsize, font_face >= 0 ? font_face : 0);
-	}
 #ifdef EMBED_TAHOMA
-	if (!f) {
-		SDL_RWops *rw = SDL_RWFromConstMem(font_tahoma, (int)font_tahoma_len);
-		if (rw)
-			f = TTF_OpenFontIndexRW(rw, 1, ptsize, 0);
-	}
+	SDL_RWops *rw = SDL_RWFromConstMem(font_tahoma, (int)font_tahoma_len);
+	if (rw)
+		f = TTF_OpenFontIndexRW(rw, 1, ptsize, 0);
 #endif
 	return f;
 }
@@ -2513,6 +2513,16 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 	bool ttf_ok = (TTF_Init() == 0);
 	TTF_Font *title_font = ttf_ok ? selftest_open_font(font_path, font_face, 28) : NULL;
 	TTF_Font *body_font = ttf_ok ? selftest_open_font(font_path, font_face, 16) : NULL;
+	bool font_cjk_ok = (body_font && TTF_FontRendersCJK(body_font));
+	bool explicit_font_failed = false;
+	if (font_path && font_path[0]) {
+		if (!title_font || !body_font || !font_cjk_ok) {
+			WARNING("selftest: explicit --font \"%s\" failed to render CJK glyphs", font_path);
+			explicit_font_failed = true;
+		} else {
+			NOTICE("selftest: CJK font verified: \"%s\"", font_path);
+		}
+	}
 
 	static const SDL_Color bars[8] = {
 		{ 235, 235, 235, 255 },
@@ -2525,7 +2535,7 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 		{  52,  58,  72, 255 },
 	};
 
-	bool quit = false;
+	bool quit = explicit_font_failed;
 	for (int f = 0; f < frames && !quit; f++) {
 		SDL_SetRenderDrawColor(sw_ren, 20, 24, 36, 255);
 		SDL_RenderClear(sw_ren);
@@ -2571,6 +2581,10 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 		char line2[160];
 		snprintf(line2, sizeof(line2), "Build: %s", AI5_SDL2_VERSION);
 		selftest_draw_text(sw_ren, body_font, 40, 398, line2, muted);
+		if (font_cjk_ok) {
+			SDL_Color mint = { 134, 239, 172, 255 };
+			selftest_draw_text(sw_ren, body_font, 40, 430, "CJK: 日本語 / 简体中文 OK", mint);
+		}
 
 		SDL_RenderPresent(sw_ren);
 
@@ -2621,8 +2635,8 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 			SDL_Delay(16);
 	}
 
-	int rc = 0;
-	if (shot_path && shot_path[0]) {
+	int rc = explicit_font_failed ? 1 : 0;
+	if (rc == 0 && shot_path && shot_path[0]) {
 		const char *slash = strrchr(shot_path, '/');
 		if (slash && slash > shot_path) {
 			size_t dlen = (size_t)(slash - shot_path);

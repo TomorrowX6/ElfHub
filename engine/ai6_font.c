@@ -33,7 +33,11 @@ static const char *k_fallback_fonts[] = {
     "sdmc:/switch/elfhub/assets/fonts/VL-Gothic-Regular.ttf",
     "sdmc:/switch/elfhub/assets/fonts/MTLc3m.ttf",
     /* iOS system CJK & UI fonts */
+    "/System/Library/Fonts/CoreAddition/PingFang.ttc",
+    "/System/Library/Fonts/Core/PingFang.ttc",
     "/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+    "/System/Library/Fonts/LanguageSupport/HiraginoSans-W3.ttc",
+    "/System/Library/Fonts/CoreAddition/HiraginoSans-W3.ttc",
     "/System/Library/Fonts/Core/HiraginoSans-W3.ttc",
     "/System/Library/Fonts/Core/HelveticaNeue.ttc",
     /* Android system & OEM CJK fonts */
@@ -58,19 +62,93 @@ static const char *k_fallback_fonts[] = {
     NULL
 };
 
-Ai6Font *ai6_font_create(const char *font_path) {
+static int ascii_strcasecmp(const char *a, const char *b) {
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a++;
+        unsigned char cb = (unsigned char)*b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb - 'A' + 'a');
+        if (ca != cb) return (int)ca - (int)cb;
+    }
+    return (int)(unsigned char)*a - (int)(unsigned char)*b;
+}
+
+static FT_Long preferred_face_index(const char *path, Ai6Encoding enc) {
+    if (!path || !path[0]) return 0;
+    if (enc != AI6_ENC_CP936 && enc != AI6_ENC_UTF8) return 0;
+    const char *base = path;
+    const char *slash = strrchr(path, '/');
+    const char *bslash = strrchr(path, '\\');
+    if (slash && slash + 1 > base) base = slash + 1;
+    if (bslash && bslash + 1 > base) base = bslash + 1;
+    if (ascii_strcasecmp(base, "NotoSansCJK-Regular.ttc") == 0 ||
+        ascii_strcasecmp(base, "NotoSerifCJK-Regular.ttc") == 0) {
+        return 2; /* Simplified Chinese face in Noto CJK super-OTC */
+    }
+    return 0;
+}
+
+static int open_face_with_pref(FT_Library lib, const char *path, Ai6Encoding enc, FT_Face *out_face) {
+    if (!lib || !path || !path[0] || !out_face) return 0;
+    FT_Long idx = preferred_face_index(path, enc);
+    if (FT_New_Face(lib, path, idx, out_face) == 0) return 1;
+    if (idx != 0 && FT_New_Face(lib, path, 0, out_face) == 0) return 1;
+    return 0;
+}
+
+static int face_renders_cjk(FT_Face face, int restore_px_size) {
+    if (!face) return 0;
+    FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+    int sized = 0;
+    if (FT_IS_SCALABLE(face)) {
+        sized = (FT_Set_Pixel_Sizes(face, 0, 22) == 0);
+    } else if (face->num_fixed_sizes > 0) {
+        sized = (FT_Select_Size(face, 0) == 0);
+    }
+    if (!sized) return 0;
+
+    static const uint32_t k_probes[] = { 0x3042u, 0x4E2Du }; /* あ, 中 */
+    int ok = 1;
+    for (size_t i = 0; i < sizeof(k_probes) / sizeof(k_probes[0]); i++) {
+        FT_UInt gi = FT_Get_Char_Index(face, k_probes[i]);
+        if (gi == 0) { ok = 0; break; }
+        FT_Error err = FT_Load_Glyph(face, gi, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
+        if (err != 0) err = FT_Load_Glyph(face, gi, FT_LOAD_RENDER);
+        if (err != 0 || face->glyph->bitmap.width == 0 || face->glyph->bitmap.rows == 0) {
+            ok = 0;
+            break;
+        }
+    }
+    if (restore_px_size > 0 && FT_IS_SCALABLE(face)) {
+        FT_Set_Pixel_Sizes(face, 0, (FT_UInt)restore_px_size);
+    }
+    return ok;
+}
+
+Ai6Font *ai6_font_create_for_encoding(const char *font_path, Ai6Encoding enc) {
     Ai6Font *f = (Ai6Font *)calloc(1, sizeof(Ai6Font));
     if (!f) return NULL;
     if (FT_Init_FreeType(&f->lib) != 0) { free(f); return NULL; }
 
     int loaded = 0;
     if (font_path && font_path[0]) {
-        if (FT_New_Face(f->lib, font_path, 0, &f->face) == 0) loaded = 1;
+        if (open_face_with_pref(f->lib, font_path, enc, &f->face)) loaded = 1;
     }
-    for (int i = 0; !loaded && k_fallback_fonts[i]; i++) {
-        if (FT_New_Face(f->lib, k_fallback_fonts[i], 0, &f->face) == 0) {
-            loaded = 1;
-            break;
+    if (!loaded) {
+        const char *fallback_non_cjk = NULL;
+        for (int i = 0; k_fallback_fonts[i]; i++) {
+            FT_Face cand = NULL;
+            if (!open_face_with_pref(f->lib, k_fallback_fonts[i], enc, &cand)) continue;
+            if (face_renders_cjk(cand, 0)) {
+                f->face = cand;
+                loaded = 1;
+                break;
+            }
+            if (!fallback_non_cjk) fallback_non_cjk = k_fallback_fonts[i];
+            FT_Done_Face(cand);
+        }
+        if (!loaded && fallback_non_cjk) {
+            if (open_face_with_pref(f->lib, fallback_non_cjk, enc, &f->face)) loaded = 1;
         }
     }
     if (!loaded) {
@@ -82,6 +160,15 @@ Ai6Font *ai6_font_create(const char *font_path) {
     f->cur_size = 22;
     FT_Set_Pixel_Sizes(f->face, 0, (FT_UInt)f->cur_size);
     return f;
+}
+
+Ai6Font *ai6_font_create(const char *font_path) {
+    return ai6_font_create_for_encoding(font_path, AI6_ENC_AUTO);
+}
+
+int ai6_font_renders_cjk(Ai6Font *f) {
+    if (!f || !f->face) return 0;
+    return face_renders_cjk(f->face, f->cur_size);
 }
 
 void ai6_font_destroy(Ai6Font *f) {

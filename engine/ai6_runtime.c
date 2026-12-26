@@ -2506,7 +2506,7 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
         ai6_runtime_destroy(rt);
         return NULL;
     }
-    rt->font = ai6_font_create(font_path);
+    rt->font = ai6_font_create_for_encoding(font_path, rt->encoding);
     rt->audio = ai6_audio_create(headless);
     if (rt->audio) {
         ai6_audio_set_archives(rt->audio, &rt->music_arc, &rt->effect_arc, &rt->voice_arc);

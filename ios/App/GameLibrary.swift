@@ -65,7 +65,9 @@ struct InstalledGameRecord: Identifiable, Hashable {
     }
 
     func effectiveFontPath() -> String? {
-        GameSettingsStore.fontPath(for: entry.id) ?? GameSettingsStore.defaultFontPath()
+        GameSettingsStore.fontPath(for: entry.id)
+            ?? GameSettingsStore.defaultFontPath()
+            ?? HubPaths.bundledDefaultFontPath
     }
 }
 
@@ -306,6 +308,27 @@ enum HubPaths {
 
     static var engineLogFile: URL { logsDir.appendingPathComponent("engine.log") }
     static var crashLogFile: URL { logsDir.appendingPathComponent("crash.log") }
+
+    static var bundledDefaultFontURL: URL? {
+        if let url = Bundle.main.url(
+            forResource: "NotoSansCJK-Regular",
+            withExtension: "ttc",
+            subdirectory: "Fonts"
+        ), FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        if let direct = Bundle.main.resourceURL?
+            .appendingPathComponent("Fonts", isDirectory: true)
+            .appendingPathComponent("NotoSansCJK-Regular.ttc"),
+           FileManager.default.fileExists(atPath: direct.path) {
+            return direct
+        }
+        return nil
+    }
+
+    static var bundledDefaultFontPath: String? {
+        bundledDefaultFontURL?.path
+    }
 
     static func saveDir(for gameID: String) -> URL {
         savesDir.appendingPathComponent(sanitizeSlug(gameID), isDirectory: true)

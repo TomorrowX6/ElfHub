@@ -103,9 +103,15 @@ struct ElfHubApp: App {
                 try? fm.removeItem(at: pending)
                 try? fm.removeItem(at: finalShot)
 
+                guard let bundledFontPath = HubPaths.bundledDefaultFontPath else {
+                    NSLog("ElfHub %@ failed: bundled NotoSansCJK-Regular.ttc missing", mode.rawValue)
+                    return
+                }
+
                 let args = [
                     "ElfHub",
                     "--selftest",
+                    "--font", bundledFontPath,
                     "--shot", pending.path,
                     "--max-frames", "15"
                 ]

@@ -331,7 +331,7 @@
 "tools.cache_cleared" = "Temporary cache cleared.";
 "tools.section_fonts" = "Custom Fonts (Documents/Fonts)";
 "tools.import_font" = "Import Font (.ttf / .otf / .ttc)";
-"tools.system_font" = "iOS System Default (PingFang / Hiragino)";
+"tools.system_font" = "Built-in Default (Noto Sans CJK)";
 "tools.font_imported" = "Imported font: %@";
 "tools.section_logs" = "Diagnostic Logs";
 "tools.engine_log" = "Engine Log";

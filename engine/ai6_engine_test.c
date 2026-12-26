@@ -755,6 +755,61 @@ static void test_ai6_06_ui_confirm_kind_reset(void) {
     printf("[PASS] AI6-06: ui_confirm_kind reset on all exit paths\n");
 }
 
+static void test_ai6_07_font_cjk_selection(void) {
+    const char *latin_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+    if (access(latin_path, R_OK) == 0) {
+        Ai6Font *latin = ai6_font_create_for_encoding(latin_path, AI6_ENC_UTF8);
+        CHECK(latin != NULL, "Explicit Latin font should still open");
+        CHECK(ai6_font_renders_cjk(latin) == 0, "Latin-only DejaVuSans must report renders_cjk=0");
+        ai6_font_destroy(latin);
+    }
+
+    static const char *cjk_candidates[] = {
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+        NULL
+    };
+    const char *cjk_path = NULL;
+    for (int i = 0; cjk_candidates[i]; i++) {
+        if (access(cjk_candidates[i], R_OK) == 0) {
+            cjk_path = cjk_candidates[i];
+            break;
+        }
+    }
+
+    if (cjk_path) {
+        Ai6Font *cjk = ai6_font_create_for_encoding(cjk_path, AI6_ENC_CP936);
+        CHECK(cjk != NULL, "Explicit CJK font must open with CP936 preference");
+        CHECK(ai6_font_renders_cjk(cjk) == 1, "CJK font must report renders_cjk=1");
+
+        Ai6Image canvas;
+        memset(&canvas, 0, sizeof(canvas));
+        CHECK(ai6_image_alloc(&canvas, 320, 64) == 0, "Allocate canvas for CJK font draw");
+        memset(canvas.bgra, 0, (size_t)canvas.w * (size_t)canvas.h * 4u);
+        ai6_font_set_size(cjk, 20);
+        ai6_font_draw_text(cjk, &canvas, 8, 8, 304, 24,
+                           "主人公の名前 / 主角姓名 遗作", AI6_ENC_UTF8, 255, 255, 255, 0);
+        size_t lit = 0;
+        for (size_t i = 0; i < (size_t)canvas.w * (size_t)canvas.h; i++) {
+            if (canvas.bgra[i * 4u + 0] || canvas.bgra[i * 4u + 1] || canvas.bgra[i * 4u + 2]) lit++;
+        }
+        CHECK(lit > 100, "Rendered CJK text must produce visible non-empty pixels");
+        ai6_image_free(&canvas);
+        ai6_font_destroy(cjk);
+
+        /* Fallback with NULL or missing path must pick a CJK-capable system font */
+        Ai6Font *fb = ai6_font_create_for_encoding("/nonexistent/elfhub_missing.ttc", AI6_ENC_UTF8);
+        CHECK(fb != NULL, "Fallback font must open when explicit path is missing");
+        CHECK(ai6_font_renders_cjk(fb) == 1, "Fallback font must prefer CJK over Latin-only");
+        ai6_font_destroy(fb);
+    }
+
+    printf("[PASS] AI6-07: CJK font probe and fallback selection%s\n",
+           cjk_path ? " (with system CJK font)" : " (Latin-only host)");
+}
+
 int main(void) {
     test_ai6_01_vm_add_module_and_fallback();
     test_ai6_02_sidebar_and_sl_from_title();
@@ -762,6 +817,7 @@ int main(void) {
     test_ai6_04_save_write_range_trailer();
     test_ai6_05_k2_cglist_overflow();
     test_ai6_06_ui_confirm_kind_reset();
+    test_ai6_07_font_cjk_selection();
     if (g_failures > 0) {
         fprintf(stderr, "AI6 engine regression tests FAILED (%d failure(s))\n", g_failures);
         return 1;

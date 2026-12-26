@@ -127,7 +127,11 @@ static const char *find_fallback_font_path(void)
 {
 	static const char *candidates[] = {
 #if defined(ELFHUB_IOS)
+		"/System/Library/Fonts/CoreAddition/PingFang.ttc",
+		"/System/Library/Fonts/Core/PingFang.ttc",
 		"/System/Library/Fonts/LanguageSupport/PingFang.ttc",
+		"/System/Library/Fonts/LanguageSupport/HiraginoSans-W3.ttc",
+		"/System/Library/Fonts/CoreAddition/HiraginoSans-W3.ttc",
 		"/System/Library/Fonts/Core/HiraginoSans-W3.ttc",
 		"/System/Library/Fonts/Core/HelveticaNeue.ttc",
 #elif defined(__SWITCH__) || defined(ELFHUB_SWITCH)
@@ -147,14 +151,45 @@ static const char *find_fallback_font_path(void)
 		"/system/fonts/DroidSansFallback.ttf",
 		"/system/fonts/Roboto-Regular.ttf",
 		"/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+		"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
 		AI5_DATA_DIR "/fonts/DotGothic16-Regular.ttf",
 		"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 	};
+	const char *first_openable = NULL;
 	for (unsigned i = 0; i < ARRAY_SIZE(candidates); i++) {
-		if (file_exists(candidates[i]))
+		if (!file_exists(candidates[i]))
+			continue;
+		if (TTF_FontFileRendersCJK(candidates[i], 0))
 			return candidates[i];
+		if (!first_openable && TTF_FontFileCanOpen(candidates[i], 0))
+			first_openable = candidates[i];
 	}
-	return NULL;
+	return first_openable;
+}
+
+static int preferred_font_face(const char *path, int face, bool for_eng)
+{
+	if (face >= 0)
+		return face;
+	const char *base = path ? path_basename(path) : NULL;
+	if (!base)
+		return 0;
+	if (for_eng && !strcasecmp(base, "msgothic.ttc"))
+		return 1; // MS PGothic
+	if (!strcasecmp(base, "NotoSansCJK-Regular.ttc") ||
+			!strcasecmp(base, "NotoSerifCJK-Regular.ttc")) {
+		/* Prefer Simplified Chinese face (index 2) for Cai5*, CP936/UTF-8, or AI inject;
+		 * open_font() automatically falls back to face 0 if the TTC has fewer faces. */
+		if ((game && game_is_cai5(game->id)) ||
+				ai5_encoding_effective() == AI5_ENC_CP936 ||
+				ai5_encoding_effective() == AI5_ENC_UTF8 ||
+				ai5_ai_inject_is_enabled()) {
+			return 2;
+		}
+	}
+	return 0;
 }
 
 static void set_spec_path(struct font_spec *spec, const char *path, int face)
@@ -182,14 +217,11 @@ static void init_ui_font(void)
 static void init_fonts_standard(void)
 {
 	const char *fb = find_fallback_font_path();
+	int fb_face = fb ? preferred_font_face(fb, -1, false) : 0;
 	if (game && game_is_cai5(game->id) && fb) {
-		int face = 0;
-		const char *base = path_basename(fb);
-		if (base && !strcasecmp(base, "NotoSansCJK-Regular.ttc"))
-			face = 2; // Noto Sans CJK SC
-		set_spec_path(&font_spec[FONT_SMALL], fb, face);
-		set_spec_path(&font_spec[FONT_LARGE], fb, face);
-		set_spec_path(&font_spec[FONT_ENG], fb, face);
+		set_spec_path(&font_spec[FONT_SMALL], fb, fb_face);
+		set_spec_path(&font_spec[FONT_LARGE], fb, fb_face);
+		set_spec_path(&font_spec[FONT_ENG], fb, fb_face);
 		return;
 	}
 #ifdef EMBED_DOTGOTHIC
@@ -198,7 +230,7 @@ static void init_fonts_standard(void)
 	if (file_exists(AI5_DATA_DIR "/fonts/DotGothic16-Regular.ttf"))
 		set_spec_path(&font_spec[FONT_SMALL], AI5_DATA_DIR "/fonts/DotGothic16-Regular.ttf", 0);
 	else if (fb)
-		set_spec_path(&font_spec[FONT_SMALL], fb, 0);
+		set_spec_path(&font_spec[FONT_SMALL], fb, fb_face);
 #ifdef EMBED_TAHOMA
 	else
 		font_spec[FONT_SMALL] = EMBEDDED_FONT(tahoma);
@@ -213,7 +245,7 @@ static void init_fonts_standard(void)
 	if (file_exists(AI5_DATA_DIR "/fonts/Kosugi-Regular.ttf"))
 		set_spec_path(&font_spec[FONT_LARGE], AI5_DATA_DIR "/fonts/Kosugi-Regular.ttf", 0);
 	else if (fb)
-		set_spec_path(&font_spec[FONT_LARGE], fb, 0);
+		set_spec_path(&font_spec[FONT_LARGE], fb, fb_face);
 #ifdef EMBED_TAHOMA
 	else
 		font_spec[FONT_LARGE] = EMBEDDED_FONT(tahoma);
@@ -228,7 +260,7 @@ static void init_fonts_standard(void)
 	if (file_exists(AI5_DATA_DIR "/fonts/NotoSansJP-Thin.ttf"))
 		set_spec_path(&font_spec[FONT_ENG], AI5_DATA_DIR "/fonts/NotoSansJP-Thin.ttf", 0);
 	else if (fb)
-		set_spec_path(&font_spec[FONT_ENG], fb, 0);
+		set_spec_path(&font_spec[FONT_ENG], fb, preferred_font_face(fb, -1, true));
 #ifdef EMBED_TAHOMA
 	else
 		font_spec[FONT_ENG] = EMBEDDED_FONT(tahoma);
@@ -246,34 +278,17 @@ void gfx_text_init(const char *font_path, int face)
 
 	memset(font_spec, 0, sizeof(font_spec));
 	init_ui_font();
-	if (font_path && font_path[0] && file_exists(font_path)) {
-		// XXX: we override the default face for msgothic on yuno-eng
-		int face_eng = face;
-		const char *base = path_basename(font_path);
-		if (base && !strcasecmp(base, "msgothic.ttc")) {
-			if (face < 0)
-				face_eng = 1; // MS PGothic
-		} else if (base && (!strcasecmp(base, "NotoSansCJK-Regular.ttc") ||
-				!strcasecmp(base, "NotoSerifCJK-Regular.ttc"))) {
-			/* Prefer Simplified Chinese face (index 2) for Cai5*, CP936/UTF-8, or AI inject;
-			 * open_font() automatically falls back to face 0 if the TTC has fewer faces. */
-			if (face < 0 && ((game && game_is_cai5(game->id)) ||
-					ai5_encoding_effective() == AI5_ENC_CP936 ||
-					ai5_encoding_effective() == AI5_ENC_UTF8 ||
-					ai5_ai_inject_is_enabled())) {
-				face = 2;
-				face_eng = 2;
-			}
-		}
-		if (face < 0) face = 0;
-		if (face_eng < 0) face_eng = 0;
+	if (font_path && font_path[0] && file_exists(font_path) &&
+			TTF_FontFileCanOpen(font_path, face >= 0 ? face : 0)) {
+		int face_main = preferred_font_face(font_path, face, false);
+		int face_eng = preferred_font_face(font_path, face, true);
 
-		set_spec_path(&font_spec[FONT_SMALL], font_path, face);
-		set_spec_path(&font_spec[FONT_LARGE], font_path, face);
+		set_spec_path(&font_spec[FONT_SMALL], font_path, face_main);
+		set_spec_path(&font_spec[FONT_LARGE], font_path, face_main);
 		set_spec_path(&font_spec[FONT_ENG], font_path, face_eng);
 	} else {
 		if (font_path && font_path[0])
-			WARNING("Specified font not found: \"%s\", using fallback font", font_path);
+			WARNING("Specified font not found or unreadable: \"%s\", using fallback font", font_path);
 #ifdef _WIN32
 		if (game->bpp == 8) {
 			// XXX: We only use MS Gothic for indexed color, since direct color

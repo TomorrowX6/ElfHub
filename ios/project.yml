@@ -18,6 +18,9 @@ targets:
       - path: build/Catalog
         type: folder
         buildPhase: resources
+      - path: build/Fonts
+        type: folder
+        buildPhase: resources
       - path: build/licenses
         type: folder
         buildPhase: resources

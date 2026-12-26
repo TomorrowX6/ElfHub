@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include <SDL.h>
+#include <SDL_ttf.h>
 #ifdef AI5_HAVE_VORBISENC
 #include <ogg/ogg.h>
 #include <vorbis/codec.h>
@@ -647,6 +648,62 @@ static void test_ai5_09_cursor_atomic(void)
 	printf("[PASS] AI5-09 ai5_inject_mouse_button atomic cursor coordinates\n");
 }
 
+/* ================= AI5-11: SDL_ttf CJK probe & glyph rendering ================= */
+
+static void test_ai5_11_font_cjk_probe(void)
+{
+	CHECK(TTF_Init() == 0);
+	CHECK(TTF_FontFileCanOpen("/nonexistent/elfhub_missing_font.ttc", 0) == 0);
+	CHECK(TTF_FontFileRendersCJK("/nonexistent/elfhub_missing_font.ttc", 0) == 0);
+
+	/* Corrupt file must not report openable */
+	char corrupt_path[] = "/tmp/ai5_corrupt_font_XXXXXX";
+	int fd = mkstemp(corrupt_path);
+	CHECK(fd >= 0);
+	CHECK(write(fd, "not a valid font", 16) == 16);
+	close(fd);
+	CHECK(TTF_FontFileCanOpen(corrupt_path, 0) == 0);
+	CHECK(TTF_FontFileRendersCJK(corrupt_path, 0) == 0);
+	unlink(corrupt_path);
+
+	const char *latin_path = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
+	if (access(latin_path, R_OK) == 0) {
+		CHECK(TTF_FontFileCanOpen(latin_path, 0) == 1);
+		CHECK(TTF_FontFileRendersCJK(latin_path, 0) == 0);
+	}
+
+	const char *cjk_path = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+	if (access(cjk_path, R_OK) == 0) {
+		CHECK(TTF_FontFileCanOpen(cjk_path, 0) == 1);
+		CHECK(TTF_FontFileRendersCJK(cjk_path, 0) == 1);
+		CHECK(TTF_FontFileRendersCJK(cjk_path, 2) == 1);
+
+		TTF_Font *f = TTF_OpenFontIndex(cjk_path, 16, 2);
+		CHECK(f != NULL);
+		CHECK(TTF_FontRendersCJK(f) == 1);
+
+		SDL_Color white = { 255, 255, 255, 255 };
+		static const Uint32 sample_cps[] = { 0x3042u, 0x4E3Bu, 0x540Du, 0x9057u, 0x4F5Cu }; /* あ 主 名 遗 作 */
+		for (size_t i = 0; i < sizeof(sample_cps) / sizeof(sample_cps[0]); i++) {
+			SDL_Surface *s = TTF_RenderGlyph32_Solid(f, sample_cps[i], white);
+			CHECK(s != NULL && s->w > 4 && s->h > 4);
+			size_t lit = 0;
+			const uint8_t *px = (const uint8_t *)s->pixels;
+			for (int y = 0; y < s->h; y++) {
+				for (int x = 0; x < s->w; x++) {
+					if (px[y * s->pitch + x] != 0) lit++;
+				}
+			}
+			CHECK(lit > 0);
+			SDL_FreeSurface(s);
+		}
+		TTF_CloseFont(f);
+	}
+
+	TTF_Quit();
+	printf("[PASS] AI5-11 SDL_ttf CJK probe and glyph rendering\n");
+}
+
 int main(void)
 {
 	setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -666,6 +723,7 @@ int main(void)
 	test_ai5_09_cursor_atomic();
 	run_test_ai5_10_debug_wb();
 	run_test_ai5_10_aishimai();
+	test_ai5_11_font_cjk_probe();
 
 	SDL_Quit();
 	printf("ALL AI5 AUDIT FIX TESTS PASSED!\n");
