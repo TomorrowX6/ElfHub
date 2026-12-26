@@ -739,6 +739,12 @@ static void render_selftest_frame(Ai6Image *canvas, Ai6Font *font, int frame,
         ai6_font_draw_text(font, canvas, pan_x + 24, pan_y + 56, pan_w - 48, 28,
                            "FreeType Renderer OK  |  SDL2 Software/GPU Pipeline OK",
                            AI6_ENC_UTF8, 125, 211, 252, 1);
+
+        if (ai6_font_renders_cjk(font)) {
+            ai6_font_draw_text(font, canvas, pan_x + 24, pan_y + 92, pan_w - 48, 28,
+                               "CJK: 日本語 / 简体中文 OK",
+                               AI6_ENC_UTF8, 134, 239, 172, 1);
+        }
     }
 }
 
@@ -914,10 +920,17 @@ static int run_selftest(int headless, const char *font_path, const char *shot_pa
         goto cleanup;
     }
 
-    font = ai6_font_create(font_path);
-    if (!font) {
+    font = ai6_font_create_for_encoding(font_path, AI6_ENC_UTF8);
+    if (font_path && font_path[0]) {
+        if (!font || !ai6_font_renders_cjk(font)) {
+            log_crash_diag("Explicit --font '%s' failed to render CJK glyphs in selftest", font_path);
+            ret = 1;
+            goto cleanup;
+        }
+        ALOGI("Self-test CJK font verified: %s", font_path);
+    } else if (!font) {
         ALOGW("ai6_font_create(%s) failed in selftest; continuing with geometric pattern only",
-              (font_path && font_path[0]) ? font_path : "(fallback)");
+              "(fallback)");
     }
 
     for (int f = 0; f < max_frames && !atomic_load(&g_quit_requested); f++) {

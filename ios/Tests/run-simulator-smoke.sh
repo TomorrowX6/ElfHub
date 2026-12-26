@@ -22,6 +22,10 @@ if [[ ! -d "$app" ]]; then
   echo "Missing built simulator app: $app" >&2
   exit 1
 fi
+if [[ ! -s "$app/Fonts/NotoSansCJK-Regular.ttc" ]]; then
+  echo "Missing bundled CJK font in simulator app: $app/Fonts/NotoSansCJK-Regular.ttc" >&2
+  exit 1
+fi
 
 if [[ -z "$device" ]]; then
   device="$(xcrun simctl list devices available -j | python3 -c '

@@ -8,8 +8,10 @@
 typedef struct Ai6Font Ai6Font;
 
 Ai6Font *ai6_font_create(const char *font_path);
+Ai6Font *ai6_font_create_for_encoding(const char *font_path, Ai6Encoding enc);
 void     ai6_font_destroy(Ai6Font *font);
 int      ai6_font_set_size(Ai6Font *font, int px_size);
+int      ai6_font_renders_cjk(Ai6Font *font);
 
 /* Draw a single Unicode codepoint at (x, y) top-left cell with optional 1px black drop-shadow.
  * Returns horizontal advance in pixels. */

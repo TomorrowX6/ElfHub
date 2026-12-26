@@ -265,6 +265,99 @@ void TTF_CloseFont(TTF_Font *font)
 	free(font);
 }
 
+static int ft_face_renders_cjk(FT_Face face, int restore_ptsize)
+{
+	if (!face)
+		return 0;
+	FT_Select_Charmap(face, FT_ENCODING_UNICODE);
+	int sized = 0;
+	if (FT_IS_SCALABLE(face)) {
+		sized = (FT_Set_Pixel_Sizes(face, 0, 16) == 0);
+	} else if (face->num_fixed_sizes > 0) {
+		sized = (FT_Select_Size(face, 0) == 0);
+	}
+	if (!sized)
+		return 0;
+
+	static const Uint32 k_probes[] = { 0x3042u, 0x4E2Du }; /* あ, 中 */
+	int ok = 1;
+	for (size_t i = 0; i < sizeof(k_probes) / sizeof(k_probes[0]); i++) {
+		FT_UInt idx = FT_Get_Char_Index(face, k_probes[i]);
+		if (idx == 0) {
+			ok = 0;
+			break;
+		}
+		FT_Error err = FT_Load_Glyph(face, idx, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP);
+		if (err != 0)
+			err = FT_Load_Glyph(face, idx, FT_LOAD_RENDER);
+		if (err != 0 || face->glyph->bitmap.width == 0 || face->glyph->bitmap.rows == 0) {
+			ok = 0;
+			break;
+		}
+	}
+	if (restore_ptsize > 0 && FT_IS_SCALABLE(face)) {
+		FT_Set_Pixel_Sizes(face, 0, (FT_UInt)restore_ptsize);
+	}
+	return ok;
+}
+
+int TTF_FontFileCanOpen(const char *file, long index)
+{
+	if (!file || !*file)
+		return 0;
+	bool own_init = false;
+	if (!g_ft_lib) {
+		if (TTF_Init() != 0)
+			return 0;
+		own_init = true;
+	}
+	if (index < 0)
+		index = 0;
+	FT_Face face = NULL;
+	FT_Error err = FT_New_Face(g_ft_lib, file, index, &face);
+	if (err && index > 0)
+		err = FT_New_Face(g_ft_lib, file, 0, &face);
+	int ok = (err == 0 && face != NULL);
+	if (face)
+		FT_Done_Face(face);
+	if (own_init)
+		TTF_Quit();
+	return ok;
+}
+
+int TTF_FontFileRendersCJK(const char *file, long index)
+{
+	if (!file || !*file)
+		return 0;
+	bool own_init = false;
+	if (!g_ft_lib) {
+		if (TTF_Init() != 0)
+			return 0;
+		own_init = true;
+	}
+	if (index < 0)
+		index = 0;
+	FT_Face face = NULL;
+	FT_Error err = FT_New_Face(g_ft_lib, file, index, &face);
+	if (err && index > 0)
+		err = FT_New_Face(g_ft_lib, file, 0, &face);
+	int ok = 0;
+	if (err == 0 && face) {
+		ok = ft_face_renders_cjk(face, 0);
+		FT_Done_Face(face);
+	}
+	if (own_init)
+		TTF_Quit();
+	return ok;
+}
+
+int TTF_FontRendersCJK(TTF_Font *font)
+{
+	if (!font || !font->face)
+		return 0;
+	return ft_face_renders_cjk(font->face, font->ptsize);
+}
+
 int TTF_FontAscent(const TTF_Font *font)
 {
 	return font ? font->ascent : 0;
