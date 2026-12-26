@@ -41,29 +41,35 @@ static id g_audio_reset_observer = nil;
 
 static UIWindow *find_active_key_window(void)
 {
+    UIWindow *fallback = nil;
     for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
         if (![scene isKindOfClass:UIWindowScene.class]) {
             continue;
         }
         UIWindowScene *windowScene = (UIWindowScene *)scene;
-        if (scene.activationState != UISceneActivationStateForegroundActive) {
-            continue;
-        }
+        UIWindow *candidate = nil;
         if (@available(iOS 15.0, *)) {
-            if (windowScene.keyWindow) {
-                return windowScene.keyWindow;
+            candidate = windowScene.keyWindow;
+        }
+        if (!candidate) {
+            for (UIWindow *w in windowScene.windows) {
+                if (w.isKeyWindow && !w.hidden) {
+                    candidate = w;
+                    break;
+                }
             }
         }
-        for (UIWindow *candidate in windowScene.windows) {
-            if (candidate.isKeyWindow && !candidate.hidden) {
-                return candidate;
-            }
+        if (!candidate) {
+            candidate = windowScene.windows.firstObject;
         }
-        if (windowScene.windows.firstObject) {
-            return windowScene.windows.firstObject;
+        if (scene.activationState == UISceneActivationStateForegroundActive && candidate) {
+            return candidate;
+        }
+        if (!fallback && candidate) {
+            fallback = candidate;
         }
     }
-    return nil;
+    return fallback;
 }
 
 static UIInterfaceOrientationMask orientation_mask_for(UIInterfaceOrientation orientation)

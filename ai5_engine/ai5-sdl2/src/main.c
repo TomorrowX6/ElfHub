@@ -2472,33 +2472,23 @@ static int ai5_run_selftest(bool headless, const char *shot_path, int max_frames
 #endif
 		win = SDL_CreateWindow("ElfHub AI5WIN Self-Test",
 				SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, W, H, win_flags);
-#ifdef ELFHUB_IOS
-		if (win) {
-			elfhub_ios_set_background_hook(ai5_selftest_ios_bg_hook);
-			elfhub_ios_begin_window(win);
-		}
-#endif
 		if (win) {
 			win_ren = SDL_CreateRenderer(win, -1, 0);
 			if (!win_ren)
 				win_ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
 		}
 		if (win_ren) {
-#ifdef ELFHUB_IOS
-			if (g_selftest_render_mutex)
-				SDL_LockMutex(g_selftest_render_mutex);
-			if (!atomic_load(&g_selftest_ios_paused)) {
-#endif
-				SDL_SetRenderDrawColor(win_ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
-				SDL_RenderSetLogicalSize(win_ren, W, H);
-				win_tex = SDL_CreateTexture(win_ren, SDL_PIXELFORMAT_ARGB8888,
-						SDL_TEXTUREACCESS_STREAMING, W, H);
-#ifdef ELFHUB_IOS
-			}
-			if (g_selftest_render_mutex)
-				SDL_UnlockMutex(g_selftest_render_mutex);
-#endif
+			SDL_SetRenderDrawColor(win_ren, 0, 0, 0, SDL_ALPHA_OPAQUE);
+			SDL_RenderSetLogicalSize(win_ren, W, H);
+			win_tex = SDL_CreateTexture(win_ren, SDL_PIXELFORMAT_ARGB8888,
+					SDL_TEXTUREACCESS_STREAMING, W, H);
 		}
+#ifdef ELFHUB_IOS
+		if (win) {
+			elfhub_ios_set_background_hook(ai5_selftest_ios_bg_hook);
+			elfhub_ios_begin_window(win);
+		}
+#endif
 		gfx.window = win;
 		gfx.renderer = win_ren ? win_ren : sw_ren;
 #ifdef ELFHUB_SWITCH

@@ -884,12 +884,6 @@ static int run_selftest(int headless, const char *font_path, const char *shot_pa
             ret = 1;
             goto cleanup;
         }
-#ifdef ELFHUB_IOS
-        elfhub_ios_set_background_hook(ios_background_hook);
-        elfhub_ios_set_audio_retry_hook(ios_audio_retry_hook);
-        elfhub_ios_begin_window(win);
-        ios_win_begun = 1;
-#endif
         ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
         if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
         if (!ren) {
@@ -901,6 +895,12 @@ static int run_selftest(int headless, const char *font_path, const char *shot_pa
             goto cleanup;
         }
         SDL_RenderSetLogicalSize(ren, sw, sh);
+#ifdef ELFHUB_IOS
+        elfhub_ios_set_background_hook(ios_background_hook);
+        elfhub_ios_set_audio_retry_hook(ios_audio_retry_hook);
+        elfhub_ios_begin_window(win);
+        ios_win_begun = 1;
+#endif
 #ifdef ELFHUB_SWITCH
         elfhub_switch_runtime_init("ai6win", "Self-Test", win, ren, sw, sh);
         sw_inited = 1;
@@ -1169,23 +1169,12 @@ int ai6_engine_main(int argc, char **argv) {
         return 1;
     }
 
-#ifdef ELFHUB_IOS
-    elfhub_ios_set_background_hook(ios_background_hook);
-    elfhub_ios_set_audio_retry_hook(ios_audio_retry_hook);
-    elfhub_ios_begin_window(win);
-#endif
-
     SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
     if (!ren) {
         log_crash_diag("SDL_CreateRenderer failed: %s", SDL_GetError());
 #ifdef ELFHUB_SWITCH
         elfhub_switch_set_launch_error("SDL_CreateRenderer failed");
-#endif
-#ifdef ELFHUB_IOS
-        elfhub_ios_set_background_hook(NULL);
-        elfhub_ios_set_audio_retry_hook(NULL);
-        elfhub_ios_end_window(win);
 #endif
         SDL_DestroyWindow(win);
 #ifdef _WIN32
@@ -1195,6 +1184,14 @@ int ai6_engine_main(int argc, char **argv) {
         reset_main_session_state();
         return 1;
     }
+
+#ifdef ELFHUB_IOS
+    /* Attach UIWindow and runtime overlay AFTER SDL_CreateRenderer so the overlay
+     * sits on top of SDL's Metal/GL render view instead of being buried beneath it. */
+    elfhub_ios_set_background_hook(ios_background_hook);
+    elfhub_ios_set_audio_retry_hook(ios_audio_retry_hook);
+    elfhub_ios_begin_window(win);
+#endif
 
     Ai6Runtime *rt = ai6_runtime_create_ex(game_dir, save_dir, font_path, parse_enc(enc_str), 0,
                                            game_id, init_w, init_h);

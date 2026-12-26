@@ -929,15 +929,17 @@ void gfx_init(const char *name)
 			SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, gfx_view.w, gfx_view.h,
 			win_flags);
 	gfx.window_id = SDL_GetWindowID(gfx.window);
+	SDL_CTOR(SDL_CreateRenderer, gfx.renderer, gfx.window, -1, 0);
+	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
+	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
 #ifdef ELFHUB_IOS
+	/* Attach UIWindow and runtime overlay AFTER SDL_CreateRenderer so the overlay
+	 * sits on top of SDL's Metal/GL render view instead of being buried beneath it. */
 	elfhub_ios_set_background_hook(ai5_ios_background_hook);
 	elfhub_ios_set_audio_retry_hook(ai5_audio_retry_device);
 	g_ios_hooks_registered = true;
 	elfhub_ios_begin_window(gfx.window);
 #endif
-	SDL_CTOR(SDL_CreateRenderer, gfx.renderer, gfx.window, -1, 0);
-	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
-	SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
 	gfx_init_window();
 #ifdef ELFHUB_SWITCH
 	elfhub_switch_runtime_init("ai5win", name ? name : "AI5WIN",
