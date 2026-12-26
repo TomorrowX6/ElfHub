@@ -58,7 +58,7 @@ targets:
         TARGETED_DEVICE_FAMILY: '1,2'
         SUPPORTS_MACCATALYST: NO
         CURRENT_PROJECT_VERSION: '1'
-        MARKETING_VERSION: '1.1.28'
+        MARKETING_VERSION: '1.1.29'
       configs:
         Release:
           DEPLOYMENT_POSTPROCESSING: YES

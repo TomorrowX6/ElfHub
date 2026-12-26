@@ -12,7 +12,7 @@
 #include <string.h>
 
 #ifndef ELFHUB_APP_VERSION
-#define ELFHUB_APP_VERSION "1.1.28"
+#define ELFHUB_APP_VERSION "1.1.29"
 #endif
 #ifndef ELFHUB_GIT_COMMIT
 #define ELFHUB_GIT_COMMIT "dev"
