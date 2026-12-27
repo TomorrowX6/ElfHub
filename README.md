@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/elfhub_icon_512.png" width="112" height="112" alt="ElfHub Icon" />
   <h1>ElfHub</h1>
-  <p><strong>跨平台原生双引擎启动器 — 畅玩 elf (エルフ) 全部 44 款经典 Windows 作品</strong></p>
+  <p><strong>跨平台原生双引擎启动器 — 畅玩 elf (エルフ) 全部 43 款经典 Windows 作品</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
     <a href="https://github.com/TomorrowX6/ElfHub/releases"><img src="https://img.shields.io/github/downloads/TomorrowX6/ElfHub/total" alt="GitHub Downloads" /></a>
@@ -20,8 +20,8 @@
 
 ## 核心特性
 
-- **双原生 SDL2 引擎（完整收录 44 款 elf 作品目录）**
-  - **AI6WIN 原生引擎 (`engine/`)**：收录 [14 款 AI6WIN 作品](docs/elf_engine_audit.md#21-ai6win-titles-14-games)（《媚肉之香》及番外篇、《民工女友》《麻吕的患者是蓝领 1–3》《人间残渣》《河原崎家一族 2》《光与影的传说》等），支持 `.arc` 归档与松散覆盖、`xermaoarchive.bin` 汉化覆盖层、`.rmt` / `.akb` 图像、CP936 / CP932 / UTF-8 自动检测、DirectX MSZIP `.x` + `.3dm` 3D 洋馆软光栅漫游与小地图、VSD MPEG-1 (`pl_mpeg`) 视频播放及 Windows PC 兼容存档（`FLAG000..101`、`SaveData001..101.dat`、`Thm001..101`、`onemes.dat`）。
+- **双原生 SDL2 引擎（完整收录 43 款 elf 作品目录）**
+  - **AI6WIN 原生引擎 (`engine/`)**：收录 [13 款 AI6WIN 作品](docs/elf_engine_audit.md#21-ai6win-titles-13-games)（《媚肉之香》及番外篇、《民工女友》《麻吕的患者是蓝领 1–3》《人间残渣》《河原崎家一族 2》《光与影的传说》等），支持 `.arc` 归档与松散覆盖、`xermaoarchive.bin` 汉化覆盖层、`.rmt` / `.akb` 图像、CP936 / CP932 / UTF-8 自动检测、DirectX MSZIP `.x` + `.3dm` 3D 洋馆软光栅漫游与小地图、VSD MPEG-1 (`pl_mpeg`) 视频播放及 Windows PC 兼容存档（`FLAG000..101`、`SaveData001..101.dat`、`Thm001..101`、`onemes.dat`）。
   - **AI5WIN / AIWIN 原生引擎 (`ai5_engine/`)**：基于 `nunuhara/ai5-sdl2` + `libai5` 深度移植，收录 30 款经典作品（*YU-NO*、《同级生 1/2》《下级生 1/2》《遗作》《臭作》《鬼作》《爱姐妹》《河原崎家的一族》《野野村病院的人们》《花与蛇》等），零外部动态库依赖，支持 CP932 / CP936 / UTF-8 自动探测、FreeType2 描边字体与 WAV / Ogg / MP3 混音。
 - **多格式导入、自定义存储与在线安装**
   - 内置 `libarchive` 与 ISO9660 解析器，支持 **本地文件夹、ZIP / RAR / 7z / TAR 压缩包及 ISO / MDF / BIN+CUE 光盘镜像**，自动修复 Shift-JIS / GBK 乱码文件名并识别引擎、标题与汉化补丁。
@@ -100,7 +100,7 @@
 | `ios/` | iOS 15+ SwiftUI + Objective-C 原生工程（XcodeGen `project.yml`、隔离引擎静态库与宿主机测试） |
 | `cmake/switch/` | Nintendo Switch 多 NRO 工程（`ElfHub.nro` + `ai5win.nro` + `ai6win.nro` 与宿主机测试套件） |
 | `scripts/` | 自建软件源镜像构建与 R2 发布脚本（`elf.000.moe`） |
-| `docs/elf_engine_audit.md` | 44 款 elf 作品引擎分类、分辨率与特征检测审计报告 |
+| `docs/elf_engine_audit.md` | 43 款 elf 作品引擎分类、分辨率与特征检测审计报告 |
 | `CMakeLists.txt` & `build-shared-libs.sh` | Android `arm64-v8a` 全依赖交叉编译脚本 |
 
 ## 从源码构建

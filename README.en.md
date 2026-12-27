@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/elfhub_icon_512.png" width="112" height="112" alt="ElfHub Icon" />
   <h1>ElfHub</h1>
-  <p><strong>Cross-platform dual-engine native launcher for all 44 classic elf (エルフ) Windows titles</strong></p>
+  <p><strong>Cross-platform dual-engine native launcher for all 43 classic elf (エルフ) Windows titles</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
     <a href="https://github.com/TomorrowX6/ElfHub/releases"><img src="https://img.shields.io/github/downloads/TomorrowX6/ElfHub/total" alt="GitHub Downloads" /></a>
@@ -20,8 +20,8 @@
 
 ## Key Features
 
-- **Dual Native SDL2 Engines (44-Game Built-in Catalog)**
-  - **AI6WIN Native Engine (`engine/`)**: Covers [14 AI6WIN titles](docs/elf_engine_audit.md#21-ai6win-titles-14-games) (*Biniku no Kaori* & fan discs, *Boku no Kanojo wa Gatenkei*, *Maro no Kanja wa Gatenkei 1–3*, *Ningen Debri*, *Kawarazaki-ke no Ichizoku 2*, *Hikari to Kage no Densetsu*, etc.) with `.arc` archive & loose-file overrides, `xermaoarchive.bin` translation overlay, `.rmt` / `.akb` image decoding, CP936 / CP932 / UTF-8 auto-detection, built-in DirectX MSZIP `.x` + `.3dm` 3D mansion software rasterizer & minimap HUD, VSD MPEG-1 (`pl_mpeg`) movie playback, and Windows PC-compatible saves (`FLAG000..101`, `SaveData001..101.dat`, `Thm001..101`, `onemes.dat`).
+- **Dual Native SDL2 Engines (43-Game Built-in Catalog)**
+  - **AI6WIN Native Engine (`engine/`)**: Covers [13 AI6WIN titles](docs/elf_engine_audit.md#21-ai6win-titles-13-games) (*Biniku no Kaori* & fan discs, *Boku no Kanojo wa Gatenkei*, *Maro no Kanja wa Gatenkei 1–3*, *Ningen Debri*, *Kawarazaki-ke no Ichizoku 2*, *Hikari to Kage no Densetsu*, etc.) with `.arc` archive & loose-file overrides, `xermaoarchive.bin` translation overlay, `.rmt` / `.akb` image decoding, CP936 / CP932 / UTF-8 auto-detection, built-in DirectX MSZIP `.x` + `.3dm` 3D mansion software rasterizer & minimap HUD, VSD MPEG-1 (`pl_mpeg`) movie playback, and Windows PC-compatible saves (`FLAG000..101`, `SaveData001..101.dat`, `Thm001..101`, `onemes.dat`).
   - **AI5WIN / AIWIN Native Engine (`ai5_engine/`)**: Based on `nunuhara/ai5-sdl2` + `libai5`, covering 30 classic titles (*YU-NO*, *Doukyuusei 1/2*, *Kakyuusei 1/2*, *Isaku*, *Shuusaku*, *Kisaku*, *Ai Shimai*, *Kawarazaki-ke no Ichizoku*, *Nonomura Byouin no Hitobito*, *Hana to Hebi*, etc.) with zero external shared-library dependencies, automatic CP932 / CP936 / UTF-8 encoding detection, FreeType2 outlined fonts, and WAV / Ogg / MP3 audio mixing.
 - **Multi-Format Import, Custom Storage & Optional Online Install**
   - Powered by native `libarchive` and an ISO9660 parser supporting **local folders, ZIP / RAR / 7z / TAR archives, and ISO / MDF / BIN+CUE disc images**, automatically repairing Shift-JIS / GBK mojibake filenames and detecting engine, title, and translation patches.
@@ -100,7 +100,7 @@ Download the latest packages from [GitHub Releases](https://github.com/TomorrowX
 | `ios/` | Native iOS 15+ SwiftUI + Objective-C app (`project.yml`, isolated static engines, host tests) |
 | `cmake/switch/` | Nintendo Switch multi-NRO build (`ElfHub.nro`, `ai5win.nro`, `ai6win.nro`) and host test suite |
 | `scripts/` | Self-hosted mirror generator & Cloudflare R2 publisher (`elf.000.moe`) |
-| `docs/elf_engine_audit.md` | Engine classification, resolution, and signature audit for all 44 elf titles |
+| `docs/elf_engine_audit.md` | Engine classification, resolution, and signature audit for all 43 elf titles |
 | `CMakeLists.txt` & `build-shared-libs.sh` | Android `arm64-v8a` native dependency cross-compilation scripts |
 
 ## Building from Source

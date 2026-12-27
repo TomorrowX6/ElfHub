@@ -1,7 +1,7 @@
 <div align="center">
   <img src="docs/elfhub_icon_512.png" width="112" height="112" alt="ElfHub Icon" />
   <h1>ElfHub</h1>
-  <p><strong>エルフ (elf) の名作 Windows タイトル全 44 作品に対応するクロスプラットフォーム・ネイティブランチャー</strong></p>
+  <p><strong>エルフ (elf) の名作 Windows タイトル全 43 作品に対応するクロスプラットフォーム・ネイティブランチャー</strong></p>
   <p>
     <a href="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml"><img src="https://github.com/TomorrowX6/ElfHub/actions/workflows/build.yml/badge.svg" alt="Build" /></a>
     <a href="https://github.com/TomorrowX6/ElfHub/releases"><img src="https://img.shields.io/github/downloads/TomorrowX6/ElfHub/total" alt="GitHub Downloads" /></a>
@@ -20,8 +20,8 @@
 
 ## 主な機能
 
-- **2 つのネイティブ SDL2 エンジン（全 44 作品のカタログ内蔵）**
-  - **AI6WIN ネイティブエンジン (`engine/`)**：[AI6WIN 14 作品](docs/elf_engine_audit.md#21-ai6win-titles-14-games)（『媚肉の香り』および外伝、『ボクの彼女はガテン系』『麻呂の患者はガテン系 1–3』『人間デブリ』『河原崎家の一族 2』『光と影の伝説』等）を収録。`.arc` 書庫とルーズファイル上書き、`xermaoarchive.bin` オーバーレイ、`.rmt` / `.akb` デコード、CP936 / CP932 / UTF-8 自動判定、DirectX MSZIP `.x` + `.3dm` による 3D 洋館ソフトラスタライザ＆ミニマップ、VSD MPEG-1 (`pl_mpeg`) 動画再生、Windows PC 互換セーブ（`FLAG000..101`、`SaveData001..101.dat`、`Thm001..101`、`onemes.dat`）に対応しています。
+- **2 つのネイティブ SDL2 エンジン（全 43 作品のカタログ内蔵）**
+  - **AI6WIN ネイティブエンジン (`engine/`)**：[AI6WIN 13 作品](docs/elf_engine_audit.md#21-ai6win-titles-13-games)（『媚肉の香り』および外伝、『ボクの彼女はガテン系』『麻呂の患者はガテン系 1–3』『人間デブリ』『河原崎家の一族 2』『光と影の伝説』等）を収録。`.arc` 書庫とルーズファイル上書き、`xermaoarchive.bin` オーバーレイ、`.rmt` / `.akb` デコード、CP936 / CP932 / UTF-8 自動判定、DirectX MSZIP `.x` + `.3dm` による 3D 洋館ソフトラスタライザ＆ミニマップ、VSD MPEG-1 (`pl_mpeg`) 動画再生、Windows PC 互換セーブ（`FLAG000..101`、`SaveData001..101.dat`、`Thm001..101`、`onemes.dat`）に対応しています。
   - **AI5WIN / AIWIN ネイティブエンジン (`ai5_engine/`)**：`nunuhara/ai5-sdl2` + `libai5` をベースに移植し、30 作品（*YU-NO*、『同級生 1/2』『下級生 1/2』『遺作』『臭作』『鬼作』『愛姉妹』『河原崎家の一族』『野々村病院の人々』『花と蛇』等）を収録。外部共有ライブラリ依存なしで CP932 / CP936 / UTF-8 自動判定、FreeType2 縁取りフォント、WAV / Ogg / MP3 音声ミキシングを実現しています。
 - **多形式インポート・カスタム保存先・オンライン導入**
   - `libarchive` と ISO9660 パーサを内蔵し、**ローカルフォルダ、ZIP / RAR / 7z / TAR アーカイブ、ISO / MDF / BIN+CUE ディスクイメージ**に対応。Shift-JIS / GBK の文字化けファイル名を自動修復し、エンジンやパッチを自動判別します。
@@ -100,7 +100,7 @@
 | `ios/` | iOS 15+ SwiftUI + Objective-C アプリ（XcodeGen `project.yml`・分離静的エンジン・ホストテスト） |
 | `cmake/switch/` | Nintendo Switch マルチ NRO ビルド（`ElfHub.nro`・`ai5win.nro`・`ai6win.nro`）およびホスト検証スイート |
 | `scripts/` | セルフホストミラー生成＆Cloudflare R2 公開スクリプト（`elf.000.moe`） |
-| `docs/elf_engine_audit.md` | 全 44 作品のエンジン分類・解像度・判別仕様まとめ |
+| `docs/elf_engine_audit.md` | 全 43 作品のエンジン分類・解像度・判別仕様まとめ |
 | `CMakeLists.txt` & `build-shared-libs.sh` | Android `arm64-v8a` ネイティブ依存ライブラリ交差ビルドスクリプト |
 
 ## ソースからビルド
