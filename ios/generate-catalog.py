@@ -202,8 +202,8 @@ def parse_catalog(catalog_src: str, default_online_sizes: dict[str, int]) -> lis
         }
         entries.append(entry)
 
-    if len(entries) != 44:
-        raise ValueError(f"Expected 44 ElfHub catalog entries, parsed {len(entries)}")
+    if len(entries) != 43:
+        raise ValueError(f"Expected 43 ElfHub catalog entries, parsed {len(entries)}")
     if len({e["id"] for e in entries}) != len(entries):
         raise ValueError("Duplicate game IDs detected in GameCatalog.kt")
     return entries
@@ -374,8 +374,8 @@ def main() -> int:
                     if img.mode != "RGB" or img.size != (1024, 1024):
                         raise RuntimeError(f"AppIcon.png must be opaque 1024x1024 RGB, got {img.mode} {img.size}")
             covers = sorted((tmp_path / "Catalog/covers").glob("*.webp"))
-            if len(covers) != 44:
-                raise RuntimeError(f"Expected 44 WebP covers, found {len(covers)}")
+            if len(covers) != 43:
+                raise RuntimeError(f"Expected 43 WebP covers, found {len(covers)}")
     else:
         run_generation(args.catalog_dir, args.appicon_dir, args.licenses_dir)
     return 0

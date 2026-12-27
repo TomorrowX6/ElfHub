@@ -810,6 +810,265 @@ static void test_ai6_07_font_cjk_selection(void) {
            cjk_path ? " (with system CJK font)" : " (Latin-only host)");
 }
 
+/* Helper: write an uncompressed AI6WIN BE32 272-byte archive */
+typedef struct {
+    const char    *name;
+    const uint8_t *data;
+    size_t         len;
+} TestArcItem;
+
+static int write_ai6_be32_arc(const char *path, const TestArcItem *items, uint32_t count) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return -1;
+    uint8_t hdr[4];
+    hdr[0] = (uint8_t)(count & 0xFFu);
+    hdr[1] = (uint8_t)((count >> 8) & 0xFFu);
+    hdr[2] = (uint8_t)((count >> 16) & 0xFFu);
+    hdr[3] = (uint8_t)((count >> 24) & 0xFFu);
+    if (fwrite(hdr, 1, 4, fp) != 4) { fclose(fp); return -1; }
+
+    uint32_t data_off = 4u + count * 272u;
+    for (uint32_t i = 0; i < count; i++) {
+        uint8_t rec[272];
+        memset(rec, 0, sizeof(rec));
+        size_t nl = strlen(items[i].name);
+        if (nl > 259u) nl = 259u;
+        for (size_t k = 0; k < nl; k++) {
+            uint8_t key = (uint8_t)(nl + 1u - k);
+            rec[k] = (uint8_t)((uint8_t)items[i].name[k] ^ key);
+        }
+        uint32_t sz = (uint32_t)items[i].len;
+        /* BE32 packed, BE32 size, BE32 offset */
+        rec[260] = (uint8_t)(sz >> 24); rec[261] = (uint8_t)(sz >> 16);
+        rec[262] = (uint8_t)(sz >> 8);  rec[263] = (uint8_t)(sz);
+        rec[264] = (uint8_t)(sz >> 24); rec[265] = (uint8_t)(sz >> 16);
+        rec[266] = (uint8_t)(sz >> 8);  rec[267] = (uint8_t)(sz);
+        rec[268] = (uint8_t)(data_off >> 24); rec[269] = (uint8_t)(data_off >> 16);
+        rec[270] = (uint8_t)(data_off >> 8);  rec[271] = (uint8_t)(data_off);
+        if (fwrite(rec, 1, sizeof(rec), fp) != sizeof(rec)) { fclose(fp); return -1; }
+        data_off += sz;
+    }
+    for (uint32_t i = 0; i < count; i++) {
+        if (items[i].len > 0 && fwrite(items[i].data, 1, items[i].len, fp) != items[i].len) {
+            fclose(fp);
+            return -1;
+        }
+    }
+    return fclose(fp) == 0 ? 0 : -1;
+}
+
+static void build_text_script(ByteBuilder *b, const char *text) {
+    memset(b, 0, sizeof(*b));
+    bb_le32(b, 0u);
+    bb_text(b, text);
+    bb_u8(b, 0x00);
+}
+
+/* AI6-08: otto_no_mae waka/otto patch override priority, CN/AI patch arc auto-mount & INI rank */
+static void test_ai6_08_otto_cn_patch_overrides(void) {
+    /* Part 1: Flat otto_cn.arc overrides base mes.arc otto/stage01.mes, while waka-only patch does not bleed */
+    char gdir[128], sdir[128], p[320];
+    CHECK(make_temp_pair(gdir, sdir) == 0, "make_temp_pair for AI6-08 part 1");
+
+    ByteBuilder start_s, waka_open, otto_base, otto_cn_flat, waka_only_patch;
+    build_text_script(&start_s, "BOOT");
+    build_text_script(&waka_open, "WAKA_JP");
+    build_text_script(&otto_base, "OTTO_JP_BASE");
+    build_text_script(&otto_cn_flat, "OTTO_CN_PATCHED");
+    build_text_script(&waka_only_patch, "WAKA_CN_ONLY");
+
+    /* Base mes.arc has waka/open.mes and otto/stage01.mes (dual-pack layout) */
+    TestArcItem base_items[3] = {
+        { "start.mes", start_s.buf, start_s.len },
+        { "waka/open.mes", waka_open.buf, waka_open.len },
+        { "otto/stage01.mes", otto_base.buf, otto_base.len }
+    };
+    snprintf(p, sizeof(p), "%s/mes.arc", gdir);
+    CHECK(write_ai6_be32_arc(p, base_items, 3) == 0, "write base mes.arc");
+
+    /* Custom CN patch archive NOT in old hardcoded k_patch_arcs: otto_cn.arc with flat stage01.mes */
+    TestArcItem cn_items[1] = {
+        { "stage01.mes", otto_cn_flat.buf, otto_cn_flat.len }
+    };
+    snprintf(p, sizeof(p), "%s/otto_cn.arc", gdir);
+    CHECK(write_ai6_be32_arc(p, cn_items, 1) == 0, "write otto_cn.arc");
+
+    /* Secondary patch_cn.arc containing ONLY waka/stage02.mes must NOT bleed into otto/stage02.mes */
+    TestArcItem base2_items[4] = {
+        { "start.mes", start_s.buf, start_s.len },
+        { "waka/open.mes", waka_open.buf, waka_open.len },
+        { "otto/stage01.mes", otto_base.buf, otto_base.len },
+        { "otto/stage02.mes", otto_base.buf, otto_base.len }
+    };
+    snprintf(p, sizeof(p), "%s/mes.arc", gdir);
+    CHECK(write_ai6_be32_arc(p, base2_items, 4) == 0, "rewrite base mes.arc with stage02");
+
+    TestArcItem waka_patch_items[1] = {
+        { "waka/stage02.mes", waka_only_patch.buf, waka_only_patch.len }
+    };
+    snprintf(p, sizeof(p), "%s/patch_cn.arc", gdir);
+    CHECK(write_ai6_be32_arc(p, waka_patch_items, 1) == 0, "write patch_cn.arc");
+
+    /* Base AI6Win.ini + custom non-AI6Win CN INI (otto_cn.ini) which must outrank AI6Win.ini */
+    const char *base_ini = "[Script]\nFile=mes.arc\nEncode=0\nCodePage=932\n";
+    snprintf(p, sizeof(p), "%s/AI6Win.ini", gdir);
+    CHECK(write_file_bytes(p, (const uint8_t *)base_ini, strlen(base_ini)) == 0, "write AI6Win.ini");
+    const char *cn_ini = "[Script]\nCodePage=936\n";
+    snprintf(p, sizeof(p), "%s/otto_cn.ini", gdir);
+    CHECK(write_file_bytes(p, (const uint8_t *)cn_ini, strlen(cn_ini)) == 0, "write otto_cn.ini");
+
+    Ai6Runtime *rt = ai6_runtime_create_ex(gdir, sdir, "", AI6_ENC_AUTO, 1, "otto_no_mae", 800, 600);
+    CHECK(rt != NULL, "ai6_runtime_create_ex for otto_no_mae");
+    CHECK(rt->profile == AI6_PROFILE_OTTO, "detected AI6_PROFILE_OTTO");
+    CHECK(rt->encoding == AI6_ENC_CP936, "otto_cn.ini CodePage=936 must override AI6Win.ini CodePage=932");
+    CHECK(rt->patch_arc_count >= 2, "both otto_cn.arc and patch_cn.arc auto-mounted in patch_arcs");
+
+    /* Select otto sub-game (bytes[4095] = 2) and load stage01.mes -> must load flat otto_cn.arc */
+    rt->vm->bytes[4095] = 2;
+    int m1 = ai6_runtime_load_script(rt, "stage01.mes");
+    CHECK(m1 >= 0, "load otto stage01.mes");
+    rt->cur_text_len = 0;
+    rt->cur_text[0] = 0;
+    rt->mode = AI6_MODE_RUNNING;
+    CHECK(ai6_vm_start(rt->vm, m1) == 0, "start otto stage01.mes");
+    ai6_runtime_step_vm(rt);
+    CHECK(strcmp(rt->cur_text, "OTTO_CN_PATCHED") == 0,
+          "flat otto_cn.arc stage01.mes must override base mes.arc otto/stage01.mes");
+
+    /* Load stage02.mes under otto: patch_cn.arc only has waka/stage02.mes -> must load base otto/stage02.mes */
+    int m2 = ai6_runtime_load_script(rt, "stage02.mes");
+    CHECK(m2 >= 0, "load otto stage02.mes");
+    rt->cur_text_len = 0;
+    rt->cur_text[0] = 0;
+    rt->mode = AI6_MODE_RUNNING;
+    CHECK(ai6_vm_start(rt->vm, m2) == 0, "start otto stage02.mes");
+    ai6_runtime_step_vm(rt);
+    CHECK(strcmp(rt->cur_text, "OTTO_JP_BASE") == 0,
+          "waka/stage02.mes in patch_cn.arc must NOT bleed into otto/stage02.mes");
+
+    /* Switch to waka (bytes[4095] = 1) and load stage02.mes -> must load patch_cn.arc waka/stage02.mes */
+    rt->vm->bytes[4095] = 1;
+    int m3 = ai6_runtime_load_script(rt, "stage02.mes");
+    CHECK(m3 >= 0, "load waka stage02.mes");
+    rt->cur_text_len = 0;
+    rt->cur_text[0] = 0;
+    rt->mode = AI6_MODE_RUNNING;
+    CHECK(ai6_vm_start(rt->vm, m3) == 0, "start waka stage02.mes");
+    ai6_runtime_step_vm(rt);
+    CHECK(strcmp(rt->cur_text, "WAKA_CN_ONLY") == 0,
+          "waka/stage02.mes in patch_cn.arc must override when playing waka");
+
+    /* Loose patch/otto/stage03.mes override directory test */
+    char patch_dir[256], patch_otto[300];
+    snprintf(patch_dir, sizeof(patch_dir), "%s/patch", gdir);
+    mkdir(patch_dir, 0755);
+    snprintf(patch_otto, sizeof(patch_otto), "%s/otto", patch_dir);
+    mkdir(patch_otto, 0755);
+    ByteBuilder loose_s;
+    build_text_script(&loose_s, "LOOSE_PATCH_CN");
+    snprintf(p, sizeof(p), "%s/stage03.mes", patch_otto);
+    CHECK(write_file_bytes(p, loose_s.buf, loose_s.len) == 0, "write patch/otto/stage03.mes");
+
+    ai6_runtime_destroy(rt);
+    rt = ai6_runtime_create_ex(gdir, sdir, "", AI6_ENC_AUTO, 1, "otto_no_mae", 800, 600);
+    CHECK(rt != NULL, "recreate runtime with patch/ subdir");
+    rt->vm->bytes[4095] = 2;
+    int m4 = ai6_runtime_load_script(rt, "stage03.mes");
+    CHECK(m4 >= 0, "load loose patch/otto/stage03.mes");
+    rt->cur_text_len = 0;
+    rt->cur_text[0] = 0;
+    rt->mode = AI6_MODE_RUNNING;
+    CHECK(ai6_vm_start(rt->vm, m4) == 0, "start stage03.mes");
+    ai6_runtime_step_vm(rt);
+    CHECK(strcmp(rt->cur_text, "LOOSE_PATCH_CN") == 0,
+          "loose patch/otto/stage03.mes must load cleanly");
+
+    ai6_runtime_destroy(rt);
+    rm_rf_tmp(gdir);
+    rm_rf_tmp(sdir);
+    printf("[PASS] AI6-08: otto_no_mae patch overrides, CN arc auto-mount & INI rank\n");
+}
+
+/* AI6-09: UniversalInjectorFramework uif_config.json char substitution & external JSON translation tables */
+static void test_ai6_09_uif_and_json_translations(void) {
+    /* Part 1: uif_config.json SJIS-tunnel character substitution */
+    char gdir[128], sdir[128], p[320];
+    CHECK(make_temp_pair(gdir, sdir) == 0, "make_temp_pair for AI6-09 part 1");
+
+    /* Shift-JIS bytes: 0x88 0x9F = '亜', 0x88 0xA0 = '唖' -> substituted to '你', '好' */
+    const char sjis_tunnel[] = { (char)0x88, (char)0x9F, (char)0x88, (char)0xA0, '!', '\0' };
+    ByteBuilder start_s;
+    build_text_script(&start_s, sjis_tunnel);
+    snprintf(p, sizeof(p), "%s/start.mes", gdir);
+    CHECK(write_file_bytes(p, start_s.buf, start_s.len) == 0, "write uif start.mes");
+
+    const char *uif_json =
+        "{\n"
+        "  \"character_substitution\": {\n"
+        "    \"enable\": true,\n"
+        "    \"source_characters\": \"\xE4\xBA\x9C\xE5\x94\x96\",\n"
+        "    \"target_characters\": \"\xE4\xBD\xA0\xE5\xA5\xBD\"\n"
+        "  }\n"
+        "}\n";
+    snprintf(p, sizeof(p), "%s/uif_config.json", gdir);
+    CHECK(write_file_bytes(p, (const uint8_t *)uif_json, strlen(uif_json)) == 0, "write uif_config.json");
+
+    Ai6Runtime *rt = ai6_runtime_create(gdir, sdir, "", AI6_ENC_AUTO, 1);
+    CHECK(rt != NULL, "create runtime with uif_config.json");
+    CHECK(rt->encoding == AI6_ENC_CP932, "uif_config.json must keep CP932 base encoding for SJIS tunnel");
+    CHECK(rt->uif.has_charmap == 1, "uif_config.json charmap loaded");
+    ai6_runtime_step_vm(rt);
+    CHECK(rt->cur_text_enc == AI6_ENC_UTF8, "UIF-substituted text must be UTF-8");
+    CHECK(strcmp(rt->cur_text, "\xE4\xBD\xA0\xE5\xA5\xBD!") == 0, "UIF tunnel decoded '亜唖!' -> '你好!'");
+    ai6_runtime_destroy(rt);
+    rm_rf_tmp(gdir);
+    rm_rf_tmp(sdir);
+
+    /* Part 2: External GalTransl / Hook JSON dictionary with speaker prefix split lookup */
+    CHECK(make_temp_pair(gdir, sdir) == 0, "make_temp_pair for AI6-09 part 2");
+    /* CP932 for "［千尋］：おはよう":
+     * ［ = 81 6D, 千 = 90 E7, 尋 = 90 71, ］ = 81 6E, ： = 81 46,
+     * お = 82 A8, は = 82 CD, よ = 82 E6, う = 82 A4 */
+    const char sjis_line[] = {
+        (char)0x81, (char)0x6D, (char)0x90, (char)0xE7, (char)0x90, (char)0x71,
+        (char)0x81, (char)0x6E, (char)0x81, (char)0x46,
+        (char)0x82, (char)0xA8, (char)0x82, (char)0xCD, (char)0x82, (char)0xE6, (char)0x82, (char)0xA4,
+        '\0'
+    };
+    build_text_script(&start_s, sjis_line);
+    snprintf(p, sizeof(p), "%s/start.mes", gdir);
+    CHECK(write_file_bytes(p, start_s.buf, start_s.len) == 0, "write json-hook start.mes");
+
+    char gt_dir[256];
+    snprintf(gt_dir, sizeof(gt_dir), "%s/gt_output", gdir);
+    mkdir(gt_dir, 0755);
+    const char *gt_json =
+        "[\n"
+        "  {\n"
+        "    \"ori_name\": \"\xE5\x8D\x83\xE5\xB0\x8B\",\n"
+        "    \"name\": \"\xE5\x8D\x83\xE5\xAF\xBB\",\n"
+        "    \"ori\": \"\xE3\x81\x8A\xE3\x81\xAF\xE3\x82\x88\xE3\x81\x86\",\n"
+        "    \"message\": \"\xE6\x97\xA9\xE4\xB8\x8A\xE5\xA5\xBD\"\n"
+        "  }\n"
+        "]\n";
+    snprintf(p, sizeof(p), "%s/scene01.json", gt_dir);
+    CHECK(write_file_bytes(p, (const uint8_t *)gt_json, strlen(gt_json)) == 0, "write gt_output/scene01.json");
+
+    rt = ai6_runtime_create(gdir, sdir, "", AI6_ENC_AUTO, 1);
+    CHECK(rt != NULL, "create runtime with gt_output JSON");
+    CHECK(rt->uif.has_textmap == 1, "gt_output JSON textmap loaded");
+    ai6_runtime_step_vm(rt);
+    CHECK(rt->cur_text_enc == AI6_ENC_UTF8, "JSON-translated text must be UTF-8");
+    /* Expected: "［千寻］：早上好" */
+    CHECK(strcmp(rt->cur_text, "\xEF\xBC\xBB\xE5\x8D\x83\xE5\xAF\xBB\xEF\xBC\xBD\xEF\xBC\x9A\xE6\x97\xA9\xE4\xB8\x8A\xE5\xA5\xBD") == 0,
+          "GalTransl gt_output JSON translated speaker & body cleanly");
+    ai6_runtime_destroy(rt);
+    rm_rf_tmp(gdir);
+    rm_rf_tmp(sdir);
+
+    printf("[PASS] AI6-09: UIF uif_config.json tunnel & external JSON translation tables\n");
+}
+
 int main(void) {
     test_ai6_01_vm_add_module_and_fallback();
     test_ai6_02_sidebar_and_sl_from_title();
@@ -818,6 +1077,8 @@ int main(void) {
     test_ai6_05_k2_cglist_overflow();
     test_ai6_06_ui_confirm_kind_reset();
     test_ai6_07_font_cjk_selection();
+    test_ai6_08_otto_cn_patch_overrides();
+    test_ai6_09_uif_and_json_translations();
     if (g_failures > 0) {
         fprintf(stderr, "AI6 engine regression tests FAILED (%d failure(s))\n", g_failures);
         return 1;

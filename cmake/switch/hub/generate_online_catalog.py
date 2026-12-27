@@ -164,7 +164,7 @@ def generate(root: Path) -> str:
 
     entries = parse_catalog(catalog_text)
     online_sizes = parse_default_online_sizes(installer_text)
-    assert len(entries) == 44, f"Expected 44 Elf catalog entries, got {len(entries)}"
+    assert len(entries) == 43, f"Expected 43 Elf catalog entries, got {len(entries)}"
     assert len({e["id"] for e in entries}) == len(entries), "Duplicate catalog IDs"
 
     q = lambda s: json.dumps(s, ensure_ascii=False)

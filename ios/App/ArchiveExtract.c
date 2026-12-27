@@ -95,29 +95,61 @@ static int is_zip_format(struct archive *a)
 #endif
 }
 
-static int is_path_within_root(const char *root_real, const char *candidate_path)
+static int resolve_path_within_root(const char *root_real, const char *candidate_path,
+                                    char *resolved_out, size_t out_cap)
 {
-    if (!root_real || !root_real[0] || !candidate_path || candidate_path[0] != '/') {
+    if (!root_real || !root_real[0] || !candidate_path || candidate_path[0] != '/' ||
+        !resolved_out || out_cap == 0) {
         return 0;
     }
-    size_t rlen = strlen(root_real);
-    if (strncmp(candidate_path, root_real, rlen) != 0) {
+
+    /* Split candidate_path into parent directory and leaf filename */
+    const char *slash = strrchr(candidate_path, '/');
+    if (!slash) {
         return 0;
     }
-    if (candidate_path[rlen] != '/' && candidate_path[rlen] != '\0') {
+    const char *leaf = slash + 1;
+    if (!leaf[0] || strcmp(leaf, ".") == 0 || strcmp(leaf, "..") == 0) {
         return 0;
     }
-    /* Reject any '..' path segments anywhere in candidate_path */
-    const char *p = candidate_path + rlen;
-    while (*p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        const char *seg = p;
-        while (*p && *p != '/') p++;
-        size_t slen = (size_t)(p - seg);
-        if (slen == 2 && seg[0] == '.' && seg[1] == '.') {
+
+    char parent_buf[PATH_MAX];
+    size_t parent_len = (size_t)(slash - candidate_path);
+    if (parent_len == 0) {
+        parent_buf[0] = '/';
+        parent_buf[1] = '\0';
+    } else {
+        if (parent_len >= sizeof(parent_buf)) {
             return 0;
         }
+        memcpy(parent_buf, candidate_path, parent_len);
+        parent_buf[parent_len] = '\0';
+    }
+
+    /* Canonicalize the existing parent directory so /var vs /private/var symlink
+     * aliases match root_real while any symlink inside root_real that escapes
+     * outside root_real is cleanly caught and rejected. */
+    char parent_real[PATH_MAX];
+    if (!realpath(parent_buf, parent_real)) {
+        return 0;
+    }
+
+    size_t rlen = strlen(root_real);
+    if (strncmp(parent_real, root_real, rlen) != 0) {
+        return 0;
+    }
+    if (parent_real[rlen] != '/' && parent_real[rlen] != '\0') {
+        return 0;
+    }
+
+    int written;
+    if (strcmp(parent_real, "/") == 0) {
+        written = snprintf(resolved_out, out_cap, "/%s", leaf);
+    } else {
+        written = snprintf(resolved_out, out_cap, "%s/%s", parent_real, leaf);
+    }
+    if (written < 0 || (size_t)written >= out_cap) {
+        return 0;
     }
     return 1;
 }
@@ -376,12 +408,22 @@ int elfhub_extract_archive_fd(
             continue;
         }
 
-        if (!is_path_within_root(root_real, path)) {
+        char safe_path[PATH_MAX];
+        if (!resolve_path_within_root(root_real, path, safe_path, sizeof(safe_path))) {
             free(path);
             path = NULL;
             failure = "Archive entry escaped destination directory";
             goto done;
         }
+        char *resolved_copy = strdup(safe_path);
+        if (!resolved_copy) {
+            free(path);
+            path = NULL;
+            failure = "Out of memory";
+            goto done;
+        }
+        free(path);
+        path = resolved_copy;
 
         if (unlink(path) < 0 && errno != ENOENT) {
             goto system_error;

@@ -559,28 +559,6 @@ object GameCatalog {
             accentColor = 0xFFC48C57.toInt()
         ),
         ElfCatalogEntry(
-            id = "av_king",
-            galGamesId = 2514,
-            titleZh = "AV之王",
-            titleJa = "AVキング",
-            year = 2006,
-            engine = ElfEngine.AI6WIN,
-            ai5GameId = null,
-            width = 800,
-            height = 600,
-            coverResName = "cover_av_king",
-            summaryZh = "为替女主角偿还欠下黑帮的巨额债务，主人公决意与其搭档亲自企划并拍摄成人影像发售，一步步迈向业界顶点的模拟经营SLG。",
-            tags = listOf("SLG", "模拟经营", "拍摄企划", "喜剧"),
-            matchKeywords = listOf(
-                "av king",
-                "avking",
-                "av_king",
-                "avキング",
-                "av之王"
-            ),
-            accentColor = 0xFFBC8043.toInt()
-        ),
-        ElfCatalogEntry(
             id = "datsuijan3",
             galGamesId = 2558,
             titleZh = "エルフオールスターズ脱衣雀3",
@@ -1488,12 +1466,15 @@ object GameCatalog {
         "mes_cn.arc",
         "mes_chs.arc",
         "mes_sc.arc",
+        "mes_ai.arc",
         "data_cn.arc",
         "data_chs.arc",
         "data_sc.arc",
         "layer_cn.arc",
         "layer_sc.arc",
         "patch_cn.arc",
+        "patch_chs.arc",
+        "patch_sc.arc",
         "chs.arc",
         "cn.arc",
         "chs.tbl",
@@ -1504,6 +1485,12 @@ object GameCatalog {
         "ai6_cn.dll",
         "hook_cn.dll",
         "uif_config.json",
+        "trans.json",
+        "text.json",
+        "translation.json",
+        "translations.json",
+        "ai_trans.json",
+        "galtransl.json",
         "simhei.ttf",
         "simsun.ttc",
         "msyh.ttf",
@@ -1600,6 +1587,32 @@ object GameCatalog {
         if (a.isEmpty() || b.isEmpty()) return false
         if (a == b) return true
         return FRANCHISE_FAMILIES.any { a in it && b in it }
+    }
+
+    fun isUnsupportedAvKingFileNames(fileNames: Collection<String>): Boolean {
+        val low = fileNames.map { it.lowercase(Locale.ROOT) }.toSet()
+        if ("avking.map" in low) return true
+        return "avking.exe" in low && ("cg.bin" in low || "bg.bin" in low || "voice.bin" in low)
+    }
+
+    fun containsUnsupportedAvKingGame(dir: File, maxDepth: Int = 3): Boolean {
+        if (!dir.isDirectory) return false
+        val queue = ArrayDeque<Pair<File, Int>>()
+        queue.add(dir to 0)
+        while (queue.isNotEmpty()) {
+            val (cur, depth) = queue.removeFirst()
+            val children = cur.listFiles() ?: continue
+            val names = children.filter { it.isFile }.map { it.name }
+            if (isUnsupportedAvKingFileNames(names)) return true
+            if (depth < maxDepth) {
+                for (child in children) {
+                    if (child.isDirectory && !child.name.startsWith(".")) {
+                        queue.add(child to depth + 1)
+                    }
+                }
+            }
+        }
+        return false
     }
 
     fun looksLikeElfFileNames(fileNames: Collection<String>): Boolean {

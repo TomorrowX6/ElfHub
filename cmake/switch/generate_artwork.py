@@ -216,7 +216,7 @@ def generate(android: Path, output: Path, romfs: Path):
         for path in sorted(drawable_dir.glob(pattern)):
             key = path.stem.removeprefix("cover_")
             icons[key] = path
-    assert len(icons) >= 44, f"Expected >= 44 cover artworks, found {len(icons)}"
+    assert len(icons) >= 43, f"Expected >= 43 cover artworks, found {len(icons)}"
     assert all(re.fullmatch(r"[a-z0-9_]+", key) for key in icons)
 
     aliases = artwork_index(android, icons)
