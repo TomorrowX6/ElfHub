@@ -70,7 +70,7 @@ object InstallManager {
 
     private val SKIP_DIR_NAMES = setOf(
         "__macosx", "directx", "redist", "savedata", ".git",
-        "patch", "crack", "nodvd", "omake", "bonus", "extras", "manual"
+        "crack", "nodvd", "omake", "bonus", "extras", "manual"
     )
     private val SKIP_FILE_NAMES = setOf(".ds_store", "thumbs.db", "desktop.ini")
 
@@ -519,7 +519,13 @@ object InstallManager {
                     }
                 }
                 val (gameRoot, detectedEngine) = found
-                    ?: throw IOException(lctx.getString(R.string.directory_no_game))
+                    ?: throw IOException(
+                        if (GameCatalog.containsUnsupportedAvKingGame(staging, 3)) {
+                            unsupportedAvKingMessage(lctx)
+                        } else {
+                            lctx.getString(R.string.directory_no_game)
+                        }
+                    )
 
                 val hints = buildList {
                     if (gameRoot.canonicalFile != staging.canonicalFile && !gameRoot.name.startsWith(".import_")) {
@@ -600,7 +606,7 @@ object InstallManager {
         val size: Long
     )
 
-    private fun shouldSkipImportEntry(name: String, isDir: Boolean): Boolean {
+    internal fun shouldSkipImportEntry(name: String, isDir: Boolean): Boolean {
         if (name.isEmpty() || name == "." || name == ".." || '/' in name || '\\' in name) return true
         val low = name.lowercase(Locale.ROOT)
         if (isDir) return low in SKIP_DIR_NAMES
@@ -622,6 +628,13 @@ object InstallManager {
         val destFolderName: String,
         val gameId: String,
         val matchedEntry: ElfCatalogEntry?
+    )
+
+    internal fun unsupportedAvKingMessage(lctx: Context): String = GamepadBridge.tr(
+        lctx,
+        "《AV之王 / AVキング》采用 Nude Maker 自研引擎，并非 AI5WIN / AI6WIN 引擎，ElfHub 暂不支持运行",
+        "「AVキング」は Nude Maker 独自エンジン採用のため（AI5WIN/AI6WIN 非対応）、ElfHub では起動できません",
+        "\"AV King (AVキング)\" uses Nude Maker's custom engine instead of AI5WIN/AI6WIN and is not supported by ElfHub."
     )
 
     internal fun linkedCustomOverwriteMessage(lctx: Context): String = GamepadBridge.tr(
@@ -913,12 +926,16 @@ object InstallManager {
 
         val assetExts = setOf("arc", "dat", "mes", "awd", "awf", "bin", "vsd", "gpx", "gp8", "gcc", "g24", "akb")
         val candidates = ArrayList<Candidate>()
+        var sawUnsupportedAvKing = false
         while (queue.isNotEmpty()) {
             if (cancelled.get()) throw InstallCancelledException()
             val (docId, folderName, depth, ancestors) = queue.removeFirst()
             val children = listSafChildren(context, treeUri, docId)
             val files = children.filterNot { it.isDir }
             val fileNames = files.map { it.name }
+            if (GameCatalog.isUnsupportedAvKingFileNames(fileNames)) {
+                sawUnsupportedAvKing = true
+            }
             if (looksLikeElfGameFileSet(fileNames)) {
                 var assetBytes = 0L
                 var assetCount = 0
@@ -950,12 +967,16 @@ object InstallManager {
                     }
             }
         }
-        return candidates.minWithOrNull(
+        val winner = candidates.minWithOrNull(
             compareByDescending<Candidate> { it.hasAssets }
                 .thenByDescending { it.assetBytes }
                 .thenByDescending { it.assetCount }
                 .thenBy { it.root.docId }
         )?.root
+        if (winner == null && sawUnsupportedAvKing) {
+            throw IOException(unsupportedAvKingMessage(AppSettings.wrapThemeContext(context)))
+        }
+        return winner
     }
 
     fun startLocalFolderImport(context: Context, treeUri: Uri, targetGameId: String?) {

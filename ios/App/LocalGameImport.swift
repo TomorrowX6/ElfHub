@@ -85,6 +85,14 @@ enum LocalGameImporter {
         }
     }
 
+    private static func canonicalRealPathURL(for dir: URL) -> URL {
+        if let raw = realpath(dir.path, nil) {
+            defer { free(raw) }
+            return URL(fileURLWithPath: String(cString: raw), isDirectory: true)
+        }
+        return dir.resolvingSymlinksInPath()
+    }
+
     static func extractArchive(
         _ sourceURL: URL,
         to destinationDir: URL,
@@ -94,7 +102,9 @@ enum LocalGameImporter {
     ) throws -> Int {
         let fm = FileManager.default
         try fm.createDirectory(at: destinationDir, withIntermediateDirectories: true)
-        let resolvedDest = destinationDir.resolvingSymlinksInPath()
+        // Use POSIX realpath() rather than URL.resolvingSymlinksInPath() (which strips /private on iOS)
+        // so destination paths match ArchiveExtract.c's realpath() containment check on physical iOS devices.
+        let resolvedDest = canonicalRealPathURL(for: destinationDir)
 
         if IsoExtractor.isDiscImage(sourceURL) {
             return try IsoExtractor.extract(
@@ -243,6 +253,18 @@ enum LocalGameImporter {
 
         onProgress(ImportProgress(phase: hubText("import.phase_detecting"), detail: sourceName, bytesDone: 1, bytesTotal: 1))
         guard let detected = ElfCatalog.findGameRoot(in: stagingRoot, maxDepth: 4) else {
+            if ElfCatalog.containsUnsupportedAvKing(in: stagingRoot, maxDepth: 4) {
+                let msg: String
+                switch HubLanguage.current.resolved() {
+                case .simplifiedChinese:
+                    msg = "《AV之王 / AVキング》采用 Nude Maker 自研引擎，并非 AI5WIN / AI6WIN 引擎，ElfHub 暂不支持运行"
+                case .japanese:
+                    msg = "「AVキング」は Nude Maker 独自エンジン採用のため（AI5WIN/AI6WIN 非対応）、ElfHub では起動できません"
+                default:
+                    msg = "\"AV King (AVキング)\" uses Nude Maker's custom engine instead of AI5WIN/AI6WIN and is not supported by ElfHub."
+                }
+                throw LocalImportError.extractionFailed(msg)
+            }
             throw LocalImportError.noGameDetected
         }
 

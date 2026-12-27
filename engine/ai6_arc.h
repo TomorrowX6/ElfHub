@@ -63,6 +63,7 @@ int  ai6_arc_read_loose(const char *dir, const char *stem, const char *name,
 
 int  ai6_zip_open(Ai6ZipOverlay *zip, const char *path);
 void ai6_zip_close(Ai6ZipOverlay *zip);
+int  ai6_zip_has_name(const Ai6ZipOverlay *zip, const char *name);
 int  ai6_zip_read_name(Ai6ZipOverlay *zip, const char *name, uint8_t **out_data, size_t *out_size);
 int  ai6_zip_has_game_assets(const Ai6ZipOverlay *zip);
 

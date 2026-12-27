@@ -1,16 +1,16 @@
-# ElfHub 44-Game Catalog & Engine Audit
+# ElfHub 43-Game Catalog & Engine Audit
 
 ## 1. Executive Summary
 
-All **44 Elf (エルフ)** Windows entries from `gal.games` (`organization=72`) have been classified, cover-archived, and compiled into `io.github.elfhub.GameCatalog` (`GameCatalog.kt`).
+All **43 supported Elf (エルフ)** AI5WIN/AI6WIN Windows entries from `gal.games` (`organization=72`) have been classified, cover-archived, and compiled into `io.github.elfhub.GameCatalog` (`GameCatalog.kt`). (`av_king` / *AVキング*, gal.games id 2514, is excluded because it was developed by Nude Maker on a custom `avking.exe`/`avking.map` engine rather than AI5WIN/AI6WIN.)
 
 | Metric | Result |
 |---|---|
-| Total Catalog Entries | **44** (100% matched 1:1 with `/tmp/elf_galgames_catalog.json`) |
-| AI6WIN Catalog Entries | **14** (`width×height`: 3× `640×480`, 1× `800×500`, 7× `800×600`, 3× `1024×768`) |
+| Total Catalog Entries | **43** (44 `gal.games` Elf Windows entries minus non-AI5/AI6 `av_king`) |
+| AI6WIN Catalog Entries | **13** (`width×height`: 3× `640×480`, 1× `800×500`, 6× `800×600`, 3× `1024×768`) |
 | AI5WIN / AIWIN Catalog Entries | **30** (`width×height`: 5× `640×400`, 23× `640×480`, 2× `800×600`) |
 | Mapped `nunuhara/ai5-sdl2` / `libai5` IDs | **15** base IDs (+ 3 edition variants via `detectAi5GameId`) |
-| WebP Covers Downloaded | **44 / 44** (`drawable-nodpi/cover_<slug>.webp`) |
+| WebP Covers Downloaded | **43 / 43** (`drawable-nodpi/cover_<slug>.webp`) |
 | Total Cover Footprint | **809.0 KB (0.790 MB)** (target `< 2.5 MB`; avg 18.4 KB, max 30.4 KB) |
 | App Icon Candidate | `ic_launcher_candidate.png` (512×512 PNG, adaptive-safe `élf HUB` emblem) |
 | Kotlin Compilation Check | Passed `K2JVMCompiler -Werror` with **0 errors, 0 warnings** + 11 unit test suites |
@@ -21,7 +21,7 @@ All **44 Elf (エルフ)** Windows entries from `gal.games` (`organization=72`) 
 
 Engine groups follow the current `GameCatalog.kt` entries, not the original release year. In particular, the Windows 10 reissue of *Words Worth* is in the AI6WIN group, while the classic PC edition is in the AI5WIN group.
 
-### 2.1 AI6WIN Titles (14 Games)
+### 2.1 AI6WIN Titles (13 Games)
 
 | # | Slug (`id`) | gal.games ID | Year | Chinese Title | Japanese Original Title | Res |
 |---:|---|---:|---:|---|---|---|
@@ -35,10 +35,9 @@ Engine groups follow the current `GameCatalog.kt` entries, not the original rele
 | 8 | `kawarazakike2` | 14582 | 2003 | 河原崎家一族2 完全版 | 河原崎家の一族 2 完全版 | 640×480 |
 | 9 | `otto_no_mae` | 7496 | 2006 | 在丈夫面前被侵犯… | 夫の前で犯されて・・・ | 800×600 |
 | 10 | `raimuiro_jankitan` | 7421 | 2003 | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | らいむいろ雀奇譚 ～明治日本、乙女先ヅモス。～ | 640×480 |
-| 11 | `av_king` | 2514 | 2006 | AV之王 | AVキング | 800×600 |
-| 12 | `elf_wonderland` | 4352 | 2011 | エルフ イン ワンダーランド | エルフ イン ワンダーランド | 800×500 |
-| 13 | `elf_wonderland2` | 4673 | 2012 | エルフ イン ワンダーランド２ | エルフ イン ワンダーランド２ | 800×600 |
-| 14 | `words_worth` | 7802 | 1993 | 光与影的传说 | WORDS・WORTH | 640×480 |
+| 11 | `elf_wonderland` | 4352 | 2011 | エルフ イン ワンダーランド | エルフ イン ワンダーランド | 800×500 |
+| 12 | `elf_wonderland2` | 4673 | 2012 | エルフ イン ワンダーランド２ | エルフ イン ワンダーランド２ | 800×600 |
+| 13 | `words_worth` | 7802 | 1993 | 光与影的传说 | WORDS・WORTH | 640×480 |
 
 The catalog group is not a compatibility guarantee. The online `raimuiro_jankitan` package uses the Lime Mahjong runtime. AI6WIN can read its obfuscated 40-byte archive indexes, but cannot interpret its scripts or render its RNG images. AI5WIN auto-detection is based on filenames such as `script.arc`; switching to AI6WIN does not make this package playable.
 

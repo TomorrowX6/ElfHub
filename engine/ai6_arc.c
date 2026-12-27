@@ -1398,15 +1398,12 @@ fail:
     return -1;
 }
 
-int ai6_zip_read_name(Ai6ZipOverlay *zip, const char *name, uint8_t **out_data, size_t *out_size) {
-    *out_data = NULL;
-    *out_size = 0;
-    if (!zip || !zip->fp || !name || !name[0] || zip->count == 0) return -1;
+static const Ai6ZipEntry *ai6_zip_find_entry(const Ai6ZipOverlay *zip, const char *name) {
+    if (!zip || !zip->fp || !name || !name[0] || zip->count == 0) return NULL;
     char norm_q[264];
     normalize_arc_relpath(name, norm_q, sizeof(norm_q));
-    if (!norm_q[0]) return -1;
+    if (!norm_q[0]) return NULL;
 
-    const Ai6ZipEntry *found = NULL;
     if (zip->rel_ht && zip->base_ht && zip->norm_buf && zip->norm_off) {
         uint32_t mask = zip->ht_mask;
         /* Pass 1: normalized relative path match (preserves subdirs like waka/ vs otto/) */
@@ -1414,37 +1411,47 @@ int ai6_zip_read_name(Ai6ZipOverlay *zip, const char *name, uint8_t **out_data, 
         while (zip->rel_ht[h] != UINT32_MAX) {
             uint32_t idx = zip->rel_ht[h];
             if (eq_ci(zip->norm_buf + zip->norm_off[idx], norm_q)) {
-                found = &zip->entries[idx];
-                break;
+                return &zip->entries[idx];
             }
             h = (h + 1u) & mask;
         }
         /* Pass 2: basename fallback ONLY when query has no path separator */
-        if (!found && !strchr(name, '/') && !strchr(name, '\\')) {
+        if (!strchr(name, '/') && !strchr(name, '\\')) {
             const char *bn = base_name(norm_q);
             h = hash_ci(bn) & mask;
             while (zip->base_ht[h] != UINT32_MAX) {
                 uint32_t idx = zip->base_ht[h];
                 if (eq_ci(base_name(zip->entries[idx].name), bn)) {
-                    found = &zip->entries[idx];
-                    break;
+                    return &zip->entries[idx];
                 }
                 h = (h + 1u) & mask;
             }
         }
-    } else {
+        return NULL;
+    }
+
+    for (uint32_t i = 0; i < zip->count; i++) {
+        char norm_e[264];
+        normalize_arc_relpath(zip->entries[i].name, norm_e, sizeof(norm_e));
+        if (eq_ci(norm_e, norm_q)) return &zip->entries[i];
+    }
+    if (!strchr(name, '/') && !strchr(name, '\\')) {
+        const char *bn = base_name(norm_q);
         for (uint32_t i = 0; i < zip->count; i++) {
-            char norm_e[264];
-            normalize_arc_relpath(zip->entries[i].name, norm_e, sizeof(norm_e));
-            if (eq_ci(norm_e, norm_q)) { found = &zip->entries[i]; break; }
-        }
-        if (!found && !strchr(name, '/') && !strchr(name, '\\')) {
-            const char *bn = base_name(norm_q);
-            for (uint32_t i = 0; i < zip->count; i++) {
-                if (eq_ci(base_name(zip->entries[i].name), bn)) { found = &zip->entries[i]; break; }
-            }
+            if (eq_ci(base_name(zip->entries[i].name), bn)) return &zip->entries[i];
         }
     }
+    return NULL;
+}
+
+int ai6_zip_has_name(const Ai6ZipOverlay *zip, const char *name) {
+    return ai6_zip_find_entry(zip, name) != NULL ? 1 : 0;
+}
+
+int ai6_zip_read_name(Ai6ZipOverlay *zip, const char *name, uint8_t **out_data, size_t *out_size) {
+    *out_data = NULL;
+    *out_size = 0;
+    const Ai6ZipEntry *found = ai6_zip_find_entry(zip, name);
     if (!found) return -1;
     if (found->comp_size > AI6_MAX_ENTRY_SIZE || found->uncomp_size > AI6_MAX_ENTRY_SIZE) return -1;
     if (found->local_header_off > zip->file_len || zip->file_len - found->local_header_off < 30ULL) return -1;

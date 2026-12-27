@@ -24,6 +24,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -584,5 +585,44 @@ public class AuditFixesTest {
                 AppStorage.INSTANCE.tryBeginCacheClear());
         AppStorage.INSTANCE.endCacheClear();
         assertFalse(AppStorage.INSTANCE.isClearingCache());
+    }
+
+    @Test
+    public void avKingRemovedAndUnsupportedEngineDetected() throws Exception {
+        assertNull("av_king (Nude Maker engine) must be excluded from catalog",
+                GameCatalog.INSTANCE.findById("av_king"));
+        assertEquals(43, GameCatalog.INSTANCE.getEntries().size());
+        assertTrue(GameCatalog.INSTANCE.isUnsupportedAvKingFileNames(
+                Arrays.asList("avking.exe", "avking.map", "cg.bin")));
+        assertTrue(GameCatalog.INSTANCE.isUnsupportedAvKingFileNames(
+                Arrays.asList("AVKING.EXE", "BG.BIN")));
+        assertFalse(GameCatalog.INSTANCE.isUnsupportedAvKingFileNames(
+                Arrays.asList("AI6WIN.exe", "mes.arc")));
+
+        File avDir = new File(tempRoot, "avking_game");
+        assertTrue(avDir.mkdirs());
+        assertTrue(new File(avDir, "avking.map").createNewFile());
+        assertTrue(GameCatalog.INSTANCE.containsUnsupportedAvKingGame(avDir, 2));
+    }
+
+    @Test
+    public void patchDirNotSkippedOnSafImportAndJsonCnPatchesDetected() throws Exception {
+        assertFalse("patch/ directory must be preserved during SAF folder import",
+                InstallManager.INSTANCE.shouldSkipImportEntry$app_debug("patch", true));
+        assertFalse("PATCH/ directory must be preserved during SAF folder import",
+                InstallManager.INSTANCE.shouldSkipImportEntry$app_debug("PATCH", true));
+        assertTrue("__MACOSX must still be skipped during SAF folder import",
+                InstallManager.INSTANCE.shouldSkipImportEntry$app_debug("__MACOSX", true));
+
+        File gameDir = new File(tempRoot, "otto_ai_patch");
+        assertTrue(gameDir.mkdirs());
+        assertTrue(new File(gameDir, "AI6WIN.exe").createNewFile());
+        assertTrue(new File(gameDir, "mes.arc").createNewFile());
+        assertFalse(GameCatalog.INSTANCE.hasChinesePatch(gameDir));
+
+        File transJson = new File(gameDir, "trans.json");
+        assertTrue(transJson.createNewFile());
+        assertTrue("trans.json must be detected as Chinese/AI translation patch",
+                GameCatalog.INSTANCE.hasChinesePatch(gameDir));
     }
 }

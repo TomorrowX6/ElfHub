@@ -231,6 +231,40 @@ enum ElfCatalog {
         ".elfhub_backup", ".git", "patch", "crack", "nodvd", "omake", "bonus", "extras", "manual"
     ]
 
+    static func containsUnsupportedAvKing(in root: URL, maxDepth: Int = 3) -> Bool {
+        let fm = FileManager.default
+        var queue: [(URL, Int)] = [(root, 0)]
+        while !queue.isEmpty {
+            let (dir, depth) = queue.removeFirst()
+            guard let children = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            var fileNames = Set<String>()
+            var subdirs: [URL] = []
+            for item in children {
+                let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey])
+                if vals?.isDirectory == true {
+                    subdirs.append(item)
+                } else if vals?.isRegularFile == true {
+                    fileNames.insert(item.lastPathComponent.lowercased())
+                }
+            }
+            if fileNames.contains("avking.map") ||
+                (fileNames.contains("avking.exe") &&
+                 (fileNames.contains("cg.bin") || fileNames.contains("bg.bin") || fileNames.contains("voice.bin"))) {
+                return true
+            }
+            if depth < maxDepth {
+                for sub in subdirs {
+                    queue.append((sub, depth + 1))
+                }
+            }
+        }
+        return false
+    }
+
     private static let gameAssetExts: Set<String> = [
         "arc", "dat", "mes", "awd", "awf", "bin", "vsd", "gpx", "gp8", "gcc", "g24", "akb"
     ]
@@ -245,12 +279,14 @@ enum ElfCatalog {
         "ai5win_cn.ini", "ai5win_chs.ini", "ai5win_cn.exe", "ai5win_chs.exe",
         "ai5chs.ini", "ai5chs.exe", "ai5chs.dll", "mes_chs.bin",
         "ai5cn.ini", "ai5chn.ini", "meschn.arc", "bgchn.arc", "scriph.arc",
-        "mes_cn.arc", "mes_chs.arc", "mes_sc.arc",
+        "mes_cn.arc", "mes_chs.arc", "mes_sc.arc", "mes_ai.arc",
         "data_cn.arc", "data_chs.arc", "data_sc.arc",
-        "layer_cn.arc", "layer_sc.arc", "patch_cn.arc",
+        "layer_cn.arc", "layer_sc.arc", "patch_cn.arc", "patch_chs.arc", "patch_sc.arc",
         "chs.arc", "cn.arc", "chs.tbl", "gbk.tbl",
         "chs.dll", "cn.dll", "gbk.dll", "ai6_cn.dll", "hook_cn.dll",
-        "uif_config.json", "simhei.ttf", "simsun.ttc", "msyh.ttf", "msyh.ttc"
+        "uif_config.json", "trans.json", "text.json", "translation.json",
+        "translations.json", "ai_trans.json", "galtransl.json",
+        "simhei.ttf", "simsun.ttc", "msyh.ttf", "msyh.ttc"
     ]
 
     private static let chineseAssetExts: Set<String> = [

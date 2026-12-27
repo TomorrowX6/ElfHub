@@ -31,7 +31,7 @@ gen = Path(sys.argv[1])
 romfs = Path(sys.argv[2])
 
 covers = sorted((romfs / "artwork").glob("*.jpg"))
-assert len(covers) == 44, f"Expected 44 covers, got {len(covers)}"
+assert len(covers) == 43, f"Expected 43 covers, got {len(covers)}"
 for c in covers:
     with Image.open(c) as img:
         assert img.size == (200, 156), f"{c.name}: expected 200x156, got {img.size}"
@@ -51,11 +51,11 @@ assert "online_slug_aliases[]" in cat_inc
 assert cat_inc.count('{"id":') == 0  # must be C initializers, not JSON
 cat_block = cat_inc.split("elf_catalog_items[]", 1)[1].split("};", 1)[0]
 cat_rows = [ln for ln in cat_block.splitlines() if "HUB_AI5WIN" in ln or "HUB_AI6WIN" in ln]
-assert len(cat_rows) == 44, f"Expected 44 catalog rows, got {len(cat_rows)}"
+assert len(cat_rows) == 43, f"Expected 43 catalog rows, got {len(cat_rows)}"
 onl_block = cat_inc.split("online_games[]", 1)[1].split("};", 1)[0]
 onl_rows = [ln for ln in onl_block.splitlines() if "HUB_AI5WIN" in ln or "HUB_AI6WIN" in ln]
 assert len(onl_rows) == 41, f"Expected 41 online rows, got {len(onl_rows)}"
-print(f"  OK: 44/44 covers (200x156), 256x256 NRO icon, 44 catalog + 41 online entries verified.")
+print(f"  OK: 43/43 covers (200x156), 256x256 NRO icon, 43 catalog + 41 online entries verified.")
 PYEOF
 
 # ------------------------------------------------------------------
@@ -509,9 +509,9 @@ int main(int argc, char **argv)
         assert(hub_game_ai5_edition_get(g_ai5, ed) && strcmp(ed, "doukyuusei") == 0);
     }
 
-    /* 4. 44-game catalog verification */
+    /* 4. 43-game catalog verification */
     {
-        assert(hub_catalog_count() == 44);
+        assert(hub_catalog_count() == 43);
         const ElfCatalogItem *it = hub_catalog_find("doukyuusei");
         assert(it != NULL && it->engine == HUB_AI5WIN);
         assert(hub_catalog_at(0) != NULL);

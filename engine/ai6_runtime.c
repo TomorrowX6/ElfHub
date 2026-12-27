@@ -471,6 +471,55 @@ static int file_has_zip_magic(const char *path) {
     return (n == 4 && sig[0] == 'P' && sig[1] == 'K' && sig[2] == 0x03 && sig[3] == 0x04);
 }
 
+static int is_patch_arc_name(const char *name) {
+    if (!name || !name[0]) return 0;
+    const char *bn = name;
+    for (const char *p = name; *p; p++) {
+        if (*p == '/' || *p == '\\') bn = p + 1;
+    }
+    size_t len = strlen(bn);
+    if (len < 5 || strcasecmp(bn + len - 4, ".arc") != 0) return 0;
+    char stem[256];
+    size_t slen = len - 4;
+    if (slen == 0 || slen >= sizeof(stem)) return 0;
+    for (size_t i = 0; i < slen; i++) {
+        stem[i] = (char)tolower((unsigned char)bn[i]);
+    }
+    stem[slen] = '\0';
+
+    /* Exact CN / AI / patch archive stems */
+    static const char *k_exact[] = {
+        "patch", "cn", "chs", "sc", "cht", "zh", "gb", "gbk",
+        "ai", "trans", "han", "mescn", "meschs", "meschn", "mesai",
+        "datacn", "datachs", "layercn", "layerchs", "cgcn", "cgchs",
+        "msg2chs", "bgchn", "scriph"
+    };
+    for (size_t i = 0; i < sizeof(k_exact) / sizeof(k_exact[0]); i++) {
+        if (strcmp(stem, k_exact[i]) == 0) return 1;
+    }
+
+    /* Prefix markers (patch_*, cn_*, chs_*, sc_*, zh_*, ai_*, trans_*, han_*) */
+    static const char *k_prefixes[] = {
+        "patch_", "cn_", "chs_", "sc_", "cht_", "zh_", "gb_", "gbk_",
+        "ai_", "gpt_", "trans_", "han_"
+    };
+    for (size_t i = 0; i < sizeof(k_prefixes) / sizeof(k_prefixes[0]); i++) {
+        size_t pl = strlen(k_prefixes[i]);
+        if (slen > pl && strncmp(stem, k_prefixes[i], pl) == 0) return 1;
+    }
+
+    /* Suffix markers (*_patch, *_cn, *_chs, *_sc, *_cht, *_zh, *_gb, *_gbk, *_ai, *_gpt, *_trans, *_han) */
+    static const char *k_suffixes[] = {
+        "_patch", "_cn", "_chs", "_sc", "_cht", "_zh", "_gb", "_gbk",
+        "_ai", "_gpt", "_trans", "_han"
+    };
+    for (size_t i = 0; i < sizeof(k_suffixes) / sizeof(k_suffixes[0]); i++) {
+        size_t sufl = strlen(k_suffixes[i]);
+        if (slen > sufl && strcmp(stem + slen - sufl, k_suffixes[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 static int ini_cn_rank(const char *name) {
     /* Higher rank = parsed later (overrides earlier INIs) */
     if (strcasecmp(name, "AI6Win.ini") == 0) return 20;
@@ -480,15 +529,29 @@ static int ini_cn_rank(const char *name) {
         if (strcasestr(name, "_sc") != NULL) return 34;
         if (strcasestr(name, "_cht") != NULL) return 33;
         if (strcasestr(name, "_zh") != NULL) return 32;
-        if (strcasestr(name, "_gb") != NULL) return 31;
+        if (strcasestr(name, "_gb") != NULL || strcasestr(name, "_ai") != NULL ||
+            strcasestr(name, "_trans") != NULL || strcasestr(name, "_han") != NULL ||
+            strcasestr(name, "_patch") != NULL) return 31;
         return 30;
     }
-    if (strcasestr(name, "_cn.") != NULL || strcasestr(name, "_chs.") != NULL ||
+    /* Non-AI6Win CN / AI / patch INIs must outrank base AI6Win.ini (20) so they override it */
+    if (strcasecmp(name, "cn.ini") == 0 || strcasecmp(name, "chs.ini") == 0 ||
+        strcasecmp(name, "sc.ini") == 0 || strcasecmp(name, "cht.ini") == 0 ||
+        strcasecmp(name, "zh.ini") == 0 || strcasecmp(name, "ai.ini") == 0 ||
+        strcasecmp(name, "patch.ini") == 0 ||
+        strncasecmp(name, "cn_", 3) == 0 || strncasecmp(name, "chs_", 4) == 0 ||
+        strncasecmp(name, "patch_", 6) == 0 ||
+        strcasestr(name, "_cn.") != NULL || strcasestr(name, "_chs.") != NULL ||
         strcasestr(name, "_sc.") != NULL || strcasestr(name, "_cht.") != NULL ||
-        strcasestr(name, "_zh.") != NULL || strcasestr(name, "_gb.") != NULL) {
-        return 10;
+        strcasestr(name, "_zh.") != NULL || strcasestr(name, "_gb.") != NULL ||
+        strcasestr(name, "_ai.") != NULL || strcasestr(name, "_trans.") != NULL ||
+        strcasestr(name, "_han.") != NULL || strcasestr(name, "_patch.") != NULL ||
+        strstr(name, "\xE6\xB1\x89\xE5\x8C\x96") != NULL || /* 汉化 */
+        strstr(name, "\xE4\xB8\xAD\xE6\x96\x87") != NULL || /* 中文 */
+        strstr(name, "\xE7\xBF\xBB\xE8\xAF\x91") != NULL) { /* 翻译 */
+        return 28;
     }
-    return 0;
+    return 10;
 }
 
 typedef struct {
@@ -554,14 +617,47 @@ static void detect_ini_and_encoding(Ai6Runtime *rt, Ai6Encoding req_enc, int ini
         if ((size_t)snprintf(p, sizeof(p), "%s/%s", rt->game_dir, cands[i].name) < sizeof(p)) {
             if (parse_ai6_ini(p, cfg, cands[i].is_standard ? 0 : 1)) {
                 log_msg("[ai6] Parsed INI: %s", cands[i].name);
-                if (cands[i].rank >= 30 || cands[i].rank == 10) has_cn_ini = 1;
+                if (cands[i].rank >= 25) has_cn_ini = 1;
             }
         }
     }
     if (cfg->width < 320 || cfg->width > 1920) cfg->width = AI6_SCREEN_W;
     if (cfg->height < 240 || cfg->height > 1200) cfg->height = AI6_SCREEN_H;
 
-    /* Auto-detect xermaoarchive.bin or any ZIP-format patch .bin/.zip overlay containing game assets */
+    /* Discover existing loose override subdirectories once (patch/, cn/, chs/, mes_cn/, mes_chs/) */
+    rt->loose_override_dir_count = 0;
+    {
+        static const char *k_loose_ov[] = { "patch", "cn", "chs", "mes_cn", "mes_chs" };
+        DIR *od = opendir(rt->game_dir);
+        if (od) {
+            struct dirent *de;
+            while ((de = readdir(od)) != NULL && rt->loose_override_dir_count < AI6_MAX_LOOSE_OVERRIDE_DIRS) {
+                for (size_t k = 0; k < sizeof(k_loose_ov) / sizeof(k_loose_ov[0]); k++) {
+                    if (strcasecmp(de->d_name, k_loose_ov[k]) == 0) {
+                        char sub[640];
+                        if ((size_t)snprintf(sub, sizeof(sub), "%s/%s", rt->game_dir, de->d_name) < sizeof(sub)) {
+                            struct stat st;
+                            if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
+                                snprintf(rt->loose_override_dirs[rt->loose_override_dir_count++],
+                                         sizeof(rt->loose_override_dirs[0]), "%s", sub);
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+            closedir(od);
+        }
+    }
+
+    /* Load UniversalInjectorFramework uif_config.json & external JSON translation dictionaries */
+    ai6_uif_init(&rt->uif);
+    if (ai6_uif_load_dir(&rt->uif, rt->game_dir) > 0) {
+        log_msg("[ai6] Loaded UIF/JSON translation data: %u char subs, %u text entries",
+                rt->uif.char_count, rt->uif.str_count);
+    }
+
+    /* Auto-detect xermaoarchive.bin or any ZIP-format patch overlay containing game assets */
     if (ai6_find_file_ci(rt->game_dir, "xermaoarchive.bin", p, sizeof(p)) == 0) {
         if (ai6_zip_open(&rt->zip_overlay, p) == 0) {
             if (ai6_zip_has_game_assets(&rt->zip_overlay)) {
@@ -573,16 +669,28 @@ static void detect_ini_and_encoding(Ai6Runtime *rt, Ai6Encoding req_enc, int ini
         }
     }
     if (!rt->has_zip_overlay) {
-        DIR *zd = opendir(rt->game_dir);
-        if (zd) {
+        const char *scan_dirs[1 + AI6_MAX_LOOSE_OVERRIDE_DIRS];
+        int nscan_dirs = 0;
+        scan_dirs[nscan_dirs++] = rt->game_dir;
+        for (int i = 0; i < rt->loose_override_dir_count; i++) {
+            scan_dirs[nscan_dirs++] = rt->loose_override_dirs[i];
+        }
+        for (int di = 0; di < nscan_dirs && !rt->has_zip_overlay; di++) {
+            DIR *zd = opendir(scan_dirs[di]);
+            if (!zd) continue;
             struct dirent *de;
             while ((de = readdir(zd)) != NULL) {
                 size_t nl = strlen(de->d_name);
-                if (nl < 5) continue;
-                int is_bin = (strcasecmp(de->d_name + nl - 4, ".bin") == 0);
-                int is_zip = (strcasecmp(de->d_name + nl - 4, ".zip") == 0);
-                if (!is_bin && !is_zip) continue;
-                if ((size_t)snprintf(p, sizeof(p), "%s/%s", rt->game_dir, de->d_name) >= sizeof(p)) continue;
+                if (nl < 4) continue;
+                int ok_ext = (nl >= 5 && (strcasecmp(de->d_name + nl - 4, ".bin") == 0 ||
+                                          strcasecmp(de->d_name + nl - 4, ".zip") == 0 ||
+                                          strcasecmp(de->d_name + nl - 4, ".cpk") == 0 ||
+                                          strcasecmp(de->d_name + nl - 4, ".pak") == 0 ||
+                                          strcasecmp(de->d_name + nl - 4, ".dat") == 0 ||
+                                          strcasecmp(de->d_name + nl - 4, ".chs") == 0)) ||
+                             (nl >= 4 && strcasecmp(de->d_name + nl - 3, ".cn") == 0);
+                if (!ok_ext) continue;
+                if ((size_t)snprintf(p, sizeof(p), "%s/%s", scan_dirs[di], de->d_name) >= sizeof(p)) continue;
                 if (file_has_zip_magic(p) && ai6_zip_open(&rt->zip_overlay, p) == 0) {
                     if (ai6_zip_has_game_assets(&rt->zip_overlay)) {
                         rt->has_zip_overlay = 1;
@@ -656,6 +764,21 @@ static void detect_ini_and_encoding(Ai6Runtime *rt, Ai6Encoding req_enc, int ini
         }
     }
 
+    int has_cn_patch_arc = 0;
+    {
+        DIR *pd = opendir(rt->game_dir);
+        if (pd) {
+            struct dirent *de;
+            while ((de = readdir(pd)) != NULL) {
+                if (is_patch_arc_name(de->d_name)) {
+                    has_cn_patch_arc = 1;
+                    break;
+                }
+            }
+            closedir(pd);
+        }
+    }
+
     if (req_enc == AI6_ENC_AUTO) {
         if (cfg->has_ini_enc) {
             rt->encoding = cfg->ini_enc;
@@ -665,20 +788,20 @@ static void detect_ini_and_encoding(Ai6Runtime *rt, Ai6Encoding req_enc, int ini
             rt->encoding = AI6_ENC_CP932;
         } else if (cfg->codepage == 65001) {
             rt->encoding = AI6_ENC_UTF8;
-        } else if (rt->has_zip_overlay || has_cn_ini ||
+        } else if (rt->uif.has_charmap) {
+            /* UIF SJIS-tunnel patches encode scripts in CP932 with mapped glyphs in uif_config.json */
+            rt->encoding = AI6_ENC_CP932;
+        } else if (rt->has_zip_overlay || has_cn_ini || has_cn_patch_arc ||
             rt->mb4_kyuu.loaded || has_hook_cf ||
             (rt->game_id[0] && strcasecmp(rt->game_id, "kawarazakike2") == 0) ||
             ai6_find_file_ci(rt->game_dir, "AI6WIN_CN.exe", p, sizeof(p)) == 0 ||
             ai6_find_file_ci(rt->game_dir, "AI6WIN_CHS.exe", p, sizeof(p)) == 0 ||
             ai6_find_file_ci(rt->game_dir, "AI6WIN_SC.exe", p, sizeof(p)) == 0 ||
             ai6_find_file_ci(rt->game_dir, "AI6WIN_CHT.exe", p, sizeof(p)) == 0 ||
-            ai6_find_file_ci(rt->game_dir, "AI6WIN_ZH.exe", p, sizeof(p)) == 0 ||
-            ai6_find_file_ci(rt->game_dir, "mes_cn.arc", p, sizeof(p)) == 0 ||
-            ai6_find_file_ci(rt->game_dir, "mes_chs.arc", p, sizeof(p)) == 0 ||
-            ai6_find_file_ci(rt->game_dir, "mes_sc.arc", p, sizeof(p)) == 0) {
+            ai6_find_file_ci(rt->game_dir, "AI6WIN_ZH.exe", p, sizeof(p)) == 0) {
             rt->encoding = AI6_ENC_CP936;
         } else {
-            /* Note: gatenkei with SF-Express.exe intentionally keeps CP932 base encoding for unmatched Ep2-4 strings */
+            /* Note: gatenkei with SF-Express.exe and JSON-table hooks keep CP932 base encoding for unmatched lines */
             rt->encoding = AI6_ENC_CP932;
         }
     } else {
@@ -692,9 +815,10 @@ static int is_standard_canvas_size(int w, int h) {
            (w == 640 && h == 400);
 }
 
-static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *secondary,
-                              const char *name, uint8_t **out_data, size_t *out_size,
-                              Ai6Archive **out_arc, int *out_arc_idx, int *out_decompressed) {
+static int rt_vfs_read_overrides(Ai6Runtime *rt, Ai6Archive *primary,
+                                 const char *name, const char *exclude_other_pfx,
+                                 uint8_t **out_data, size_t *out_size,
+                                 Ai6Archive **out_arc, int *out_arc_idx, int *out_decompressed) {
     *out_data = NULL;
     *out_size = 0;
     if (out_arc) *out_arc = NULL;
@@ -702,8 +826,16 @@ static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *s
     if (out_decompressed) *out_decompressed = 0;
     if (!rt || !name || !name[0]) return -1;
 
-    /* 1. Loose files FIRST (game_dir/<stem>/name, game_dir/name, AND primary->dir/<stem>/name for nested dirs like ELFIMAGE/rmt/) */
     const char *stem = (primary && primary->stem[0]) ? primary->stem : "";
+
+    /* 1a. Loose override subdirectories (patch/, cn/, chs/, mes_cn/, mes_chs/) FIRST */
+    for (int i = 0; i < rt->loose_override_dir_count; i++) {
+        if (ai6_arc_read_loose(rt->loose_override_dirs[i], stem, name, out_data, out_size) == 0) {
+            return 0;
+        }
+    }
+
+    /* 1b. Loose files in game_dir (<stem>/name, game_dir/name) and primary->dir */
     if (ai6_arc_read_loose(rt->game_dir, stem, name, out_data, out_size) == 0) {
         return 0;
     }
@@ -713,10 +845,17 @@ static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *s
         }
     }
 
+    char other_pref[320] = "";
+    if (exclude_other_pfx && exclude_other_pfx[0]) {
+        snprintf(other_pref, sizeof(other_pref), "%s/%s", exclude_other_pfx, name);
+    }
+
     /* 2. ZIP overlay SECOND */
     if (rt->has_zip_overlay && rt->zip_overlay.fp) {
-        if (ai6_zip_read_name(&rt->zip_overlay, name, out_data, out_size) == 0) {
-            return 0;
+        if (!other_pref[0] || !ai6_zip_has_name(&rt->zip_overlay, other_pref)) {
+            if (ai6_zip_read_name(&rt->zip_overlay, name, out_data, out_size) == 0) {
+                return 0;
+            }
         }
     }
 
@@ -736,6 +875,7 @@ static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *s
     for (int i = 0; i < rt->patch_arc_count; i++) {
         Ai6Archive *a = &rt->patch_arcs[i];
         if (!a->fp) continue;
+        if (other_pref[0] && ai6_arc_find(a, other_pref) >= 0) continue;
         int idx = ai6_arc_find(a, name);
         if (idx >= 0 && ai6_arc_read_index(a, (uint32_t)idx, out_data, out_size) == 0) {
             if (out_arc) *out_arc = a;
@@ -747,6 +887,18 @@ static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *s
             return 0;
         }
     }
+    return -1;
+}
+
+static int rt_vfs_read_base(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *secondary,
+                            const char *name, uint8_t **out_data, size_t *out_size,
+                            Ai6Archive **out_arc, int *out_arc_idx, int *out_decompressed) {
+    *out_data = NULL;
+    *out_size = 0;
+    if (out_arc) *out_arc = NULL;
+    if (out_arc_idx) *out_arc_idx = -1;
+    if (out_decompressed) *out_decompressed = 0;
+    if (!rt || !name || !name[0]) return -1;
 
     /* 4. Primary archive FOURTH */
     if (primary && primary->fp) {
@@ -794,6 +946,17 @@ static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *s
     return -1;
 }
 
+static int rt_vfs_read_single(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *secondary,
+                              const char *name, uint8_t **out_data, size_t *out_size,
+                              Ai6Archive **out_arc, int *out_arc_idx, int *out_decompressed) {
+    if (rt_vfs_read_overrides(rt, primary, name, NULL, out_data, out_size,
+                              out_arc, out_arc_idx, out_decompressed) == 0) {
+        return 0;
+    }
+    return rt_vfs_read_base(rt, primary, secondary, name, out_data, out_size,
+                            out_arc, out_arc_idx, out_decompressed);
+}
+
 static int rt_vfs_read_ex(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *secondary,
                           const char *name, uint8_t **out_data, size_t *out_size,
                           Ai6Archive **out_arc, int *out_arc_idx, int *out_decompressed) {
@@ -802,17 +965,30 @@ static int rt_vfs_read_ex(Ai6Runtime *rt, Ai6Archive *primary, Ai6Archive *secon
         *out_size = 0;
         return -1;
     }
-    /* AI6_PROFILE_OTTO sub-game directory prefix ("waka/" when bytes[4095]==1, "otto/" when ==2) */
+    /* AI6_PROFILE_OTTO sub-game directory prefix ("waka/" when bytes[4095]==1, "otto/" when ==2):
+     * Always check patch/loose/ZIP overrides (prefixed first, then flat with cross-prefix guard)
+     * BEFORE falling back to base archives, so flat standalone CN/AI patch archives work cleanly! */
     if (rt->profile == AI6_PROFILE_OTTO && rt->vm &&
         (rt->vm->bytes[4095] == 1 || rt->vm->bytes[4095] == 2) &&
         !strchr(name, '/') && !strchr(name, '\\')) {
         char prefixed[320];
         const char *pfx = (rt->vm->bytes[4095] == 1) ? "waka" : "otto";
+        const char *other_pfx = (rt->vm->bytes[4095] == 1) ? "otto" : "waka";
         snprintf(prefixed, sizeof(prefixed), "%s/%s", pfx, name);
-        if (rt_vfs_read_single(rt, primary, secondary, prefixed, out_data, out_size,
-                               out_arc, out_arc_idx, out_decompressed) == 0) {
+        if (rt_vfs_read_overrides(rt, primary, prefixed, NULL, out_data, out_size,
+                                  out_arc, out_arc_idx, out_decompressed) == 0) {
             return 0;
         }
+        if (rt_vfs_read_overrides(rt, primary, name, other_pfx, out_data, out_size,
+                                  out_arc, out_arc_idx, out_decompressed) == 0) {
+            return 0;
+        }
+        if (rt_vfs_read_base(rt, primary, secondary, prefixed, out_data, out_size,
+                             out_arc, out_arc_idx, out_decompressed) == 0) {
+            return 0;
+        }
+        return rt_vfs_read_base(rt, primary, secondary, name, out_data, out_size,
+                                out_arc, out_arc_idx, out_decompressed);
     }
     return rt_vfs_read_single(rt, primary, secondary, name, out_data, out_size,
                               out_arc, out_arc_idx, out_decompressed);
@@ -841,56 +1017,40 @@ static int rt_movie_file_reader(void *ctx, const char *name, uint8_t **out_data,
 int ai6_runtime_load_script(Ai6Runtime *rt, const char *name) {
     if (!rt || !rt->vm || !name || !name[0]) return -1;
 
-    /* For otto_no_mae, disambiguate waka/<name> vs otto/<name> in the VM module cache */
-    char lookup_name[320];
-    snprintf(lookup_name, sizeof(lookup_name), "%.319s", name);
-    int tried_otto_prefix = 0;
+    /* For otto_no_mae, disambiguate waka/<name> vs otto/<name> in the VM module cache
+     * while passing unprefixed `name` to rt_vfs_read_ex so patch/loose/ZIP overrides
+     * (both prefixed and flat) always take priority over base mes.arc. */
+    char cache_name[320];
+    snprintf(cache_name, sizeof(cache_name), "%.319s", name);
     if (rt->profile == AI6_PROFILE_OTTO &&
         (rt->vm->bytes[4095] == 1 || rt->vm->bytes[4095] == 2) &&
         !strchr(name, '/') && !strchr(name, '\\')) {
         const char *pfx = (rt->vm->bytes[4095] == 1) ? "waka" : "otto";
-        char pref[320];
-        snprintf(pref, sizeof(pref), "%s/%s", pfx, name);
-        int existing_p = ai6_vm_find_module(rt->vm, pref);
-        if (existing_p >= 0) return existing_p;
-        if (ai6_arc_find(&rt->mes_arc, pref) >= 0) {
-            snprintf(lookup_name, sizeof(lookup_name), "%.319s", pref);
-            tried_otto_prefix = 1;
-        }
+        snprintf(cache_name, sizeof(cache_name), "%s/%.310s", pfx, name);
     }
 
-    int existing = ai6_vm_find_module(rt->vm, lookup_name);
+    int existing = ai6_vm_find_module(rt->vm, cache_name);
     if (existing >= 0) return existing;
     uint8_t *buf = NULL;
     size_t sz = 0;
     Ai6Archive *src_arc = NULL;
     int src_idx = -1;
     int was_decompressed = 0;
-    if (rt_vfs_read_ex(rt, &rt->mes_arc, NULL, lookup_name, &buf, &sz, &src_arc, &src_idx, &was_decompressed) != 0) {
-        if (tried_otto_prefix) {
-            snprintf(lookup_name, sizeof(lookup_name), "%.319s", name);
-            existing = ai6_vm_find_module(rt->vm, lookup_name);
-            if (existing >= 0) return existing;
-            if (rt_vfs_read_single(rt, &rt->mes_arc, NULL, lookup_name, &buf, &sz, &src_arc, &src_idx, &was_decompressed) != 0) {
-                log_msg("[ai6] Failed to load script: %s", name);
-                return -1;
-            }
-        } else {
-            log_msg("[ai6] Failed to load script: %s", name);
-            return -1;
-        }
+    if (rt_vfs_read_ex(rt, &rt->mes_arc, NULL, name, &buf, &sz, &src_arc, &src_idx, &was_decompressed) != 0) {
+        log_msg("[ai6] Failed to load script: %s", name);
+        return -1;
     }
-    int id = ai6_vm_add_module(rt->vm, lookup_name, buf, sz);
+    int id = ai6_vm_add_module(rt->vm, cache_name, buf, sz);
 
     /* Fallback 1: repacked uncompressed archive whose INI still has Encode=1 */
     if (id < 0 && src_arc && src_idx >= 0 && was_decompressed) {
         uint8_t *raw = NULL;
         size_t rsz = 0;
         if (ai6_arc_read_index_raw(src_arc, (uint32_t)src_idx, &raw, &rsz) == 0) {
-            id = ai6_vm_add_module(rt->vm, lookup_name, raw, rsz);
+            id = ai6_vm_add_module(rt->vm, cache_name, raw, rsz);
             free(raw);
             if (id >= 0) {
-                log_msg("[ai6] Auto-detected uncompressed script archive (switching Encode=0) on %s", lookup_name);
+                log_msg("[ai6] Auto-detected uncompressed script archive (switching Encode=0) on %s", cache_name);
                 ai6_arc_set_encode_mode(src_arc, 0);
             }
         }
@@ -905,10 +1065,10 @@ int ai6_runtime_load_script(Ai6Runtime *rt, const char *name) {
             size_t written = 0;
             if (ai6_lzss_decompress_ex(buf, sz, dec, cap, &written) == 0 && written >= 4u) {
                 dec[written] = 0;
-                id = ai6_vm_add_module(rt->vm, lookup_name, dec, written);
+                id = ai6_vm_add_module(rt->vm, cache_name, dec, written);
                 if (id >= 0) {
                     log_msg("[ai6] Loaded LZSS-decompressed script fallback: %s (%zu -> %zu bytes)",
-                            lookup_name, sz, written);
+                            cache_name, sz, written);
                 }
             }
             free(dec);
@@ -919,7 +1079,7 @@ int ai6_runtime_load_script(Ai6Runtime *rt, const char *name) {
     if (id >= 0) {
         rt->vm->error[0] = 0;
     } else {
-        log_msg("[ai6] Failed to parse script %s: %s", lookup_name, rt->vm->error);
+        log_msg("[ai6] Failed to parse script %s: %s", cache_name, rt->vm->error);
     }
     return id;
 }
@@ -2051,12 +2211,17 @@ static int rt_file_in_arc_or_dir(const Ai6Runtime *rt, const Ai6Archive *primary
     for (int k = 0; k < rt->patch_arc_count; k++) {
         if (ai6_arc_find(&rt->patch_arcs[k], name) >= 0) return 1;
     }
+    if (rt->has_zip_overlay && ai6_zip_has_name(&rt->zip_overlay, name)) return 1;
     if (primary && primary->fp && ai6_arc_find(primary, name) >= 0) return 1;
     for (int k = 0; k < rt->extra_arc_count; k++) {
         if (ai6_arc_find(&rt->extra_arcs[k], name) >= 0) return 1;
     }
     char p[768];
     struct stat st;
+    for (int i = 0; i < rt->loose_override_dir_count; i++) {
+        if ((size_t)snprintf(p, sizeof(p), "%s/%s", rt->loose_override_dirs[i], name) < sizeof(p) &&
+            stat(p, &st) == 0 && S_ISREG(st.st_mode)) return 1;
+    }
     if ((size_t)snprintf(p, sizeof(p), "%s/%s", rt->game_dir, name) < sizeof(p) &&
         stat(p, &st) == 0 && S_ISREG(st.st_mode)) return 1;
     return 0;
@@ -2173,18 +2338,6 @@ static int rt_pc_save_dir_compatible(const char *pc_dir, void *ctx) {
     return 1;
 }
 
-static int is_patch_arc_name(const char *name) {
-    if (!name) return 0;
-    return strcasecmp(name, "patch.arc") == 0 ||
-           strcasecmp(name, "mes_cn.arc") == 0 || strcasecmp(name, "mes_chs.arc") == 0 ||
-           strcasecmp(name, "mes_sc.arc") == 0 || strcasecmp(name, "mes_cht.arc") == 0 ||
-           strcasecmp(name, "mes_zh.arc") == 0 || strcasecmp(name, "data_cn.arc") == 0 ||
-           strcasecmp(name, "data_chs.arc") == 0 || strcasecmp(name, "layer_cn.arc") == 0 ||
-           strcasecmp(name, "layer_chs.arc") == 0 || strcasecmp(name, "cg_cn.arc") == 0 ||
-           strcasecmp(name, "cg_chs.arc") == 0 || strcasecmp(name, "cn.arc") == 0 ||
-           strcasecmp(name, "chs.arc") == 0;
-}
-
 Ai6Runtime *ai6_runtime_create(const char *game_dir, const char *save_dir,
                                const char *font_path, Ai6Encoding enc, int headless) {
     return ai6_runtime_create_ex(game_dir, save_dir, font_path, enc, headless, NULL, 0, 0);
@@ -2281,10 +2434,11 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
     MountedArcSet mounted;
     memset(&mounted, 0, sizeof(mounted));
 
-    /* 1. Mount partial CN / patch archives FIRST into patch_arcs[] so they override base archives
+    /* 1. Mount partial CN / AI / patch archives FIRST into patch_arcs[] so they override base archives
      *    without hiding unpatched assets in base mes.arc/data.arc/layer.arc/cg.arc! */
     static const char *k_patch_arcs[] = {
-        "patch.arc", "mes_cn.arc", "mes_chs.arc", "mes_sc.arc", "mes_cht.arc", "mes_zh.arc",
+        "patch.arc", "patch_cn.arc", "patch_chs.arc", "patch_sc.arc",
+        "mes_cn.arc", "mes_chs.arc", "mes_sc.arc", "mes_cht.arc", "mes_zh.arc", "mes_ai.arc",
         "data_cn.arc", "data_chs.arc", "layer_cn.arc", "layer_chs.arc",
         "cg_cn.arc", "cg_chs.arc", "cn.arc", "chs.arc"
     };
@@ -2292,7 +2446,7 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
         Ai6Archive *pa = &rt->patch_arcs[rt->patch_arc_count];
         if (open_archive_ci_tracked(pa, rt->game_dir, k_patch_arcs[i], &mounted)) {
             if (strncasecmp(k_patch_arcs[i], "mes_", 4) == 0 ||
-                strcasecmp(k_patch_arcs[i], "patch.arc") == 0 ||
+                strncasecmp(k_patch_arcs[i], "patch", 5) == 0 ||
                 strcasecmp(k_patch_arcs[i], "cn.arc") == 0 ||
                 strcasecmp(k_patch_arcs[i], "chs.arc") == 0) {
                 ai6_arc_set_encode_mode(pa, ini.script_encode);
@@ -2302,6 +2456,66 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
                 ai6_arc_set_encode_mode(pa, -1);
             }
             rt->patch_arc_count++;
+        }
+    }
+    /* Auto-mount ANY other CN/AI/patch *.arc in game_dir or loose override subdirs (e.g. otto_cn.arc, patch/mes_ai.arc) */
+    {
+        const char *scan_dirs[1 + AI6_MAX_LOOSE_OVERRIDE_DIRS];
+        int nscan_dirs = 0;
+        scan_dirs[nscan_dirs++] = rt->game_dir;
+        for (int i = 0; i < rt->loose_override_dir_count; i++) {
+            scan_dirs[nscan_dirs++] = rt->loose_override_dirs[i];
+        }
+        for (int di = 0; di < nscan_dirs && rt->patch_arc_count < AI6_MAX_PATCH_ARCS; di++) {
+            char pnames[64][256];
+            int pcnt = 0;
+            DIR *pd = opendir(scan_dirs[di]);
+            if (!pd) continue;
+            struct dirent *de;
+            while ((de = readdir(pd)) != NULL && pcnt < 64) {
+                size_t nl = strlen(de->d_name);
+                if (nl < 5 || strcasecmp(de->d_name + nl - 4, ".arc") != 0) continue;
+                /* In loose override subdirs (patch/, cn/, chs/), ANY .arc is a patch override */
+                if (di == 0 && !is_patch_arc_name(de->d_name)) continue;
+                snprintf(pnames[pcnt++], sizeof(pnames[0]), "%.255s", de->d_name);
+            }
+            closedir(pd);
+            if (pcnt > 1) qsort(pnames, (size_t)pcnt, sizeof(pnames[0]), cmp_str_ci);
+            for (int i = 0; i < pcnt && rt->patch_arc_count < AI6_MAX_PATCH_ARCS; i++) {
+                char fullp[768];
+                if ((size_t)snprintf(fullp, sizeof(fullp), "%s/%s", scan_dirs[di], pnames[i]) >= sizeof(fullp)) continue;
+                if (arc_set_contains(&mounted, fullp)) continue;
+                Ai6Archive *pa = &rt->patch_arcs[rt->patch_arc_count];
+                if (ai6_arc_open(pa, fullp) == 0) {
+                    arc_set_add(&mounted, fullp);
+                    ai6_arc_set_encode_mode(pa, arc_contains_mes_entry(pa) ? ini.script_encode : -1);
+                    log_msg("[ai6] Auto-mounted CN/patch archive %s (%u entries)", pnames[i], pa->count);
+                    rt->patch_arc_count++;
+                } else if (!rt->has_zip_overlay && file_has_zip_magic(fullp) &&
+                           ai6_zip_open(&rt->zip_overlay, fullp) == 0) {
+                    if (ai6_zip_has_game_assets(&rt->zip_overlay)) {
+                        rt->has_zip_overlay = 1;
+                        arc_set_add(&mounted, fullp);
+                        log_msg("[ai6] Mounted ZIP-format patch .arc overlay: %s (%u files)", pnames[i], rt->zip_overlay.count);
+                    } else {
+                        ai6_zip_close(&rt->zip_overlay);
+                    }
+                }
+            }
+        }
+    }
+    /* If a custom INI overrides [Script] File=<custom.arc> while base mes.arc also exists,
+     * mount the INI script archive into patch_arcs[] so base mes.arc stays available as fallback. */
+    if (ini.mes_arc[0] && strcasecmp(ini.mes_arc, "mes.arc") != 0 &&
+        !is_patch_arc_name(ini.mes_arc) && rt->patch_arc_count < AI6_MAX_PATCH_ARCS) {
+        char base_mes_p[768];
+        if (ai6_find_file_ci(rt->game_dir, "mes.arc", base_mes_p, sizeof(base_mes_p)) == 0) {
+            Ai6Archive *pa = &rt->patch_arcs[rt->patch_arc_count];
+            if (open_archive_ci_tracked(pa, rt->game_dir, ini.mes_arc, &mounted)) {
+                ai6_arc_set_encode_mode(pa, ini.script_encode);
+                log_msg("[ai6] Mounted INI override script archive %s ahead of mes.arc", ini.mes_arc);
+                rt->patch_arc_count++;
+            }
         }
     }
 
@@ -2454,7 +2668,9 @@ Ai6Runtime *ai6_runtime_create_ex(const char *game_dir, const char *save_dir,
             rt->profile = AI6_PROFILE_BINIKU;
         } else if (ai6_arc_find(&rt->mes_arc, "nawatuna.mes") >= 0) {
             rt->profile = AI6_PROFILE_KAWA2;
-        } else if (ai6_arc_find(&rt->mes_arc, "waka/open.mes") >= 0) {
+        } else if (ai6_arc_find(&rt->mes_arc, "waka/open.mes") >= 0 ||
+                   rt_file_in_arc_or_dir(rt, &rt->mes_arc, "waka/open.mes") ||
+                   rt_file_in_arc_or_dir(rt, &rt->mes_arc, "otto/open.mes")) {
             rt->profile = AI6_PROFILE_OTTO;
         } else if (ai6_arc_find(&rt->data_arc, "title00.area") >= 0 &&
                    ai6_arc_find(&rt->data_arc, "movie.area") >= 0) {
@@ -2733,6 +2949,7 @@ void ai6_runtime_destroy(Ai6Runtime *rt) {
     ai6_mb4_kyuu_close(&rt->mb4_kyuu);
     ai6_mb4_vfs_close(&rt->mb4_vfs);
     ai6_mb4_sf_close(&rt->mb4_sf);
+    ai6_uif_close(&rt->uif);
     for (int i = 0; i < rt->patch_arc_count; i++) ai6_arc_close(&rt->patch_arcs[i]);
     for (int i = 0; i < rt->extra_arc_count; i++) ai6_arc_close(&rt->extra_arcs[i]);
     ai6_arc_close(&rt->mes_arc);
@@ -3534,6 +3751,14 @@ static const char *rt_translate_text(const Ai6Runtime *rt, const char *raw,
         const char *tr = ai6_mb4_sf_lookup(&rt->mb4_sf, raw);
         if (tr && tr[0]) {
             if (out_enc) *out_enc = AI6_ENC_CP936;
+            return tr;
+        }
+    }
+    if (rt && (rt->uif.has_textmap || rt->uif.has_charmap)) {
+        Ai6Encoding uenc = AI6_ENC_UTF8;
+        const char *tr = ai6_uif_translate(&((Ai6Runtime *)rt)->uif, raw, rt->encoding, &uenc);
+        if (tr && tr[0]) {
+            if (out_enc) *out_enc = uenc;
             return tr;
         }
     }

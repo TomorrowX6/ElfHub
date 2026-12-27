@@ -3,6 +3,7 @@
 
 #include "ai6_arc.h"
 #include "ai6_mb4.h"
+#include "ai6_uif.h"
 #include "ai6_rmt.h"
 #include "ai6_area.h"
 #include "ai6_ax.h"
@@ -18,8 +19,9 @@
 #define AI6_SCREEN_W 800
 #define AI6_SCREEN_H 600
 #define AI6_MAX_LAYERS 32
-#define AI6_MAX_PATCH_ARCS 4
+#define AI6_MAX_PATCH_ARCS 12
 #define AI6_MAX_EXTRA_ARCS 32
+#define AI6_MAX_LOOSE_OVERRIDE_DIRS 8
 #define AI6_MAX_SPRITES 32
 #define AI6_MAX_INI_KV 128
 #define AI6_MAX_BACKLOG 64
@@ -142,6 +144,9 @@ typedef struct {
     Ai6Mb4Kyuu      mb4_kyuu;  /* debris_chs.exe (.kyuu string table) */
     Ai6Mb4Vfs       mb4_vfs;   /* debris_chs.dat (75 .akb overlay) */
     Ai6Mb4SfExpress mb4_sf;    /* gatenkei SF-Express.exe (STELPACK VFS + strtable) */
+    Ai6UifState     uif;       /* uif_config.json char substitution & external JSON text tables */
+    char            loose_override_dirs[AI6_MAX_LOOSE_OVERRIDE_DIRS][640];
+    int             loose_override_dir_count;
 
     /* Persistent SC 26 INI key-value store */
     Ai6IniKv ini_store[AI6_MAX_INI_KV];

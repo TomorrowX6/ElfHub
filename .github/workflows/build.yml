@@ -27,10 +27,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config libsdl2-dev libfreetype-dev libvorbis-dev zlib1g-dev libarchive-dev libcurl4-openssl-dev libpng-dev libjpeg-dev python3-pil
-      - name: Check iOS version consistency & SDL2 patch recipes
+      - name: Check iOS version consistency, archive extract & SDL2 patch recipes
         run: |
           python3 ios/Tests/check_marketing_version.py
           python3 ios/Tests/test_lifecycle_patch.py -v
+          python3 ios/Tests/test_archive_extract.py -v
       - name: Build & self-test AI6WIN host engine
         run: |
           cmake -S engine -B build/host-ai6 -G Ninja -DCMAKE_BUILD_TYPE=Release
